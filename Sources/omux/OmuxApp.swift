@@ -81,6 +81,8 @@ enum Prefs {
     static let bypassPermissions = "bypassPermissions"
     /// How agent sessions show in the main panel: "terminal" (default) or "transcript" (beta).
     static let sessionView = "sessionView"
+    /// At a shell's prompt, the rest of a command from the history shows in grey; Tab types it. On by default.
+    static let commandSuggestions = "commandSuggestions"
     static let accent = "accent"
     static let colorBlindPalette = "colorBlindPalette"
     static let transcriptFont = "transcriptFont"
@@ -95,7 +97,7 @@ enum Prefs {
                       autoResume, showFiles, showSidebar, filesByDate,
                       filesBrowserCollapsed, previewWrapLines, panelTab, fontFamily, fontSize,
                       notifyNeedsYou, notifyDone, notifyPrograms, cliEnabled, openLinksIn, homeEnabled, playAgent, startWithoutHistory, bypassPermissions,
-                      sessionView, accent, transcriptFont, transcriptSize, transcriptWidth, transcriptDensity, transcriptBubbles, transcriptTimestamps]
+                      sessionView, commandSuggestions, accent, transcriptFont, transcriptSize, transcriptWidth, transcriptDensity, transcriptBubbles, transcriptTimestamps]
 
     /// A beta build (./build.sh --beta) starts out with the release app's settings, such as
     /// the theme and font, instead of the defaults. Only on its first launch.
@@ -464,6 +466,7 @@ private struct SessionSettings: View {
     @AppStorage(Prefs.autoResume) private var autoResume = false
     @AppStorage(Prefs.bypassPermissions) private var bypassPermissions = false
     @AppStorage(Prefs.cliEnabled) private var cliEnabled = true
+    @AppStorage(Prefs.commandSuggestions) private var commandSuggestions = true
 
     var body: some View {
         Form {
@@ -491,6 +494,10 @@ private struct SessionSettings: View {
                 SettingNote("Off: restored sessions stay stopped until you press ▶. Clicking one only opens its shell.")
                 Toggle("Start Claude Code in bypass permissions mode", isOn: $bypassPermissions)
                 SettingNote("Runs claude --permission-mode bypassPermissions, so Claude Code never asks before it edits files or runs commands. Use it only in folders you trust. A command that sets its own permission mode keeps it. Applies to sessions started after the change.")
+            }
+            Section("Shell") {
+                Toggle("Suggest commands from history", isOn: $commandSuggestions)
+                SettingNote("At the prompt of a shell on this Mac, the rest of the newest command that begins with what you typed shows in grey, and Tab types it. While a suggestion shows, Tab no longer completes in the shell; with none, it does. Suggestions come from your shell's history file and the commands run in omux since it started.")
             }
             Section("Integration") {
                 Toggle("Give sessions the omux command", isOn: $cliEnabled)

@@ -15,4 +15,5 @@ Local files omux touches:
 - Home reads `~/.claude/projects` and `~/.codex/sessions` to count the last seven days' prompts and tokens, and keeps the counts per file in `~/Library/Caches/net.pf1.omux/home-stats-2.json`. Your to-dos are stored with the settings. A share card is made on your Mac and goes nowhere unless you copy or save it.
 - Worktree sessions run `git` in your repository, and creating a pull request runs `git push` through your login shell. Nothing else is pushed or committed unless you confirm it.
 - Elements picked in the browser are saved under your temporary folder (`omux-picks`) so Claude can read them.
+- Command suggestions read your shell's history file (`~/.zsh_history`, `~/.bash_history` or fish's `fish_history`) and keep the commands run at a prompt in omux in memory until it quits. Nothing of either is written or sent anywhere.
 - Settings are stored in the standard macOS preferences.
