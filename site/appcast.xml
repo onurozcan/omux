@@ -3,6 +3,46 @@
     <channel>
         <title>omux</title>
         <item>
+            <title>0.12.7</title>
+            <pubDate>Sun, 29 Nov 2026 15:14:49 +0300</pubDate>
+            <link>https://omux.app</link>
+            <sparkle:version>25</sparkle:version>
+            <sparkle:shortVersionString>0.12.7</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<html><body style="font: 13px -apple-system, sans-serif">
+<h3>Security</h3>
+<ul>
+<li><strong>Each session has its own <code>omux</code> token.</strong> Every session shared one, so a session could name a sibling in <code>OMUX_TAB_ID</code> and type into it. A token now only works for the session it was made for. Thanks to Samet Samyeli (#83).</li>
+<li><strong>Review notes are no longer run by the shell.</strong> Sent from Changes to a session whose agent had quit, the notes were typed at the shell prompt, which ran <code>$(…)</code> in a note or a file name. They now wait for the agent, starting it first if needed. Thanks to Samet Samyeli (#76).</li>
+<li><strong>Adding an MCP server asks first.</strong> The Add server form now confirms in omux's own window, showing the command or address in full, before anything is added.</li>
+</ul>
+<h3>Added</h3>
+<ul>
+<li><strong>Statistics: a range and Share.</strong> 24 hours, 7 days, 30 days or a month, with everything on the page following it. Share makes a card to post or a full report, with a choice of projects and switches to hide project names, session titles and commit messages; copy it as an image or Markdown, or save a PNG or PDF. Thanks to Hasan Emir Yıldırım (#63).</li>
+<li><strong>Migrate from Muxy.</strong> Settings › Migration brings over Muxy's projects, with their pictures, and the settings omux has a counterpart for. Muxy's files are only read. Thanks to ZgrK (#86).</li>
+<li><strong>Follow the system's light or dark appearance.</strong> Settings › Appearance › Match system appearance, with a theme of your choice for each. Off by default. Thanks to Ahmet Bedir (#85).</li>
+<li><strong>A colour-blind friendly status palette.</strong> Settings › Appearance › Status colours switches working, needs you, done, failed and subagent to the Okabe–Ito colours. Thanks to Yunus Emre Özbucak (#72).</li>
+<li><strong>The Vesper theme.</strong> Thanks to Anıl Soylu (#77).</li>
+<li><strong>Terminal keys.</strong> ⌘⌫, ⌘← and ⌘→ edit the line, ⌘F searches the scrollback (⌘G and ⇧⌘G for next and previous), and Session › Clear Terminal (⇧⌘K) empties it. Thanks to Anıl Soylu (#78).</li>
+<li><strong>Panes from the keyboard.</strong> ⌘D and ⇧⌘D open a shell to the right or below; ⌥⌘ with an arrow goes to the pane on that side. Thanks to Anıl Soylu (#79).</li>
+<li><strong>An update button in the sidebar</strong> once a newer version has been found, so "Remind Me Later" doesn't hide it until the next day. Thanks to Anıl Soylu (#80).</li>
+<li><strong>A pull request that conflicts with its base says so</strong>, with "Ask Session to Resolve Conflicts" in its popover and the session's menu. Thanks to Anıl Soylu (#81).</li>
+<li><strong>Mark files as viewed in Changes.</strong> The mark goes away when the file changes again. Thanks to Anıl Soylu (#82).</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li><strong>A workspace omux can't read is kept, not saved over.</strong> An unreadable <code>workspace.json</code> was replaced by "Default" and its backup a save later. The file is now copied aside first, one bad session no longer takes every project with it, and a notice says where the copy is. Thanks to Samet Samyeli (#75).</li>
+<li><strong>An <code>omux</code> command that hangs up early no longer quits omux.</strong> The guard from 0.12.5 missed the case where the tool was gone before omux picked up the connection. Thanks to Anıl Soylu (#84).</li>
+<li><strong>A Codex conversation redraws only what changed</strong>, not every finished command every five seconds. Thanks to Samet Samyeli (#74).</li>
+<li><strong>Subagents follow the conversation <code>claude</code> is on.</strong> The Agents tab and the sidebar count looked for subagents under the conversation omux started the session with, so after a <code>claude --resume</code> typed into the session, or a /resume or /clear, they showed "No agents in this session" while agents ran. They now follow the running <code>claude</code>, as the transcript view does. (#88)</li>
+<li><strong>The running <code>claude</code> is found when it runs with <code>CLAUDE_CONFIG_DIR</code> set.</strong> Claude Code then keeps its process record in that folder instead of <code>~/.claude</code>, where omux looked, so the transcript view stayed on the session's first conversation. omux now reads the folder from the process's environment. Thanks to Ozan Bilgili (#89).</li>
+</ul>
+</body></html>
+]]></description>
+            <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.12.7/omux-0.12.7.zip" length="35189569" type="application/octet-stream" sparkle:edSignature="JgvQuL7N2sSuMKutUqaPwOqQRMV0zoaPitGrX4QfXpaiOtUxg7K3VSZN3HphphadPnNhSbPBZUhaZx9l8GXuAQ=="/>
+        </item>
+        <item>
             <title>0.12.6</title>
             <pubDate>Sun, 22 Nov 2026 10:45:27 +0300</pubDate>
             <link>https://omux.app</link>
@@ -53,31 +93,6 @@
 </body></html>
 ]]></description>
             <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.12.5/omux-0.12.5.zip" length="34850563" type="application/octet-stream" sparkle:edSignature="+jup/fEm8cM8Or2avaROdBPgj4rY1/T9Lqtin20g8RrLPzA2LTvb3SInDGjEYYgAwiSq7IBUOlGRIkTFnAOtDw=="/>
-        </item>
-        <item>
-            <title>0.12.4</title>
-            <pubDate>Thu, 19 Nov 2026 22:27:16 +0300</pubDate>
-            <link>https://omux.app</link>
-            <sparkle:version>22</sparkle:version>
-            <sparkle:shortVersionString>0.12.4</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<html><body style="font: 13px -apple-system, sans-serif">
-<h3>Added</h3>
-<ul>
-<li><strong>Home is a bento box.</strong> Its cards are tiles of different sizes on a grid: two large figures for today's prompts and tokens, the week's bars, models and projects in tiles of their own, beside the sessions that need you, the to-dos, limits and pull requests. Four columns on a wide window, two on a narrow one.</li>
-<li><strong>Tools on Home.</strong> A card lists what your agents have on this Mac: MCP servers, plugins, skills, subagents, commands and hooks, each with a count, a filter for long lists, and a switch between Claude Code's and Codex's. It shows what is set up for you, so there in every session.</li>
-<li><strong>Statistics.</strong> A page on your work with Claude Code, from the chart button on the rail or ⇧⌘Y: active time, days, sessions, tokens and commits for a month, a calendar of the last year by time or tokens, a bubble per project and session sized by its tokens, hours per day, and a log of each day's sessions with what was asked and what was committed. Click a day, a project or a session to narrow the whole page to it. Thanks to Hasan Emir Yıldırım (#61).</li>
-<li><strong>Project icons.</strong> Edit Project… takes a picture for the project; it shows on its rail tile in place of the initials. omux keeps its own small square copy, so the original can move. Thanks to Mücahit ŞEN (#62).</li>
-<li><strong>Skip permission prompts.</strong> Claude Code can start without asking before commands and edits, for every project (Settings › Sessions › "Start Claude Code in bypass permissions mode", #62) or for one (Edit Project… › "Skip permission prompts"; such a project carries a crossed shield next to its name). Both are off unless you turn them on, apply to sessions started afterwards, and leave alone a command that names its own permission mode.</li>
-</ul>
-<h3>Fixed</h3>
-<ul>
-<li><strong>Claude's limits on Home.</strong> Home's card and the rail's ring each asked for the limits, and the second was turned away with "Usage unavailable"; they now share one reading.</li>
-</ul>
-</body></html>
-]]></description>
-            <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.12.4/omux-0.12.4.zip" length="34804810" type="application/octet-stream" sparkle:edSignature="3o3Wo50+N9q2ynQcTlIebfeQ7B6xlZaefXBQNgXv+xioFnhIzdzaLydHft6mj1Am561w+PLX/vuevSIm7X6gBw=="/>
         </item>
     </channel>
 </rss>
