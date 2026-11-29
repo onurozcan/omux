@@ -152,3 +152,42 @@ private struct AnyEncodable: Encodable {
     init(_ value: Encodable) { self.value = value }
     func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
 }
+
+extension PaneLayoutTests {
+    /// Panes hold one project's sessions. One moved to another project, by Move to › or by a
+    /// drag in the sidebar, has to leave the old project's panes, or that project keeps showing it.
+    @MainActor
+    func testSessionMovedToAnotherProjectLeavesItsPanes() throws {
+        // Store.shared saves the workspace; never let that be the real one.
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("omux-tests-\(UUID().uuidString)")
+        setenv("OMUX_WORKSPACE_DIRECTORY", scratch.path, 0)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        guard !Persistence.directory.standardizedFileURL.path.hasPrefix(support.standardizedFileURL.path) else {
+            throw XCTSkip("needs a disposable workspace (OMUX_WORKSPACE_DIRECTORY)")
+        }
+        _ = NSApplication.shared
+        let store = Store.shared
+        let saved = (store.groups, store.layouts)
+        defer { store.groups = saved.0; store.layouts = saved.1 }
+
+        let one = TabItem(name: "one"), two = TabItem(name: "two"), three = TabItem(name: "three"), four = TabItem(name: "four")
+        let from = TabGroup(name: "from", tabs: [one, two, three]), to = TabGroup(name: "to", tabs: [four])
+        let moves: [(String, () -> Void)] = [
+            ("Move to", { store.moveTab(two.id, toGroup: to.id) }),
+            ("drag", {
+                let rows: [SidebarRow] = [.group(from), .tab(one, groupID: from.id), .tab(two, groupID: from.id),
+                                          .tab(three, groupID: from.id), .group(to), .tab(four, groupID: to.id)]
+                store.moveRows(rows, from: IndexSet(integer: 2), to: rows.count)
+            }),
+        ]
+        for (name, move) in moves {
+            store.groups = [from, to]
+            store.layouts = [from.id: .split(axis: .horizontal, first: .session(one.id),
+                                             second: .split(axis: .vertical, first: .session(two.id), second: .session(three.id)))]
+            move()
+            XCTAssertEqual(store.groups[1].tabs.map(\.id), [four.id, two.id], name)
+            XCTAssertEqual(store.layout(near: one.id)?.ids, [one.id, three.id], name)
+            XCTAssertNil(store.layout(near: two.id), name)
+        }
+    }
+}
