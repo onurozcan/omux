@@ -494,6 +494,7 @@ final class Store: ObservableObject {
         // Lets a worktree's setup reach the main checkout, e.g. `cp "$OMUX_REPO/.env" .`.
         if let worktree = tab.worktree { env["OMUX_REPO"] = worktree.repo }
 
+        view.suggestsCommands = true
         view.startProcess(
             executable: shell,
             args: ["-l"],
@@ -527,7 +528,7 @@ final class Store: ObservableObject {
             pendingCommands[tab.id] = token
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 if self?.pendingCommands[tab.id] == token { self?.pendingCommands[tab.id] = nil }
-                view.send(txt: command + "\n")
+                view.input(command + "\n")
             }
         }
     }
@@ -549,6 +550,8 @@ final class Store: ObservableObject {
         let provider = tab.resolvedProvider(in: group)
         let run = command ?? remoteStartupCommand(tab: tab, group: group)
         let script = RemoteHost.script(host: host, tab: tab.id, name: tab.name, directory: directory, run: run)
+        // The machine's shell history isn't here, and the terminal is SSH's, not the shell's.
+        view.suggestsCommands = false
         view.startProcess(executable: "/bin/sh", args: ["-c", script], environment: env.map { "\($0.key)=\($0.value)" },
                           execName: "sh", currentDirectory: home)
         update(tab.id) {
@@ -609,7 +612,7 @@ final class Store: ObservableObject {
                 self.update(tab.id) { $0.agentConnected = true; $0.agentConnectedAt = Date(); $0.busy = false }
                 let setup = self.codexSetup.removeValue(forKey: tab.id)
                 let command = self.codexFlags(launch.command, tabID: tab.id)
-                view.send(txt: (setup.map { Self.afterSetup($0, command) } ?? command) + "\n")
+                view.input((setup.map { Self.afterSetup($0, command) } ?? command) + "\n")
             } catch {
                 guard !Task.isCancelled, let self, let view, self.terminals[tab.id] === view else { return }
                 self.update(tab.id) { $0.busy = false; $0.statusState = .error; $0.statusDetail = Self.codexStartFailure(error) }
@@ -643,8 +646,8 @@ final class Store: ObservableObject {
             return
         }
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return }
-        view.send(txt: "\u{03}")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { view.send(txt: "\u{03}") }
+        view.input("\u{03}")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { view.input("\u{03}") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.refreshBusy(id) }
     }
 
@@ -688,7 +691,7 @@ final class Store: ObservableObject {
         view.paste(text)
         if submit {
             // A beat later, so the program has taken the paste before Return arrives.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { view.send(txt: "\r"); Timing.mark("return", id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { view.input("\r"); Timing.mark("return", id) }
             // An agent's TUI that was busy and read the paste and the Return together takes the
             // Return as a line break inside the paste, and the prompt sits in its input box; the
             // next prompt would then be typed onto it. If it's still there a moment later, press
@@ -698,7 +701,7 @@ final class Store: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self, weak view] in
                     guard let self, let view, self.terminals[id] === view, !(self.runtime[id]?.exited ?? true),
                           Self.inputHolds(head, in: view.lastLines(12)) else { return }
-                    view.send(txt: "\r")
+                    view.input("\r")
                 }
             }
         }
@@ -731,7 +734,7 @@ final class Store: ObservableObject {
     /// Raw keys to the program in the session, such as an arrow key or Return.
     func sendKeys(_ keys: String, to id: UUID) {
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return }
-        view.send(txt: keys)
+        view.input(keys)
     }
 
     /// Whether the program in the session takes a paste as one block, without acting on its newlines.
@@ -753,7 +756,7 @@ final class Store: ObservableObject {
             return
         }
         guard let view = terminals[id], runtime[id]?.awaitsPermission == true else { return }
-        view.send(txt: allow ? Self.allowKeys(for: view.lastLines(24)) : "\u{1b}")
+        view.input(allow ? Self.allowKeys(for: view.lastLines(24)) : "\u{1b}")
     }
 
     /// The keys that pick "Yes" on the permission prompt on screen. Most prompts number their
@@ -1147,7 +1150,7 @@ final class Store: ObservableObject {
                 if provider(of: tab) == .codex {
                     startCodex(view, tab: tab, cwd: runtime[id]?.cwd ?? directory(of: tab) ?? NSHomeDirectory())
                 } else if let command = startupCommand(tab: tab, group: groups[loc.group]), !command.isEmpty {
-                    view.send(txt: command + "\n")
+                    view.input(command + "\n")
                 }
             } else {
                 restart(id)
@@ -1161,7 +1164,7 @@ final class Store: ObservableObject {
             // running its start-up helpers, and nothing refreshes it once the shell is idle.
             refreshBusy(id)
             guard !(runtime[id]?.busy ?? false) else { return }
-            view.send(txt: command + "\n")
+            view.input(command + "\n")
         } else {
             terminals.removeValue(forKey: id)?.removeFromSuperview()
             makeTerminal(tab: tab, group: groups[loc.group], command: command)

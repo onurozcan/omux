@@ -58,6 +58,27 @@ private final class ProcessEvents: LocalProcessTerminalViewDelegate {
     }
 }
 
+/// Lets the parse thread ask the main thread for a new suggestion without holding the view.
+private final class SuggestionSignal: @unchecked Sendable {
+    weak var view: TermView?
+    /// Whether a line is being typed at the prompt, and whether a refresh is already queued.
+    private let state = OSAllocatedUnfairLock(initialState: (watching: false, queued: false))
+
+    func watch(_ on: Bool) { state.withLock { $0.watching = on } }
+    func dequeued() { state.withLock { $0.queued = false } }
+
+    /// Called after output: queues one refresh on the main thread while a line is being typed.
+    func outputArrived() {
+        let queue = state.withLock { state -> Bool in
+            guard state.watching, !state.queued else { return false }
+            state.queued = true
+            return true
+        }
+        guard queue else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.view?.refreshSuggestion() } }
+    }
+}
+
 final class TermView: LocalProcessTerminalView {
     let tabID: UUID
     var onEvent: ((TermEvent) -> Void)?
@@ -65,6 +86,26 @@ final class TermView: LocalProcessTerminalView {
     private var oscObservation: TerminalOscObservation?
     /// Bumped after every batch of output the terminal applies, on SwiftTerm's parse thread.
     private let outputCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    /// Suggests the rest of a command at the shell's prompt; Store turns it on for local sessions.
+    var suggestsCommands = false {
+        didSet {
+            if suggestsCommands { history.reloadIfChanged() } else { showSuggestion(nil) }
+        }
+    }
+    /// Whether the shell has the terminal; tests stand in for the process.
+    var shellHasTerminal: () -> Bool = { false }
+    /// Where suggestions come from; tests give their own.
+    var history = CommandHistory.shared
+    private var promptLine = PromptLine()
+    private let suggestionSignal = SuggestionSignal()
+    private let ghost = SuggestionGhostView()
+    /// The suggestion on screen, and where.
+    private var shown: (text: String, row: Int, column: Int)?
+    /// The rest of the command that Tab would type now.
+    var suggestion: String? { shown?.text }
+    /// `outputGeneration` when input was last sent: until it moves, the shell hasn't answered.
+    private var inputGeneration: UInt64?
 
     /// Changes whenever new output has reached the screen. Views that poll the screen keep the
     /// value they last read at and skip the read when it hasn't moved: an idle session, or one
@@ -79,7 +120,20 @@ final class TermView: LocalProcessTerminalView {
         events.owner = self
         processDelegate = events
         let counter = outputCounter
-        setProcessOutputHandler { counter.withLock { $0 &+= 1 } }
+        let signal = suggestionSignal
+        signal.view = self
+        setProcessOutputHandler {
+            counter.withLock { $0 &+= 1 }
+            signal.outputArrived()
+        }
+        // At the prompt, the shell's process group has the terminal; a command it runs takes it.
+        shellHasTerminal = { [unowned self] in
+            let fd = process.childfd
+            let pid = process.shellPid
+            return fd >= 0 && pid > 0 && tcgetpgrp(fd) == pid
+        }
+        ghost.isHidden = true
+        addSubview(ghost)
         // Option composes the layout's character (⌥Q is "@" on a Turkish layout) and
         // stays Meta only on keys with no character: arrows, ⌥⏎, ⌥⌫, Escape, Tab.
         optionAsMetaKey = false
@@ -112,6 +166,169 @@ final class TermView: LocalProcessTerminalView {
         nativeForegroundColor = theme.foreground
         caretColor = theme.foreground
         installColors(theme.palette)
+        ghost.font = font
+        ghost.color = theme.foreground.withAlphaComponent(0.42)
+        if shown != nil { refreshSuggestion() }
+    }
+
+    // MARK: Command suggestions
+
+    /// Settings › Sessions › Suggest commands from history. On by default.
+    static var suggestionsEnabled: Bool {
+        UserDefaults.standard.object(forKey: Prefs.commandSuggestions) as? Bool ?? true
+    }
+
+    /// Types into the session for the user: a paste, a command omux starts, keys it answers with.
+    /// Goes past the line at the prompt the way a key does, so the line keeps track of it.
+    func input(_ text: String) {
+        noteInput(Array(text.utf8))
+        send(txt: text)
+    }
+
+    func input(_ bytes: [UInt8]) {
+        noteInput(bytes)
+        send(bytes)
+    }
+
+    /// A key on its way to the terminal, seen by the app's key monitor before SwiftTerm, which
+    /// sends it straight to the process. Its bytes are approximated: only Return, the control
+    /// keys and whether it prints matter to the line.
+    func noteKey(_ event: NSEvent) {
+        let characters = event.characters ?? ""
+        if event.keyCode == 36 || event.keyCode == 76 {
+            noteInput([0x0d])
+        } else if characters.unicodeScalars.contains(where: { (0xF700...0xF8FF).contains($0.value) }) {
+            // Arrows, Home, End, function keys: an escape sequence.
+            noteInput([0x1b])
+        } else if !characters.isEmpty {
+            noteInput(Array(characters.utf8))
+        }
+    }
+
+    private func noteInput(_ bytes: [UInt8]) {
+        guard suggestsCommands else { return }
+        inputGeneration = outputGeneration
+        let ran = promptLine.willSend(bytes, generation: outputGeneration, screen: { self.terminalContentSnapshot(region: .viewport) },
+                                      shellHasTerminal: shellHasTerminal)
+        if let ran { history.record(ran) }
+        watchLine()
+        if promptLine.anchor == nil { showSuggestion(nil) }
+        if promptLine.pending { settleWhenQuiet() }
+    }
+
+    /// Output matters while a line is typed, or while keys wait for the shell to show its prompt.
+    private func watchLine() {
+        suggestionSignal.watch(promptLine.anchor != nil || promptLine.pending)
+    }
+
+    /// Reads the line at the prompt and shows the rest of the newest command that begins with it.
+    func refreshSuggestion() {
+        suggestionSignal.dequeued()
+        guard suggestsCommands, promptLine.anchor != nil else {
+            if promptLine.pending { settleWhenQuiet() }
+            showSuggestion(nil)
+            return
+        }
+        // Scrolled back into the history, the prompt isn't where the view is.
+        guard Self.suggestionsEnabled, !isHidden, shellHasTerminal(), let snapshot = terminalContentSnapshot(region: .viewport),
+              snapshot.rows.first?.absoluteRow == snapshot.liveTopRow else {
+            showSuggestion(nil)
+            return
+        }
+        switch promptLine.read(snapshot) {
+        case .stale:
+            promptLine.lose()
+            watchLine()
+            showSuggestion(nil)
+        case .elsewhere:
+            showSuggestion(nil)
+        case .line(let input):
+            guard input.room > 0, let rest = history.completion(of: input.text) else {
+                showSuggestion(nil)
+                return
+            }
+            showSuggestion((rest, input.row - snapshot.liveTopRow, input.column), room: input.room)
+        }
+    }
+
+    private var settling = false
+
+    /// Finds where the line starts once the shell has the terminal and no output came for a
+    /// moment: its prompt and the echo of what was typed are on the screen by then.
+    private func settleWhenQuiet() {
+        guard !settling else { return }
+        settling = true
+        let generation = outputGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            guard let self else { return }
+            settling = false
+            guard suggestsCommands, promptLine.anchor == nil, promptLine.pending, shellHasTerminal() else { return }
+            guard outputGeneration == generation else { return settleWhenQuiet() }
+            guard let snapshot = terminalContentSnapshot(region: .viewport) else { return }
+            promptLine.settle(snapshot, generation: generation)
+            watchLine()
+            if promptLine.anchor != nil { refreshSuggestion() }
+        }
+    }
+
+    private func showSuggestion(_ suggestion: (text: String, row: Int, column: Int)?, room: Int = 0) {
+        guard let suggestion, let cell = cellSize() else {
+            shown = nil
+            ghost.isHidden = true
+            return
+        }
+        shown = suggestion
+        ghost.cell = cell
+        ghost.text = suggestion.text
+        ghost.frame = NSRect(x: CGFloat(suggestion.column) * cell.width,
+                             y: bounds.height - CGFloat(suggestion.row + 1) * cell.height,
+                             width: CGFloat(room) * cell.width, height: cell.height)
+        ghost.isHidden = false
+    }
+
+    /// The size of a cell, the way SwiftTerm measures it: the advance of "W" on the pixel grid,
+    /// and the rows' share of the height the terminal asks for.
+    private func cellSize() -> NSSize? {
+        guard let rows = terminalInputStateSnapshot()?.dimensions.rows, rows > 0 else { return nil }
+        var characters: [UniChar] = [0x57]
+        var glyphs: [CGGlyph] = [0]
+        let advance = CTFontGetGlyphsForCharacters(font, &characters, &glyphs, 1)
+            ? font.advancement(forGlyph: NSGlyph(glyphs[0])).width : font.maximumAdvancement.width
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let size = NSSize(width: max(1, (advance * scale).rounded() / scale), height: getOptimalFrameSize().height / CGFloat(rows))
+        return size.height > 0 ? size : nil
+    }
+
+    /// Tab with a suggestion on screen types the rest of it. Read again first, so only what is
+    /// shown goes in; while the shell hasn't answered the last key yet, Tab goes to the shell.
+    func acceptSuggestion() -> Bool {
+        guard let before = shown, inputGeneration != outputGeneration else { return false }
+        refreshSuggestion()
+        guard let now = shown, now.text == before.text else { return false }
+        showSuggestion(nil)
+        input(now.text)
+        return true
+    }
+
+    override func scrolled(source: TerminalView, position: Double) {
+        super.scrolled(source: source, position: position)
+        if promptLine.anchor != nil { refreshSuggestion() }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard promptLine.anchor != nil else { return }
+        showSuggestion(nil)
+        // SwiftTerm applies the new size on its next frame.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.refreshSuggestion() }
+    }
+
+    /// SwiftTerm adds the caret again as the cursor shows; the suggestion stays above it.
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview !== ghost, subview.frame == caretFrame, ghost.superview === self {
+            addSubview(ghost, positioned: .above, relativeTo: subview)
+        }
     }
 
     /// Closed sessions whose shell is still exiting. Released at once, the view stops reading
@@ -204,16 +421,30 @@ final class TermView: LocalProcessTerminalView {
     /// keyboard mode too. Called from the app's key monitor: SwiftTerm doesn't let a subclass
     /// override its key handling. The find keys also work while the find bar has focus, the
     /// editing keys only while the terminal itself does, so text fields keep ⌘⌫ and ⌘←.
-    static func handle(_ event: NSEvent) -> Bool {
-        guard let key = commandKey(event.charactersIgnoringModifiers, event.modifierFlags),
-              let responder = event.window?.firstResponder as? NSView,
+    ///
+    /// Also Tab, which types the suggestion at a shell's prompt when one shows, and every other
+    /// key on its way to the terminal, noted for the line being typed. `firstResponder` is for
+    /// tests, whose events have no window.
+    static func handle(_ event: NSEvent, firstResponder: NSResponder? = nil) -> Bool {
+        let firstResponder = firstResponder ?? event.window?.firstResponder
+        let key = commandKey(event.charactersIgnoringModifiers, event.modifierFlags)
+        if let view = firstResponder as? TermView, view.suggestsCommands {
+            if event.charactersIgnoringModifiers == "\t", event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               !view.hasMarkedText(), view.acceptSuggestion() {
+                return true
+            }
+            // ⌘ keys go to the menu, not the terminal; the ones that edit the line are sent below.
+            if key == nil, !event.modifierFlags.contains(.command) { view.noteKey(event) }
+        }
+        guard let key,
+              let responder = firstResponder as? NSView,
               let view = sequence(first: responder, next: \.superview).first(where: { $0 is TermView }) as? TermView else {
             return false
         }
         switch key {
         case .send(let bytes):
             guard responder === view else { return false }
-            view.send(bytes)
+            view.input(bytes)
         case .find(let action):
             let item = NSMenuItem()
             item.tag = Int(action.rawValue)
@@ -225,6 +456,8 @@ final class TermView: LocalProcessTerminalView {
     /// Empties the screen and the scrollback, then sends ^L so the shell or agent redraws.
     /// The erase is fed to the terminal, not the program, which may not know ^L.
     func clearHistory() {
+        // Noted before the screen goes, while the line at the prompt can still be read.
+        noteInput([0x0c])
         feed(text: "\u{1b}[H\u{1b}[2J")
         clearScrollback()
         send([0x0c])
@@ -331,9 +564,9 @@ final class TermView: LocalProcessTerminalView {
     /// Types text into the session as a paste, so newlines don't submit it early.
     func paste(_ text: String) {
         if terminalInputStateSnapshot()?.bracketedPasteMode == true {
-            send(txt: Self.bracketedPaste(text))
+            input(Self.bracketedPaste(text))
         } else {
-            send(txt: text)
+            input(text)
         }
     }
 

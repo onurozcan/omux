@@ -120,6 +120,7 @@ Beta builds, distribution builds and tests are in [docs/building.md](docs/buildi
 | Clear terminal and its scrollback | ⇧⌘K |
 | Delete to line start / line start / line end (terminal) | ⌘⌫ / ⌘← / ⌘→ |
 | Find in terminal / next / previous | ⌘F / ⌘G / ⇧⌘G |
+| Type the suggested command (shell prompt) | Tab |
 | Start or continue the session | ⇧⌘↩ |
 | Jump to session | ⌘K |
 | Next / previous session | ⇧⌘] / ⇧⌘[ |

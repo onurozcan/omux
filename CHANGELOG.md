@@ -10,6 +10,7 @@ All notable changes to omux are listed here. Versions follow [Semantic Versionin
 - **Adding an MCP server asks first.** The Add server form now confirms in omux's own window, showing the command or address in full, before anything is added.
 
 ### Added
+- **Command suggestions in the terminal.** At the prompt of a shell on this Mac, the rest of the newest command that begins with what you typed shows in grey after the cursor, as in fish or Warp, and Tab types it. They come from the shell's history file (zsh, bash or fish) and from the commands run in omux since it started, which are kept in memory only. Tab still completes in the shell when there is no suggestion. Off in Settings › Sessions › Suggest commands from history; not in sessions on other machines.
 - **Statistics: a range and Share.** 24 hours, 7 days, 30 days or a month, with everything on the page following it. Share makes a card to post or a full report, with a choice of projects and switches to hide project names, session titles and commit messages; copy it as an image or Markdown, or save a PNG or PDF. Thanks to Hasan Emir Yıldırım (#63).
 - **Migrate from Muxy.** Settings › Migration brings over Muxy's projects, with their pictures, and the settings omux has a counterpart for. Muxy's files are only read. Thanks to ZgrK (#86).
 - **Follow the system's light or dark appearance.** Settings › Appearance › Match system appearance, with a theme of your choice for each. Off by default. Thanks to Ahmet Bedir (#85).
