@@ -49,11 +49,42 @@
     <h1>Changelog</h1>
     <p class="lede muted">What changed in each release, newest first. Versions follow <a href="https://semver.org">semantic versioning</a>; the source is <a href="https://github.com/onurozcan/omux/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <div class="timeline">
+<article class="release" id="v0.12.7">
+  <div class="release-rail"><span class="node"></span></div>
+  <div class="release-meta">
+    <h2><a href="#v0.12.7">0.12.7</a></h2>
+    <span class="badge badge-latest">Latest</span>
+    <p><time datetime="2026-11-29">November 29, 2026</time></p>
+    <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.7">Release on GitHub</a></p>
+  </div>
+  <div class="release-body">
+<ul class="entries">
+<li class="entry"><span class="chip chip-security">Security</span><div class="entry-text"><strong>Each session has its own <code>omux</code> token.</strong> Every session shared one, so a session could name a sibling in <code>OMUX_TAB_ID</code> and type into it. A token now only works for the session it was made for. Thanks to Samet Samyeli (#83).</div></li>
+<li class="entry"><span class="chip chip-security">Security</span><div class="entry-text"><strong>Review notes are no longer run by the shell.</strong> Sent from Changes to a session whose agent had quit, the notes were typed at the shell prompt, which ran <code>$(…)</code> in a note or a file name. They now wait for the agent, starting it first if needed. Thanks to Samet Samyeli (#76).</div></li>
+<li class="entry"><span class="chip chip-security">Security</span><div class="entry-text"><strong>Adding an MCP server asks first.</strong> The Add server form now confirms in omux's own window, showing the command or address in full, before anything is added.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Statistics: a range and Share.</strong> 24 hours, 7 days, 30 days or a month, with everything on the page following it. Share makes a card to post or a full report, with a choice of projects and switches to hide project names, session titles and commit messages; copy it as an image or Markdown, or save a PNG or PDF. Thanks to Hasan Emir Yıldırım (#63).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Migrate from Muxy.</strong> Settings › Migration brings over Muxy's projects, with their pictures, and the settings omux has a counterpart for. Muxy's files are only read. Thanks to ZgrK (#86).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Follow the system's light or dark appearance.</strong> Settings › Appearance › Match system appearance, with a theme of your choice for each. Off by default. Thanks to Ahmet Bedir (#85).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>A colour-blind friendly status palette.</strong> Settings › Appearance › Status colours switches working, needs you, done, failed and subagent to the Okabe–Ito colours. Thanks to Yunus Emre Özbucak (#72).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>The Vesper theme.</strong> Thanks to Anıl Soylu (#77).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Terminal keys.</strong> ⌘⌫, ⌘← and ⌘→ edit the line, ⌘F searches the scrollback (⌘G and ⇧⌘G for next and previous), and Session › Clear Terminal (⇧⌘K) empties it. Thanks to Anıl Soylu (#78).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Panes from the keyboard.</strong> ⌘D and ⇧⌘D open a shell to the right or below; ⌥⌘ with an arrow goes to the pane on that side. Thanks to Anıl Soylu (#79).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>An update button in the sidebar</strong> once a newer version has been found, so "Remind Me Later" doesn't hide it until the next day. Thanks to Anıl Soylu (#80).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>A pull request that conflicts with its base says so</strong>, with "Ask Session to Resolve Conflicts" in its popover and the session's menu. Thanks to Anıl Soylu (#81).</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Mark files as viewed in Changes.</strong> The mark goes away when the file changes again. Thanks to Anıl Soylu (#82).</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>A workspace omux can't read is kept, not saved over.</strong> An unreadable <code>workspace.json</code> was replaced by "Default" and its backup a save later. The file is now copied aside first, one bad session no longer takes every project with it, and a notice says where the copy is. Thanks to Samet Samyeli (#75).</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>An <code>omux</code> command that hangs up early no longer quits omux.</strong> The guard from 0.12.5 missed the case where the tool was gone before omux picked up the connection. Thanks to Anıl Soylu (#84).</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>A Codex conversation redraws only what changed</strong>, not every finished command every five seconds. Thanks to Samet Samyeli (#74).</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Subagents follow the conversation <code>claude</code> is on.</strong> The Agents tab and the sidebar count looked for subagents under the conversation omux started the session with, so after a <code>claude --resume</code> typed into the session, or a /resume or /clear, they showed "No agents in this session" while agents ran. They now follow the running <code>claude</code>, as the transcript view does. (#88)</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>The running <code>claude</code> is found when it runs with <code>CLAUDE_CONFIG_DIR</code> set.</strong> Claude Code then keeps its process record in that folder instead of <code>~/.claude</code>, where omux looked, so the transcript view stayed on the session's first conversation. omux now reads the folder from the process's environment. Thanks to Ozan Bilgili (#89).</div></li>
+</ul>
+  </div>
+</article>
 <article class="release" id="v0.12.6">
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.6">0.12.6</a></h2>
-    <span class="badge badge-latest">Latest</span>
+    
     <p><time datetime="2026-11-22">November 22, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.6">Release on GitHub</a></p>
   </div>
