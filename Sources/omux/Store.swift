@@ -419,8 +419,18 @@ final class Store: ObservableObject {
 
     func removeFromSplit(_ id: UUID) {
         guard let current = layout(near: id) else { return }
-        setLayout(current.removing(id), near: id)
+        let remaining = current.removing(id)
+        setLayout(remaining, near: id)
         if maximizedID == id { maximizedID = nil }
+        selectedTabID = Self.selection(afterRemoving: id, selected: selectedTabID, remaining: remaining)
+    }
+
+    /// Who is selected once `id` leaves the panes: a pane that stays, when `id` was the one
+    /// selected. Left selected, the pane just closed was what the window showed, alone, once two
+    /// panes became one, and the session that stayed was hidden behind it (#87).
+    nonisolated static func selection(afterRemoving id: UUID, selected: UUID?, remaining: PaneLayout?) -> UUID? {
+        guard selected == id, let next = remaining?.ids.first else { return selected }
+        return next
     }
 
     /// Evens out the selected project's panes.
