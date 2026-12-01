@@ -347,11 +347,17 @@ final class RailState: ObservableObject {
         HomeState.shared.shown = false
         shownGroupID = group.id
         guard store.selectedGroup?.id != group.id else { return }
-        let remembered = last[group.id.uuidString].flatMap { id in group.tabs.first { $0.id.uuidString == id } }
-        let pick = remembered
-            ?? group.tabs.first { store.runtime[$0.id]?.statusState == .blocked }
-            ?? group.tabs.max { (store.runtime[$0.id]?.lastActivity ?? .distantPast) < (store.runtime[$1.id]?.lastActivity ?? .distantPast) }
-        if let pick { store.selectedTabID = pick.id }
+        if let pick = pick(group, in: store) { store.selectedTabID = pick.id }
+    }
+
+    /// The project's session to show: the one last on show there, else the one that waits for
+    /// you, else the one last worked in. Never `other`.
+    func pick(_ group: TabGroup, in store: Store, other: UUID? = nil) -> TabItem? {
+        let tabs = group.tabs.filter { $0.id != other }
+        let remembered = last[group.id.uuidString].flatMap { id in tabs.first { $0.id.uuidString == id } }
+        return remembered
+            ?? tabs.first { store.runtime[$0.id]?.statusState == .blocked }
+            ?? tabs.max { (store.runtime[$0.id]?.lastActivity ?? .distantPast) < (store.runtime[$1.id]?.lastActivity ?? .distantPast) }
     }
 }
 

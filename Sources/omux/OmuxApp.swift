@@ -662,6 +662,8 @@ struct ContentView: View {
                         // Above the panes: their layout is measured with GeometryReader, which
                         // otherwise paints over the header.
                         .zIndex(1)
+                    CanvasTabStrip()
+                        .zIndex(1)
                     // Over the terminal, so a notice doesn't resize the session.
                     ZStack(alignment: .top) {
                         if home.shown {
@@ -769,9 +771,9 @@ struct SessionHeader: View {
                 .foregroundStyle(showSidebar ? .primary : .secondary)
                 .help(sidebarLayout == "rail" ? "Session list (⌃⌘S). Closed, the sessions are tabs up here and the project rail stays." : "Sidebar (⌃⌘S)")
             if let shown = store.shownLayout {
-                // Every pane has its own header; this one names the project they belong to.
+                // Every pane has its own header; this one names the projects they belong to.
                 Image(systemName: "folder").foregroundStyle(.tertiary)
-                Text(store.selectedGroup?.name ?? "Panes")
+                Text(store.selectedTabID.flatMap { id in store.canvases.index(containing: id).map { store.title(of: store.canvases[$0]) } } ?? "Panes")
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                 Text("\(shown.ids.count) panes")
@@ -852,6 +854,19 @@ struct SessionHeader: View {
                             }
                         }
                     }
+                    // With the project rail, other projects' sessions aren't in the list to pick from.
+                    let elsewhere = store.groups.filter { $0.id != store.selectedGroup?.id && !$0.tabs.isEmpty }
+                    if !elsewhere.isEmpty {
+                        Section("From another project") {
+                            ForEach(elsewhere) { group in
+                                Menu(group.name) {
+                                    ForEach(group.tabs) { other in
+                                        Button(other.name) { store.splitPane(id, with: other.id, axis: .horizontal) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } label: {
                     Image(systemName: "rectangle.split.2x1")
                         .font(.system(size: 11.5, weight: .medium))
@@ -862,7 +877,7 @@ struct SessionHeader: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Split: a shell or another session beside this one")
+                .help("Split: a shell or another session, of any project, beside this one")
             }
             Button { showFiles.toggle() } label: { Image(systemName: "sidebar.trailing") }
                 .foregroundStyle(showFiles ? .primary : .secondary)
@@ -1238,6 +1253,19 @@ struct AppCommands: Commands {
             Button("Clear Panes") { store.clearSplit() }
                 .keyboardShortcut("s", modifiers: [.command, .option, .shift])
                 .disabled(store.splitIDs.isEmpty)
+            Divider()
+            Button("Open Session in New Tab") { if let id = store.selectedTabID { store.openInNewTab(id) } }
+                .disabled(store.selectedTabID == nil)
+            // Like a browser's tabs; the main view counts as the first.
+            let fewTabs = store.tabCanvases.isEmpty
+            Button("Show Next Tab") { store.cycleCanvas(by: 1) }
+                .keyboardShortcut(.tab, modifiers: [.control])
+                .disabled(fewTabs)
+            Button("Show Previous Tab") { store.cycleCanvas(by: -1) }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                .disabled(fewTabs)
+            Button("Close Tab") { if let id = store.activeCanvasID { store.closeCanvas(id) } }
+                .disabled(store.activeCanvasID == nil)
             Divider()
             Button("Bigger") { Fonts.adjustSize(by: 1) }.keyboardShortcut("+")
             Button("Smaller") { Fonts.adjustSize(by: -1) }.keyboardShortcut("-")
