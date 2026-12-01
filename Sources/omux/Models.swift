@@ -207,14 +207,17 @@ struct LenientList<Element: Decodable>: Decodable {
 struct Workspace: Codable {
     var groups: [TabGroup] = []
     var selectedTabID: UUID?
-    /// Each project's panes, by project id, when it showed more than one session.
+    /// Each project's panes, by project id, when it showed more than one session. Still written
+    /// for builds from before `canvases`, which read only this.
     var layouts: [String: PaneLayout] = [:]
+    /// The panes and tabs; nil in a workspace from before them, whose `layouts` stand in.
+    var canvases: [PaneCanvas]?
 
-    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:]) {
-        self.groups = groups; self.selectedTabID = selectedTabID; self.layouts = layouts
+    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:], canvases: [PaneCanvas]? = nil) {
+        self.groups = groups; self.selectedTabID = selectedTabID; self.layouts = layouts; self.canvases = canvases
     }
 
-    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout }
+    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout, canvases }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -227,6 +230,14 @@ struct Workspace: Codable {
            let group = groups.first(where: { $0.tabs.contains { $0.id == first } }) {
             layouts[group.id.uuidString] = single
         }
+        // One canvas that can't be read is dropped, not the others. Unlike a project, it is no
+        // loss worth keeping the file for: its sessions are still in the sidebar.
+        canvases = (try? c.decodeIfPresent([Optionally<PaneCanvas>].self, forKey: .canvases))?.compactMap(\.value)
+    }
+
+    private struct Optionally<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) { value = try? Value(from: decoder) }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -234,6 +245,7 @@ struct Workspace: Codable {
         try c.encode(groups, forKey: .groups)
         try c.encodeIfPresent(selectedTabID, forKey: .selectedTabID)
         try c.encode(layouts, forKey: .layouts)
+        try c.encodeIfPresent(canvases, forKey: .canvases)
     }
 }
 

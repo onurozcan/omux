@@ -352,7 +352,10 @@ struct TabRow: View {
                 } else {
                     HStack(spacing: 5) {
                         Text(tab.name).lineLimit(1).frame(minHeight: 18)
-                        if store.layout(near: tab.id)?.contains(tab.id) == true {
+                        if store.isOnTab(tab.id) {
+                            Image(systemName: "rectangle.on.rectangle").imageScale(.small).foregroundStyle(.tertiary)
+                                .help("Open in a tab")
+                        } else if store.layout(near: tab.id)?.contains(tab.id) == true {
                             // On the project's canvas.
                             Image(systemName: "square.grid.2x2").imageScale(.small).foregroundStyle(.tertiary)
                                 .help("Shown in a pane")
@@ -547,6 +550,8 @@ struct TabMenu: View {
     var body: some View {
         Button("Rename") { store.renamingID = tab.id }
         Button("Edit Session…") { store.editingTabID = tab.id }
+        Divider()
+        Button("Open in New Tab") { store.openInNewTab(tab.id) }
         if store.splitIDs.contains(tab.id) {
             Button("Close Pane") { store.removeFromSplit(tab.id) }
         } else if let selected = store.selectedTabID, selected != tab.id {
@@ -560,6 +565,7 @@ struct TabMenu: View {
             Button("New Shell to the Right") { store.selectedTabID = tab.id; store.splitWithShell(tab.id, axis: .horizontal) }
             Button("New Shell Below") { store.selectedTabID = tab.id; store.splitWithShell(tab.id, axis: .vertical) }
         }
+        Divider()
         Menu("Color") {
             ForEach(TabColor.allCases) { color in
                 Button(color.label) { store.updateTab(tab.id) { $0.color = color } }
@@ -609,6 +615,16 @@ struct GroupMenu: View {
         Button("New Session") { store.newTab(in: group.id) }
         Button("New Session in Worktree…") { store.newWorktreeGroupID = group.id }
         Button("New Shell") { store.newTab(in: group.id, command: "") }
+        Divider()
+        // Its panes, or the session it showed last; disabled while it has no session.
+        Button("Open in New Tab") { store.openInNewTab(group: group.id) }
+            .disabled(group.tabs.isEmpty)
+        if let selected = store.selectedTabID, group.tabs.contains(where: { $0.id != selected }) {
+            Menu("Show in Pane") {
+                Button("Right of \(store.tab(selected)?.name ?? "current")") { store.showInPane(group: group.id, axis: .horizontal) }
+                Button("Below \(store.tab(selected)?.name ?? "current")") { store.showInPane(group: group.id, axis: .vertical) }
+            }
+        }
         Divider()
         Button("Rename") { store.renamingID = group.id }
         Button("Edit Project…") { store.editingGroupID = group.id }

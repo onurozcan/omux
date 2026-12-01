@@ -42,6 +42,13 @@ final class Store: ObservableObject {
             // Going to a session leaves Home, also when it is the session that was selected already.
             if HomeState.shared.shown { HomeState.shared.shown = false }
             if let maximized = maximizedID, maximized != id { maximizedID = nil }
+            // A tab goes back to the pane last selected on it; the main view to what it showed last.
+            if let index = canvases.index(containing: id) {
+                if canvases[index].focus != id { canvases[index].focus = id }
+                if !canvases[index].isTab { mainSelectionID = id }
+            } else {
+                mainSelectionID = id
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.clearAttention(id)
                 self?.refreshBusy(id)
@@ -100,17 +107,24 @@ final class Store: ObservableObject {
     private var browsers: [UUID: BrowserSession] = [:]
 
     private var terminals: [UUID: TermView] = [:]
-    /// Each project's arrangement of panes, by project id; a project has at most one.
-    /// Shown while the selected session is one of its panes.
-    @Published var layouts: [UUID: PaneLayout] = [:]
+    /// Every arrangement of panes, tabs among them in the order of the tab strip; see `PaneCanvas`.
+    /// One is shown while the selected session is one of its panes.
+    @Published var canvases: [PaneCanvas] = []
+    /// The session the main view showed last, the view the sidebar picks for: what its item in
+    /// the tab strip goes back to.
+    private(set) var mainSelectionID: UUID?
     /// One pane of the layout shown on its own for a while; the layout stays as it was.
     @Published var maximizedID: UUID?
     /// What each pane measures on screen, reported by the view, so a new pane isn't put where it can't fit.
     var paneSizes: [UUID: CGSize] = [:]
     /// Below this, a pane isn't split further; the new pane joins the layout at the top level instead.
     static let comfortablePane = CGSize(width: 360, height: 220)
-    /// The sessions in the layout, in reading order.
-    var splitIDs: [UUID] { selectedGroup.flatMap { layouts[$0.id] }?.ids ?? [] }
+    /// The sessions of the panes around the selected session, in reading order; none for a tab
+    /// that holds the session alone.
+    var splitIDs: [UUID] {
+        guard let ids = selectedTabID.flatMap(layout(near:))?.ids, ids.count > 1 else { return [] }
+        return ids
+    }
     /// Sessions each session started with `omux new`; only those may it steer or close.
     var cliChildren: [UUID: Set<UUID>] = [:]
     /// Projects already told, this launch, that their agent waits for a folder.
@@ -148,16 +162,15 @@ final class Store: ObservableObject {
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.save() }
             .store(in: &cancellables)
-        $layouts.dropFirst()
+        $canvases.dropFirst()
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.save() }
             .store(in: &cancellables)
-        // The saved arrangements, minus sessions that no longer exist.
-        for (key, saved) in saved?.layouts ?? [:] {
-            guard let gid = UUID(uuidString: key), groups.contains(where: { $0.id == gid }),
-                  let live = saved.keeping({ allIDs.contains($0) }), live.ids.count > 1 else { continue }
-            layouts[gid] = live
-        }
+        // The saved arrangements, minus sessions that no longer exist. A workspace from before
+        // tabs has each project's panes instead.
+        let restored = saved?.canvases ?? .from(layouts: saved?.layouts ?? [:], groups: groups)
+        canvases = restored.keeping { allIDs.contains($0) }
+        mainSelectionID = selectedTabID.flatMap { id in canvases.index(containing: id).map { canvases[$0].isTab } == true ? nil : id }
 
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.async {
@@ -277,39 +290,57 @@ final class Store: ObservableObject {
         return shown.ids
     }
 
-    /// The panes of the project `id` belongs to, without sessions that no longer exist.
-    func layout(near id: UUID) -> PaneLayout? {
-        guard let gid = group(containing: id)?.id else { return nil }
-        return layouts[gid]?.keeping({ tab($0) != nil })
+    /// The canvas `id` is on; for a session on none, the panes of its project's other sessions,
+    /// which it joins when it is split (a canvas without a tab holding one of them).
+    private func canvasIndex(near id: UUID) -> Int? {
+        if let index = canvases.index(containing: id) { return index }
+        guard let group = group(containing: id) else { return nil }
+        let siblings = Set(group.tabs.map(\.id))
+        return canvases.firstIndex { !$0.isTab && $0.layout.ids.contains(where: siblings.contains) }
     }
 
+    /// The panes `id` is among, or would join (see `canvasIndex(near:)`), without sessions that no longer exist.
+    func layout(near id: UUID) -> PaneLayout? {
+        canvasIndex(near: id).flatMap { canvases[$0].layout.keeping { tab($0) != nil } }
+    }
+
+    /// `new` on the canvas `id` is on or near, else on a new one without a tab. A canvas left
+    /// with nothing worth keeping goes.
     private func setLayout(_ new: PaneLayout?, near id: UUID) {
-        guard let gid = group(containing: id)?.id else { return }
-        if let new, new.ids.count > 1 { layouts[gid] = new } else { layouts[gid] = nil; maximizedID = nil }
+        if let index = canvasIndex(near: id) {
+            var canvas = canvases[index]
+            if let new { canvas.layout = new }
+            if new != nil, canvas.isWorthKeeping { canvases[index] = canvas } else { canvases.remove(at: index) }
+        } else if let new, new.ids.count > 1 {
+            canvases.append(PaneCanvas(layout: new))
+        }
+        if (new?.ids.count ?? 0) < 2 { maximizedID = nil }
     }
 
     /// The arrangement on screen, or nil for the selected session alone.
     var shownLayout: PaneLayout? {
-        guard let selected = selectedTabID, let live = layout(near: selected),
-              live.ids.count > 1, live.contains(selected), maximizedID != selected else { return nil }
+        guard let selected = selectedTabID, let index = canvases.index(containing: selected), maximizedID != selected,
+              let live = canvases[index].layout.keeping({ tab($0) != nil }), live.ids.count > 1 else { return nil }
         return live
     }
 
-    /// Whether the single pane on screen is a maximized member of its project's panes.
+    /// Whether the single pane on screen is a maximized member of its canvas's panes.
     var isMaximized: Bool {
-        guard let selected = selectedTabID, maximizedID == selected, let live = layout(near: selected) else { return false }
-        return live.ids.count > 1 && live.contains(selected)
+        guard let selected = selectedTabID, maximizedID == selected, let index = canvases.index(containing: selected) else { return false }
+        return canvases[index].layout.ids.count > 1
     }
 
     /// Splits `id`'s pane and puts `other` beside (horizontal) or below it (vertical), or
-    /// before it (left, above) with `before`. Both must be sessions of the same project; the
-    /// project's existing panes are kept, and `id` joins them first if it wasn't among them.
+    /// before it (left, above) with `before`. They may be sessions of different projects. The
+    /// panes `id` is among are kept, and `id` joins its project's panes first if it was on none.
+    /// `other` leaves the canvas it was on, since a session is on one at most.
     func splitPane(_ id: UUID, with other: UUID, axis: Axis, before: Bool = false) {
-        guard id != other, let gid = group(containing: id)?.id, group(containing: other)?.id == gid else { return }
+        guard id != other, tab(id) != nil, tab(other) != nil else { return }
+        let near = canvasIndex(near: id)
         var current = layout(near: id) ?? .session(id)
         if current.contains(other) { current = current.removing(other) ?? .session(id) }
         if !current.contains(id) {
-            // A session shown on its own joins the project's panes as a new column.
+            // A session shown on its own joins its project's panes as a new column.
             let share = min(max(1 / Double(current.ids.count + 1), 0.25), 0.5)
             current = .split(axis: .horizontal, fraction: 1 - share, first: current, second: .session(id))
         }
@@ -330,18 +361,16 @@ final class Store: ObservableObject {
         } else {
             new = current.splitting(id, with: other, axis: axis, before: before)
         }
+        if let from = canvases.index(containing: other), from != near { canvases = canvases.removing(other) }
         setLayout(new, near: id)
         maximizedID = nil
         selectedTabID = other
     }
 
-    /// A session dropped on `edge` of `target`'s pane: moved there if it's among the panes,
-    /// otherwise added there from the sidebar. Only within one project.
+    /// A session dropped on `edge` of `target`'s pane: moved there if it's among the same panes,
+    /// otherwise added there, from the sidebar or from other panes.
     func dropSession(_ id: UUID, on target: UUID, edge: Edge) {
-        guard let gid = group(containing: id)?.id, group(containing: target)?.id == gid else {
-            Self.showError("Panes hold one project", "Sessions of different projects can't share the window.")
-            return
-        }
+        guard tab(id) != nil, tab(target) != nil else { return }
         if id == target {
             // Picking a session up in the sidebar selects it, so the main area shows it alone and
             // the drop lands on itself: that means "put me on the project's canvas", on that side.
@@ -359,7 +388,10 @@ final class Store: ObservableObject {
             selectedTabID = id
             return
         }
-        if layout(near: id)?.contains(id) == true { movePane(id, to: target, edge: edge); return }
+        if let from = canvases.index(containing: id), from == canvases.index(containing: target) {
+            movePane(id, to: target, edge: edge)
+            return
+        }
         let axis: Axis = (edge == .leading || edge == .trailing) ? .horizontal : .vertical
         splitPane(target, with: id, axis: axis, before: edge == .leading || edge == .top)
     }
@@ -408,31 +440,164 @@ final class Store: ObservableObject {
     }
 
     func toggleSplit(_ id: UUID) {
-        if layout(near: id)?.contains(id) == true { removeFromSplit(id) } else { addToSplit(id) }
+        // As the menu names it: a tab that holds the session alone is no side by side to leave.
+        if splitIDs.contains(id) { removeFromSplit(id) } else { addToSplit(id) }
     }
 
-    /// Shows `id` beside the selected session (to its right), within the same project.
+    /// Shows `id` beside the selected session (to its right).
     func addToSplit(_ id: UUID) {
         guard let selected = selectedTabID, selected != id else { return }
         splitPane(selected, with: id, axis: .horizontal)
     }
 
+    /// Takes `id` off its canvas; the session keeps running. A tab it was alone on closes.
     func removeFromSplit(_ id: UUID) {
-        guard let current = layout(near: id) else { return }
+        guard let current = layout(near: id), current.contains(id) else { return }
+        let canvasID = canvases.index(containing: id).map { canvases[$0].id }
+        let wasOnTab = isOnTab(id)
         setLayout(current.removing(id), near: id)
         if maximizedID == id { maximizedID = nil }
+        // The selected pane closed on a tab: the tab stays on show with a pane that is left, or,
+        // when none is, the session is what the main view shows now.
+        guard wasOnTab, selectedTabID == id else { return }
+        if let front = canvasID.flatMap({ cid in canvases.first { $0.id == cid } })?.front {
+            selectedTabID = front
+        } else {
+            mainSelectionID = id
+        }
     }
 
-    /// Evens out the selected project's panes.
+    /// Evens out the panes around the selected session.
     func tidyPanes() {
-        guard let gid = selectedGroup?.id, let current = layouts[gid] else { return }
-        layouts[gid] = current.balanced
+        guard let selected = selectedTabID, let index = canvasIndex(near: selected) else { return }
+        canvases[index].layout = canvases[index].layout.balanced
     }
 
-    /// Clears the selected project's panes.
+    /// Clears the panes around the selected session; a tab keeps the selected session.
     func clearSplit() {
-        if let gid = selectedGroup?.id { layouts[gid] = nil }
         maximizedID = nil
+        guard let selected = selectedTabID, let index = canvasIndex(near: selected) else { return }
+        if canvases[index].isTab, canvases[index].layout.contains(selected) {
+            canvases[index].layout = .session(selected)
+        } else {
+            canvases.remove(at: index)
+        }
+    }
+
+    // MARK: Tabs
+
+    /// The canvases with a tab over the main area, in the strip's order.
+    var tabCanvases: [PaneCanvas] { canvases.filter(\.isTab) }
+
+    /// The tab on show; nil for the main view, which shows what the sidebar picks.
+    var activeCanvasID: UUID? {
+        guard let selected = selectedTabID, let index = canvases.index(containing: selected), canvases[index].isTab else { return nil }
+        return canvases[index].id
+    }
+
+    func isOnTab(_ id: UUID) -> Bool { canvases.index(containing: id).map { canvases[$0].isTab } ?? false }
+
+    /// What the main view shows when it is picked in the tab strip: the session it showed last,
+    /// else the first one not on a tab. nil when every session is on a tab.
+    var mainSessionID: UUID? {
+        if let id = mainSelectionID, tab(id) != nil, !isOnTab(id) { return id }
+        return allTabs.first { !isOnTab($0.tab.id) }?.tab.id
+    }
+
+    /// `id` in a new tab of its own, at the end of the strip. From other panes, it moves.
+    func openInNewTab(_ id: UUID) {
+        guard tab(id) != nil else { return }
+        if let index = canvases.index(containing: id), canvases[index].isTab, canvases[index].layout.ids == [id] {
+            // Already a tab of its own.
+            selectedTabID = id
+            return
+        }
+        canvases = canvases.removing(id)
+        canvases.append(PaneCanvas(layout: .session(id), isTab: true, focus: id))
+        maximizedID = nil
+        selectedTabID = id
+    }
+
+    /// A project in a new tab: its panes when it has some, else the session it showed last.
+    func openInNewTab(group groupID: UUID) {
+        guard let group = groups.first(where: { $0.id == groupID }) else { return }
+        let ids = Set(group.tabs.map(\.id))
+        if let index = canvases.firstIndex(where: { !$0.isTab && $0.layout.ids.contains(where: ids.contains) }) {
+            var canvas = canvases.remove(at: index)
+            canvas.isTab = true
+            canvases.append(canvas)
+            maximizedID = nil
+            selectedTabID = canvas.front
+            return
+        }
+        guard let pick = RailState.shared.pick(group, in: self) else { return }
+        // Already on a tab, such as its panes opened in one before: that tab, as it is.
+        if let index = canvases.index(containing: pick.id), canvases[index].isTab {
+            selectCanvas(canvases[index].id)
+        } else {
+            openInNewTab(pick.id)
+        }
+    }
+
+    /// A project's session beside or below the selected one: the session it showed last, or
+    /// another one when that is the selected session. One already on screen is only selected.
+    func showInPane(group groupID: UUID, axis: Axis) {
+        guard let selected = selectedTabID, let group = groups.first(where: { $0.id == groupID }),
+              let pick = RailState.shared.pick(group, in: self, other: selected) else { return }
+        if shownIDs.contains(pick.id) {
+            selectedTabID = pick.id
+        } else {
+            splitPane(selected, with: pick.id, axis: axis)
+        }
+    }
+
+    /// Shows a tab, on the pane selected there last; nil shows the main view.
+    func selectCanvas(_ id: UUID?) {
+        if let id {
+            guard let canvas = canvases.first(where: { $0.id == id }),
+                  let front = canvas.front.flatMap({ tab($0) != nil ? $0 : nil }) ?? canvas.layout.ids.first(where: { tab($0) != nil })
+            else { return }
+            selectedTabID = front
+        } else if let main = mainSessionID {
+            selectedTabID = main
+        }
+    }
+
+    /// The next or previous item of the tab strip, the main view first; round at the ends.
+    func cycleCanvas(by step: Int) {
+        let items: [UUID?] = (mainSessionID == nil ? [] : [nil]) + tabCanvases.map(\.id)
+        guard items.count > 1 else { return }
+        let current = items.firstIndex { $0 == activeCanvasID } ?? 0
+        selectCanvas(items[(current + step % items.count + items.count) % items.count])
+    }
+
+    /// Closes a tab; its sessions keep running and are in the sidebar as before. The tab on
+    /// show gives way to the one after it, or before it at the end, or the main view.
+    func closeCanvas(_ id: UUID) {
+        guard let index = canvases.firstIndex(where: { $0.id == id }) else { return }
+        let wasActive = activeCanvasID == id
+        let position = tabCanvases.firstIndex { $0.id == id } ?? 0
+        let closed = canvases.remove(at: index)
+        if let maximized = maximizedID, closed.layout.contains(maximized) { maximizedID = nil }
+        guard wasActive else { return }
+        let rest = tabCanvases
+        selectCanvas(rest.isEmpty ? nil : rest[min(position, rest.count - 1)].id)
+    }
+
+    /// Closes every tab but `id`.
+    func closeOtherCanvases(than id: UUID) {
+        for canvas in tabCanvases where canvas.id != id { closeCanvas(canvas.id) }
+    }
+
+    /// The tab's name: its session, its project, or its projects.
+    func title(of canvas: PaneCanvas) -> String {
+        let ids = canvas.layout.ids.filter { tab($0) != nil }
+        if ids.count == 1, let only = tab(ids[0]) { return only.name }
+        var projects: [String] = []
+        for id in ids {
+            if let name = group(containing: id)?.name, !projects.contains(name) { projects.append(name) }
+        }
+        return projects.isEmpty ? "Panes" : projects.joined(separator: " + ")
     }
 
     private func startAllSessions() {
@@ -1618,9 +1783,9 @@ final class Store: ObservableObject {
         runtime[id] = nil
         sessions[id] = nil
         // Only the closed pane goes; its neighbours fill the space and one of them takes the selection.
-        let wasOnCanvas = layout(near: id)?.contains(id) == true
+        let canvasID = canvases.index(containing: id).map { canvases[$0].id }
         removeFromSplit(id)
-        let nextPane = wasOnCanvas ? layout(near: id)?.ids.first : nil
+        let nextPane = canvasID.flatMap { cid in canvases.first { $0.id == cid } }?.front
         cliChildren[id] = nil
         for key in cliChildren.keys { cliChildren[key]?.remove(id) }
         Notifier.shared.clear(tabID: id)
@@ -1882,7 +2047,7 @@ final class Store: ObservableObject {
 
     private func save() {
         Persistence.save(Workspace(groups: groups, selectedTabID: selectedTabID,
-                                   layouts: Dictionary(uniqueKeysWithValues: layouts.map { ($0.key.uuidString, $0.value) })))
+                                   layouts: canvases.layoutsByProject(groups), canvases: canvases))
     }
 
     func applyAppearance() {
