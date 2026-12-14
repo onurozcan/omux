@@ -60,12 +60,14 @@ enum RemoteHost {
         H=\(Git.quote(host))
         BIN=\(Git.quote(binaries ?? ""))
         # One question to the machine: what it is, and which host program it has, if any.
-        INFO=$(\(ssh) "$H" 'uname -sm; sha256sum \(remoteBinary) 2>/dev/null | cut -d" " -f1') || { printf "Couldn't reach %s.\\n" "$H"; exit 1; }
+        # A Mac before macOS 15 has no sha256sum; shasum is on every one.
+        INFO=$(\(ssh) "$H" 'uname -sm; (sha256sum \(remoteBinary) 2>/dev/null || shasum -a 256 \(remoteBinary) 2>/dev/null) | cut -d" " -f1') || { printf "Couldn't reach %s.\\n" "$H"; exit 1; }
         SYS=$(printf '%s\\n' "$INFO" | sed -n 1p)
         HAVE=$(printf '%s\\n' "$INFO" | sed -n 2p)
         case "$SYS" in
           "Linux x86_64") F=omux-host-linux-x86_64 ;;
           "Linux aarch64"|"Linux arm64") F=omux-host-linux-aarch64 ;;
+          "Darwin arm64"|"Darwin x86_64") F=omux-host-darwin ;;
           *) printf "omux can't run sessions on %s yet.\\n" "$SYS"; exit 1 ;;
         esac
         if [ -f "$BIN/$F.sha256" ] && [ "$HAVE" != "$(cat "$BIN/$F.sha256")" ]; then

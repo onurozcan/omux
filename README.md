@@ -60,7 +60,7 @@ omux turns that into a dashboard.
 | Feature | What it does |
 | --- | --- |
 | **Projects and sessions** | A project is a folder plus a default agent, shown as a tile on a rail; resting the pointer on the rail opens it with every project's name and what its sessions are doing. Sessions sit beside it: drag to reorder, rename, color, move between projects. Closing the list (⌃⌘S) turns them into tabs along the top, agents on the left and shells apart on the right. |
-| **Remote machines** | Edit Project › Machine, or File › New Remote Project… (⌃⌘N): sessions run on a machine you reach with ssh and survive the Mac sleeping or omux quitting. omux installs itself there over the same connection. Files, Changes, the transcript and Codex work as they do locally. Linux on Intel and ARM. |
+| **Remote machines** | Edit Project › Machine, or File › New Remote Project… (⌃⌘N): sessions run on a machine you reach with ssh and survive the Mac sleeping or omux quitting. omux installs itself there over the same connection. Files, Changes, the transcript and Codex work as they do locally. Linux, and macOS 14 or later, on Intel and ARM. |
 | **Conversations that resume** | Each Claude Code session keeps its session ID and each Codex session its thread, so Restart and relaunch reopen the exact conversation. |
 | **Live status** | Working, needs you or done, per session. The Dock badge counts sessions waiting on you, and a notification brings you to the right one. |
 | **Allow or deny from the sidebar** | Claude Code tool permissions and Codex approvals answered without switching sessions. Deny lets you tell the agent what to do instead. |

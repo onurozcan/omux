@@ -59,8 +59,11 @@ final class RemoteMachinesTests: XCTestCase {
         XCTAssertEqual(report.sessions.map(\.id), ["abc", "def"])
         XCTAssertEqual(report.running.map(\.id), ["abc"])
 
-        let bare = try XCTUnwrap(RemoteMachines.report(from: "sys=Darwin arm64\nhome=/Users/me\nclaude=no\n"))
+        let bare = try XCTUnwrap(RemoteMachines.report(from: "sys=FreeBSD amd64\nhome=/home/me\nclaude=no\n"))
         XCTAssertFalse(bare.supported)
+        for mac in ["Darwin arm64", "Darwin x86_64"] {
+            XCTAssertTrue(try XCTUnwrap(RemoteMachines.report(from: "sys=\(mac)\nhome=/Users/me\n")).supported, "another Mac runs sessions too")
+        }
         XCTAssertNil(bare.hostVersion)
         XCTAssertNil(bare.folderExists)
         XCTAssertNil(RemoteMachines.report(from: ""), "nothing printed is no report")

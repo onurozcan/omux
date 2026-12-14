@@ -16,3 +16,4 @@ DerivedData/
 *.log
 .wrangler/
 .build-al2*/
+.build-host-*/

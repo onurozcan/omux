@@ -30,6 +30,12 @@ for arg in "$@"; do
 done
 
 swift build -c release 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | tail -20
+# The session host for other Macs is built here, not in a container: the build above made it
+# for this Mac's processor, and this makes it for the other one.
+case "$(uname -m)" in arm64) OTHER_ARCH=x86_64 ;; *) OTHER_ARCH=arm64 ;; esac
+# In a build folder of its own: in .build it would take over .build/release, which the rest of
+# this script copies from.
+swift build -c release --product omux-host --triple "$OTHER_ARCH-apple-macosx" --scratch-path ".build-host-$OTHER_ARCH" 2>&1 | grep -E "error|Build of product" | tail -5
 
 APP="build/$NAME.app"
 rm -rf "$APP"
@@ -58,6 +64,21 @@ elif [[ "$MODE" == dist ]]; then
   echo "Run scripts/fetch-host.sh (GitHub's builds for this commit) first." >&2
   exit 1
 fi
+# The host for another Mac: one file for Apple silicon and Intel, packed like the Linux ones,
+# with the hash omux compares with the copy on a machine. Signed, since Apple silicon runs
+# nothing unsigned, and hashed after: the signature is part of the file. $1 identity,
+# remaining args extra codesign options.
+pack_mac_host() {
+  local identity=$1; shift
+  local out="$APP/Contents/Resources/host"
+  mkdir -p "$out"
+  lipo -create .build/release/omux-host ".build-host-$OTHER_ARCH/release/omux-host" -output "$out/omux-host-darwin"
+  strip "$out/omux-host-darwin" 2>/dev/null
+  codesign --force --sign "$identity" --identifier "$BUNDLE_ID.host" "$@" "$out/omux-host-darwin" 2>&1 | without "replacing existing signature"
+  shasum -a 256 "$out/omux-host-darwin" | cut -d' ' -f1 > "$out/omux-host-darwin.sha256"
+  /usr/bin/tar -cJf "$out/omux-host-darwin.tar.xz" --options 'xz:compression-level=9' -C "$out" omux-host-darwin
+  rm "$out/omux-host-darwin"
+}
 for bundle in .build/release/*.bundle; do
   [ -e "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"
 done
@@ -91,6 +112,7 @@ if [[ "$MODE" == "install" ]]; then
   IDENTITY=$(echo "$IDENTITIES" | awk '/Developer ID Application/ && !found { print $2; found = 1 }')
   [[ -z "$IDENTITY" ]] && IDENTITY=$(echo "$IDENTITIES" | awk '/Apple Development/ && !found { print $2; found = 1 }')
   sign_sparkle "${IDENTITY:--}"
+  pack_mac_host "${IDENTITY:--}"
   codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/omux" 2>&1 | without "replacing existing signature"
   codesign --force --sign "${IDENTITY:--}" "$APP" 2>&1 | without "replacing existing signature"
   # Install to /Applications so Finder's "Open in omux" service and Dock stay registered.
@@ -123,6 +145,7 @@ fi
 
 # Hardened runtime and a secure timestamp are required for notarization.
 sign_sparkle "$IDENTITY" --options runtime --timestamp
+pack_mac_host "$IDENTITY" --options runtime --timestamp
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP/Contents/Resources/bin/omux"
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
 codesign --verify --strict --deep "$APP"

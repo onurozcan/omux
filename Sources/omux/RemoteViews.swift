@@ -51,7 +51,7 @@ struct MachineCheck: View {
             case .reachable(let report):
                 line(.good, "Reached \(host): \(report.system)")
                 if !report.supported {
-                    line(.bad, "omux can't run sessions on \(report.system) yet. Linux on Intel or ARM works; Windows through WSL.")
+                    line(.bad, "omux can't run sessions on \(report.system) yet. Linux and macOS work, on Intel or ARM; Windows through WSL.")
                 } else if report.hostVersion != nil {
                     line(.good, report.running.isEmpty ? "omux is set up there" : "omux is set up there, with \(report.running.count) session\(report.running.count == 1 ? "" : "s") running")
                 } else {
