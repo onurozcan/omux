@@ -16,7 +16,7 @@ struct MachineReport: Equatable {
     var sessions: [SessionInfo] = []
 
     /// Whether this build of omux has a host program for that system.
-    var supported: Bool { ["Linux x86_64", "Linux aarch64", "Linux arm64"].contains(system) }
+    var supported: Bool { ["Linux x86_64", "Linux aarch64", "Linux arm64", "Darwin arm64", "Darwin x86_64"].contains(system) }
     var running: [SessionInfo] { sessions.filter { $0.exited == nil } }
 }
 
@@ -151,7 +151,10 @@ final class RemoteMachines: ObservableObject {
         \(resolve)
         printf 'sys=%s\\n' "$(uname -sm)"
         printf 'home=%s\\n' "$HOME"
-        if "${SHELL:-/bin/sh}" -lc 'command -v claude' >/dev/null 2>&1; then echo claude=yes; else echo claude=no; fi
+        # Asked of a login shell, then looked for where it is usually installed: a Mac's zsh
+        # reads .zshrc, where the installer puts Claude Code on the path, only when it is
+        # interactive, as a session's shell is and this one isn't.
+        if "${SHELL:-/bin/sh}" -lc 'command -v claude' >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ] || [ -x /opt/homebrew/bin/claude ] || [ -x /usr/local/bin/claude ]; then echo claude=yes; else echo claude=no; fi
         if [ -x "$HOME/.omux/bin/omux-host" ]; then
           printf 'host=%s\\n' "$("$HOME/.omux/bin/omux-host" version 2>/dev/null)"
           printf 'sessions=%s\\n' "$("$HOME/.omux/bin/omux-host" list --json 2>/dev/null)"

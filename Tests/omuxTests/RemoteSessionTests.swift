@@ -21,6 +21,8 @@ final class RemoteSessionTests: XCTestCase {
         let script = RemoteHost.script(host: "me@dev box", tab: tab, name: "s", directory: "/srv/app", run: nil)
         XCTAssertTrue(script.contains("H='me@dev box'"))
         XCTAssertTrue(script.contains("sha256sum ~/.omux/bin/omux-host"), "checks which host program is there before attaching")
+        XCTAssertTrue(script.contains("shasum -a 256 ~/.omux/bin/omux-host"), "a Mac before macOS 15 has no sha256sum")
+        XCTAssertTrue(script.contains(#""Darwin arm64"|"Darwin x86_64") F=omux-host-darwin ;;"#), "another Mac gets the host built for Macs")
         XCTAssertTrue(script.contains("[ $code -ne 255 ] && exit $code"), "only a lost connection is retried")
         // It is a shell script: the shell must take it.
         let check = Process()
