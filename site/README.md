@@ -17,7 +17,13 @@ Check desktop and phone layouts. Open Billing tests in Split, make an approval d
 
 Below the demo, approve or deny the billing command and check that the same decision appears in the session. Inspect both branches and follow each link to the corresponding diff. Simulate sleep, reconnect and replay the example. Open the release, marketing and short drama templates in both Canvas and Board. The template, tasks and owners should match the preview.
 
-When changing the social card, keep the image URL, type, size and alternative text in sync across `index.html`, `scripts/build-pages.py` and `scripts/build-changelog.py`. Check the generated pages before publishing.
+## Regenerate the social card
+
+Open `scripts/social-card.html` to preview the design. It loads the homepage stylesheet and omux SVG logo, with CSS for the windows and Canvas for the light trails. It uses no generated artwork or network resources.
+
+Run `./scripts/build-social.sh` from the repository root on macOS with Google Chrome installed. Set `CHROME` to use another Chromium executable. The script renders at double resolution and exports `site/omux-social.jpg` with `sips`. An optional output path lets you preview a change before replacing the published file. The static site serves the checked-in JPEG.
+
+When updating the card, bump the image URL version and keep the dimensions and alternative text in sync across `index.html`, `scripts/build-pages.py` and `scripts/build-changelog.py`. Check the generated pages before publishing.
 
 ## Deploy to Cloudflare Pages
 

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>omux social card</title>
+<link rel="stylesheet" href="../site/home.css">
+<style>
+  /* Fixed 1200 × 630 artboard. Keep the copy inside a centered 2:1 crop. */
+  body {
+    width: 1200px; height: 630px; position: relative; overflow: hidden; isolation: isolate;
+    background: radial-gradient(ellipse 380px 370px at 65% 54%, #11515388, transparent),
+      radial-gradient(ellipse 480px 410px at 94% 56%, #5843ab99, transparent),
+      radial-gradient(ellipse 650px 400px at 6% 108%, #0c4b4d99, transparent), #080b0f;
+  }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1 }
+  main { position: absolute; top: 154px; left: 68px }
+  .brand { font-size: 53px; gap: 7px; margin-left: -11px; letter-spacing: -.056em }
+  .brand img { width: 96px; height: 96px }
+  h1 { font-size: 88px; font-weight: 650; line-height: 1.035; letter-spacing: -.046em; margin-top: 16px }
+  h1 span { display: block }
+  .stack {
+    position: absolute; top: 183px; left: 641px; width: 398px; height: 291px;
+    transform: perspective(1250px) rotateY(-19deg) rotateX(10deg) rotateZ(-6deg);
+    transform-style: preserve-3d;
+  }
+  .pane {
+    --edge: #89fbe4; --low: #67baf5;
+    position: absolute; inset: 0; border: 2px solid transparent; border-radius: 30px;
+    background:
+      linear-gradient(135deg, #1c2b32, #0e121b 44%, #131523) padding-box,
+      linear-gradient(132deg, var(--edge) 6%, #ceeefa77 29%, #b1cdfc55 63%, var(--low) 96%) border-box;
+    box-shadow: 1px 3px 0 #141e2f, 2px 6px 0 #7795aeaa, 2px 8px 0 #253345,
+      2px 28px 56px #020712e6, -7px 3px 46px #537bb12e, inset 1px 2px 0 #ffffff1a,
+      -5px -5px 45px -20px var(--edge), 6px 7px 43px -20px var(--low);
+    overflow: hidden;
+  }
+  .pane::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .44;
+    background: radial-gradient(ellipse 82% 55% at 0 0, var(--edge), transparent),
+      radial-gradient(ellipse 78% 56% at 100% 105%, var(--low), transparent);
+  }
+  .back { --edge: #a2aeff; --low: #cc90ff; transform: translate3d(100px,-117px,-105px) }
+  .middle { --edge: #73d7ff; --low: #8dafff; transform: translate3d(28px,-36px,-50px) }
+  .front { transform: translate3d(-46px,47px,0); --edge: #6cffe7; --low: #79a4ff }
+  .pane::after {
+    content: ""; position: absolute; inset: -1px; border-radius: 29px;
+    box-shadow: inset 0 0 9px #fff2, inset 4px 3px 22px -9px var(--edge), inset -9px -12px 32px -20px var(--low);
+    border: 1px solid transparent;
+    background: linear-gradient(144deg, white, transparent 34%, transparent 62%, var(--low)) border-box;
+    mask: linear-gradient(white, white) padding-box exclude, linear-gradient(white, white);
+  }
+  .bar {
+    display: flex; align-items: center; gap: 10px; height: 58px; padding: 0 25px;
+    background: #eef6ff08; border-bottom: 1px solid #c6dce530; position: relative;
+  }
+  .bar i {
+    display: block; width: 14px; height: 14px; border-radius: 50%; background: #ff655d;
+    box-shadow: inset 0 1px 2px #ffffff80, 0 1px 4px #10121844;
+  }
+  .bar i:nth-child(2) { background: #ffc052 }
+  .bar i:nth-child(3) { background: #4cd77b }
+  .prompt { position: absolute; inset: 58px 0 0; display: grid; place-items: center }
+  .prompt svg {
+    width: 166px; height: 125px; fill: none; stroke: url(#ink); stroke-width: 15;
+    stroke-linecap: round; stroke-linejoin: round;
+    filter: drop-shadow(0 0 12px #48e6dd55) drop-shadow(0 0 38px #41dcf366);
+  }
+</style>
+<canvas width="2400" height="1260"></canvas>
+<main>
+  <div class="brand"><img src="../site/favicon.svg" alt="">omux</div>
+  <h1>Many agents.<span>One terminal.</span></h1>
+</main>
+<div class="stack" aria-hidden="true">
+  <div class="pane back"></div>
+  <div class="pane middle"></div>
+  <div class="pane front">
+    <div class="prompt">
+      <svg viewBox="0 0 154 116">
+        <defs><linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" x2="154">
+          <stop stop-color="#94fcdc"/><stop offset="1" stop-color="#83cefe"/>
+        </linearGradient></defs>
+        <path d="M14 15L59 58 14 101M80 101H140"/>
+      </svg>
+    </div>
+  </div>
+</div>
+<script>
+  for (const pane of document.querySelectorAll('.pane')) {
+    pane.insertAdjacentHTML('afterbegin', '<div class="bar"><i></i><i></i><i></i></div>')
+  }
+
+  // Draw the strands on a separate plane so the window stack occludes them.
+  const ctx = document.querySelector('canvas').getContext('2d')
+  ctx.scale(2, 2)
+  function ribbon(stops, draw) {
+    const ink = ctx.createLinearGradient(0, 0, 1200, 0)
+    for (const [offset, color] of stops) ink.addColorStop(offset, color)
+    ctx.strokeStyle = ink
+    ctx.globalCompositeOperation = 'lighter'
+    for (let i = 0; i <= 110; i++) {
+      const t = i / 110
+      ctx.beginPath()
+      draw(t)
+      ctx.globalAlpha = .12 + .33 * Math.sin(t * Math.PI) ** 2
+      ctx.lineWidth = i % 14 === 0 ? 1.2 : .65
+      ctx.stroke()
+    }
+  }
+  ribbon([[0,'#149d94'], [.31,'#75f7d9'], [.67,'#4bb9ff'], [1,'#ad83ff']], t => {
+    ctx.moveTo(-10, 473 + t * 200)
+    ctx.bezierCurveTo(198, 746 - t * 90, 365 + 71 * t, 400 + t * 260, 528, 510 + t * 34)
+    ctx.bezierCurveTo(691 - t * 71, 620 - t * 192, 918, 117 + t * 159, 1210, 399 - t * 298)
+  })
+  ribbon([[.29,'#2677d400'], [.61,'#42bfc8'], [.87,'#7f67e8'], [1,'#be8cff']], t => {
+    ctx.moveTo(272, 232 - 147 * t)
+    ctx.bezierCurveTo(556 + t * 180, 185 - 201 * t, 704, 47 + 194 * t, 820, 301)
+    ctx.bezierCurveTo(948, 608 - t * 144, 1020 + 32 * t, 448 + 278 * t, 1210, 306 + t * 205)
+  })
+</script>
+</html>
