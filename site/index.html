@@ -3,37 +3,53 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>omux – The native agentic development platform for the Mac</title>
-  <meta name="description" content="omux is the native agentic development platform for the Mac: a small Swift terminal that runs many Claude Code and Codex sessions side by side, with projects, worktrees, live status, Allow/Deny from the sidebar, subagents, pull request status, and a files, changes and browser panel.">
+  <title>omux — A native Mac terminal for Claude Code and Codex</title>
+  <meta name="description" content="Run Claude Code and Codex side by side on your Mac. Switch projects, approve commands, and review diffs in one free, open-source terminal for macOS.">
   <link rel="canonical" href="https://omux.app/">
-  <meta name="theme-color" content="#0F0F0F">
+  <meta name="theme-color" content="#090b0e">
   <meta name="color-scheme" content="dark">
   <!-- Google tag (gtag.js) -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-TYCLVPPKHP"></script>
   <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
-    gtag('js', new Date());
-    gtag('config', 'G-TYCLVPPKHP');
+    if (["omux.app", "www.omux.app"].includes(location.hostname)) {
+      const analytics = document.createElement("script");
+      analytics.async = true;
+      analytics.src = "https://www.googletagmanager.com/gtag/js?id=G-TYCLVPPKHP";
+      document.head.appendChild(analytics);
+      window.dataLayer = window.dataLayer || [];
+      window.gtag = function () { window.dataLayer.push(arguments); };
+      window.gtag("js", new Date());
+      window.gtag("config", "G-TYCLVPPKHP");
+    }
   </script>
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="omux">
   <meta property="og:url" content="https://omux.app/">
-  <meta property="og:title" content="omux – The native agentic development platform for the Mac">
-  <meta property="og:description" content="The native agentic development platform for the Mac: a small Swift terminal that runs many Claude Code and Codex sessions side by side, each on its own branch.">
+  <meta property="og:title" content="omux — A native Mac terminal for Claude Code and Codex">
+  <meta property="og:description" content="Run Claude Code and Codex side by side, each on its own branch. See live status, answer approvals, and review changes in one window.">
   <meta property="og:image" content="https://omux.app/social-preview.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta property="og:image:alt" content="The omux icon next to the app window with three sessions in a sidebar">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="omux – The native agentic development platform for the Mac">
-  <meta name="twitter:description" content="The native agentic development platform for the Mac: a small Swift terminal for many Claude Code and Codex sessions side by side.">
+  <meta name="twitter:title" content="omux — A native Mac terminal for Claude Code and Codex">
+  <meta name="twitter:description" content="Run Claude Code and Codex side by side. Follow progress, approve commands, and review changes in a native Mac terminal.">
   <meta name="twitter:image" content="https://omux.app/social-preview.png">
 
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="home.css?v=3">
+  <link rel="stylesheet" href="demo.css?v=1">
+  <noscript>
+    <style>
+      .stage, .secondary, .workflow-bar > div, .zoom, .scene-link, .approval-controls, .templates, .workflow-example-link { display: none }
+      .tour-options button, .tour-image, .branch-map button { pointer-events: none }
+      .hero noscript figure { margin-top: 45px }
+    </style>
+  </noscript>
+  <script defer src="home.js?v=3"></script>
+  <script defer src="demo.js?v=2"></script>
+  <script defer src="main.js?v=2"></script>
 
   <script type="application/ld+json">
   {
@@ -51,305 +67,393 @@
   </script>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
-  <symbol id="i-activity" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></symbol>
-  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
-  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
-  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
-  <symbol id="i-branch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
-  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></symbol>
-  <symbol id="i-panels" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></symbol>
-  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
-  <symbol id="i-terminal" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></symbol>
-  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></symbol>
-  <symbol id="i-focus" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 4v16"/></symbol>
-  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
-  <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></symbol>
-  <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
-</svg>
+  <a class="skip" href="#main">Skip to content</a>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="apple" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M17.52 12.46c-.02-2.68 2.19-3.98 2.29-4.04a4.92 4.92 0 0 0-3.88-2.1c-1.65-.17-3.21.97-4.05.97-.84 0-2.12-.95-3.5-.92A5.17 5.17 0 0 0 4 9.02c-1.86 3.23-.48 8.02 1.33 10.65.88 1.28 1.94 2.73 3.32 2.68 1.34-.06 1.84-.87 3.46-.87 1.61 0 2.06.87 3.47.84 1.44-.02 2.35-1.31 3.23-2.61a11.56 11.56 0 0 0 1.46-3.01 4.74 4.74 0 0 1-2.75-4.24ZM14.86 4.57c.74-.9 1.25-2.14 1.11-3.38-1.07.04-2.39.72-3.16 1.62-.69.79-1.3 2.07-1.14 3.29 1.21.1 2.44-.61 3.19-1.53Z"/>
+    </symbol>
+    <symbol id="github" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M12 .7A11.5 11.5 0 0 0 8.36 23.1c.58.1.79-.25.79-.56v-2.16c-3.2.7-3.87-1.35-3.87-1.35-.52-1.32-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.76 1.2 1.76 1.2 1.03 1.77 2.7 1.26 3.37.96.11-.74.41-1.25.74-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.19-3.09-.12-.29-.51-1.45.11-3.04 0 0 .97-.31 3.16 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.59.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.14c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/>
+    </symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 2v13m12-6c0 6-3 9-9 9"/></symbol>
+    <symbol id="split" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M12 4v16"/></symbol>
+    <symbol id="changes" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7m-11 4h6m-3-3v6"/></symbol>
+    <symbol id="browser" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 7 5 5-5 5m8 0h8"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="project" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="messages" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3 .5-3A2 2 0 0 1 3 16V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6m-6 0 6-6M10 20H4v-6m6 0-6 6"/></symbol>
+    <symbol id="flow" viewBox="0 0 24 24"><rect x="2" y="8" width="7" height="7" rx="2"/><rect x="15" y="2" width="7" height="7" rx="2"/><rect x="15" y="15" width="7" height="7" rx="2"/><path d="M9 11.5h3m3-6h-1a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></symbol>
+    <symbol id="board" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="M8.7 3v18M15.3 3v18"/></symbol>
+    <symbol id="cursor" viewBox="0 0 24 24"><path d="m5 4 15 6-6 3 5 6-2 2-6-5-3 5Z"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9.25 9.25 0 0 1 10 3a9.25 9.25 0 1 0 11 11Z"/></symbol>
+    <symbol id="laptop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="1.8"/><path d="M1 20h22"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.1M6 17h.1M16 7h2M16 17h2"/></symbol>
+    <symbol id="sidebar" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="inbox" viewBox="0 0 24 24"><path d="M2 14l5-10h10l5 10v5q0 1-2 1H4q-2 0-2-1v-5Zm0 0h6l2 3h4l2-3h6"/></symbol>
+    <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 3q4 1 4 5"/></symbol>
+    <symbol id="home" viewBox="0 0 24 24"><path d="m2 11 10-8 10 8M5 9v11h5v-6h4v6h5V9"/></symbol>
+    <symbol id="note" viewBox="0 0 24 24"><path d="M4 6h16M5 3h14q2 0 2 2v9l-7 7H5q-2 0-2-2V5q0-2 2-2Zm9 18v-5q0-2 2-2h5"/></symbol>
+    <symbol id="canvas" viewBox="0 0 24 24"><path d="m2 8 10-5 10 5-10 5-10-5Zm0 4 10 5 10-5M2 16l10 5 10-5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="bookmark" viewBox="0 0 24 24"><path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="m10 4 2.4 7.6L20 14l-7.6 2.4L10 23l-2.4-6.6L1 14l6.6-2.4L10 4ZM19 1v6m-3-3h6"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 4 5v7c0 5 6 9 8 10 2-1 8-5 8-10V5Zm-3 10 2 2 4-5"/></symbol>
+    <symbol id="provider-claude" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
+    <symbol id="provider-openai" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
+  </svg>
 
-<header class="site-header">
-  <div class="container header-row">
-    <a class="brand" href="#top" aria-label="omux home">
-      <img src="favicon.svg" alt="" width="28" height="28">
-      <span>omux</span>
-    </a>
-    <nav class="site-nav" aria-label="Primary">
-      <a href="#features">Features</a>
-      <a href="#install">Install</a>
-      <a href="changelog">Changelog</a>
-      <a href="https://github.com/onurozcan/omux">GitHub</a>
-      <a class="btn btn-small btn-primary" href="https://github.com/onurozcan/omux/releases/latest" data-download>Download</a>
-    </nav>
-  </div>
-</header>
-
-<main id="top">
-
-  <section class="hero">
-    <div class="container">
-      <h1>The agentic development platform that's a native Mac app.</h1>
-      <p class="lede">Run many Claude Code and Codex sessions side by side in one native terminal. See which one is working, which one is done and which one needs you, give each its own branch, and keep every conversation across relaunches. No Electron, no account, no telemetry.</p>
-      <div class="cta-row">
-        <a class="btn btn-primary btn-large" href="https://github.com/onurozcan/omux/releases/latest" data-download data-download-label>Download for macOS</a>
-        <a class="btn btn-secondary btn-large" href="https://github.com/onurozcan/omux">View on GitHub</a>
-      </div>
-      <p class="cta-note">macOS 14 or later · <span data-release-size>free</span> · MIT license · <a href="#install">requirements</a></p>
-    </div>
-
-    <div class="container container-wide">
-      <figure class="shot">
-        <img src="shots/hero.png" srcset="shots/hero.png 1600w, shots/hero@2x.png 2400w" sizes="(min-width: 1240px) 1200px, calc(100vw - 32px)" width="1600" height="984" alt="omux with the project rail, one project's sessions, a Claude Code conversation in turn cards, and the Changes panel showing a diff">
-        <figcaption>A rail of projects, one project's sessions, the conversation in turn cards, and the diff. <a href="#tour">More screenshots</a>.</figcaption>
-      </figure>
-    </div>
-  </section>
-
-  <section id="tour" class="tour">
-    <div class="container container-wide">
-      <h2>A closer look</h2>
-      <div class="gallery">
-        <figure class="shot">
-          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
-          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
-          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
-          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
-          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
-          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
-          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
-          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
-          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
-        </figure>
+  <header class="masthead" id="top">
+    <div class="wrap mast">
+      <a class="brand" href="#top" aria-label="omux home">
+        <img src="favicon.svg" width="40" height="40" alt="">omux
+      </a>
+      <nav id="navigation" aria-label="Primary">
+        <a href="#approvals">Features</a>
+        <a href="#beta">Beta preview</a>
+        <a href="#install">Install</a>
+        <a href="changelog">Changelog</a>
+      </nav>
+      <div class="mast-actions">
+        <a class="mast-git" href="https://github.com/onurozcan/omux" aria-label="omux on GitHub"><svg aria-hidden="true"><use href="#github"/></svg></a>
+        <a class="button small" href="https://github.com/onurozcan/omux/releases/latest" data-download>Download<svg aria-hidden="true"><use href="#download"/></svg></a>
+        <button class="nav-toggle" aria-label="Toggle navigation" aria-controls="navigation" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#menu"/></svg></button>
       </div>
     </div>
-  </section>
+  </header>
 
-  <section class="section" id="features">
-    <div class="container">
-      <h2>What it does</h2>
-      <p class="muted section-lede">One window for every agent you have running. Each session is a real terminal with Claude Code or Codex in it; omux adds the things you keep checking by hand.</p>
-      <div class="grid">
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
-          <h3>Projects and sessions</h3>
-          <p>A project is a folder, shown as a tile on a rail and coloured by what needs you. Its sessions sit beside it, or as tabs along the top when you close the list. ⌘T starts a session, ⌘K jumps to one.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>
-          <h3>Status you can trust</h3>
-          <p>Working, needs you, done: read from Claude Code's and Codex's own signals, not from guessing at the screen. The Dock badge counts sessions waiting on you.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
-          <h3>Allow or Deny without switching</h3>
-          <p>When an agent stops to ask for a permission, Allow and Deny appear under the session and in its header. Answer from wherever you are.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>
-          <h3>Subagents in view</h3>
-          <p>A session running subagents lists them with what each one is doing. Click one to read its transcript in the side panel.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>
-          <h3>Conversations that resume</h3>
-          <p>Every session is pinned to its own conversation. Quit, reopen, and it continues where it left off, for Claude Code and Codex alike.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-branch"/></svg>
-          <h3>A worktree per session</h3>
-          <p>⌥⌘T gives a session its own branch and folder, so parallel agents don't touch each other's files. A setup command can prepare each worktree first.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-pr"/></svg>
-          <h3>Pull requests, handled</h3>
-          <p>With <code>gh</code> installed, a worktree session shows its pull request's checks, reviews and merge state, creates the PR, merges it, and offers to clean up afterwards.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-panels"/></svg>
-          <h3>Files, Changes and Browser</h3>
-          <p>Preview what the session touches, read its diff and leave review notes that go back to the agent in one message, or open the local server it started and pick an element into the prompt. ⌘V pastes a screenshot as a file the agent can read.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
-          <h3>Notifications and usage</h3>
-          <p>A macOS notification with a sound when a session you aren't watching needs you. Your Claude or Codex plan limits as rings on the rail, with a plain explanation when they can't be read.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
-          <h3>Sessions on other machines</h3>
-          <p>Give a project a machine you reach with ssh and its sessions run there, and keep running when the Mac sleeps or omux quits. omux sets itself up over the same connection; Files, Changes, the transcript and Codex work as they do locally. Linux on Intel and ARM.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-panels"/></svg>
-          <h3>Conversations in turn cards</h3>
-          <p>In the transcript view each request, its work and its answer are one card, with what it took and the files it changed at the foot; older turns fold to a line. Prompts you send while the agent works wait on a shelf above the message box.</p>
-        </article>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap hero-text">
+        <h1 id="headline">Many agents. <span>One terminal.</span></h1>
+        <p>Run Claude Code and Codex side by side in a native Mac app. See which sessions need you, approve commands, and review every change.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/onurozcan/omux/releases/latest" data-download><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a>
+          <a class="button secondary" href="#tour">Explore the demo<svg class="to-tour" aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+        <p class="requirements"><span>Apple silicon</span><span>macOS 14+</span><span>Free &amp; open source</span></p>
       </div>
-    </div>
-  </section>
 
-  <section class="section section-alt" id="different">
-    <div class="container">
-      <h2>How omux is different</h2>
-      <p class="muted section-lede">Most terminals try to be everything. omux is one specific thing: the place where your coding agents run.</p>
-      <div class="grid diff-grid">
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
-          <h3>Built for Claude Code and Codex</h3>
-          <p>Not a generic multiplexer with agent hooks bolted on. omux understands the two agents it hosts: their status, permission prompts, subagents, conversation ids and plan limits come from the agents' own protocols.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-cpu"/></svg>
-          <h3>Native Swift, not Electron</h3>
-          <p>SwiftUI and SwiftTerm, a small download, a window that launches in under a second and idles at nothing. It looks and behaves like a Mac app because it is one.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-focus"/></svg>
-          <h3>A minimal, focused interface</h3>
-          <p>A rail of projects, one session, four panels. No blocks, no command palette of AI features, no agent of its own. Your attention goes to the sessions, and the sessions tell you when they need it.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
-          <h3>Your agents, your plans</h3>
-          <p>omux runs the Claude Code and Codex you already have, signed in the way they already are. No account, no credits, no middleman between you and the model.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-merge"/></svg>
-          <h3>Parallel work the Git way</h3>
-          <p>Worktrees, branches and pull requests are first-class, so running five agents on one repo doesn't mean five agents editing the same files.</p>
-        </article>
-        <article class="card">
-          <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
-          <h3>Free, open, private</h3>
-          <p>MIT-licensed, notarized by Apple, updated in place. No telemetry: the only network requests are the ones you can read about on this page.</p>
-        </article>
+      <div class="stage">
+        <canvas class="ribbon" aria-hidden="true"></canvas>
+        <figure class="demo wrap" id="tour" tabindex="-1">
+          <div class="window" role="group" aria-label="Interactive omux demo with sample data" aria-describedby="demo-info">
+            <div class="window-bar">
+              <div class="system-bar">
+                <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+                <button class="quick" data-action="search" title="Quick switch (⌘K)" aria-keyshortcuts="Meta+k Control+k">
+                  <svg aria-hidden="true"><use href="#search"/></svg><span class="keys">⌘K</span><span class="sr">Quick switch</span>
+                </button>
+                <button data-action="sidebar" aria-controls="demo-sidebar" aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded="true">
+                  <svg aria-hidden="true"><use href="#sidebar"/></svg>
+                </button>
+              </div>
+              <div class="location"></div>
+              <div class="demo-tabs" aria-label="Session tools" role="group"></div>
+            </div>
+            <div class="rail" aria-label="Projects and tools" role="group">
+              <button data-page="workspace" title="Workspace" aria-label="Workspace"><svg aria-hidden="true"><use href="#grid"/></svg></button>
+              <button data-page="inbox" title="Inbox" aria-label="Inbox, 1 pending approval"><svg aria-hidden="true"><use href="#inbox"/></svg><span class="unread">1</span></button>
+              <button data-page="agents" title="Agents" aria-label="Agents"><svg aria-hidden="true"><use href="#people"/></svg></button>
+              <div class="projects"></div>
+              <button class="mark" data-page="workspace" title="Go to workspace" aria-label="Go to workspace"><img src="favicon.svg" width="32" height="32" alt=""></button>
+            </div>
+            <div id="demo-sidebar" aria-label="Project sidebar" role="group">
+              <button class="project-name" data-action="search"></button>
+              <div class="project-tools"></div>
+              <div class="list-title">Sessions <span></span></div>
+              <div class="sessions"></div>
+              <div class="profile"><span>JD</span>Jamie<button data-action="reset" title="Reset demo" aria-label="Reset demo"><svg aria-hidden="true"><use href="#refresh"/></svg></button></div>
+            </div>
+            <button class="drawer-shade" data-action="sidebar" aria-label="Dismiss sidebar" tabindex="-1" hidden></button>
+            <div class="demo-work">
+              <div class="compact-sessions" aria-label="Sessions" role="group"></div>
+              <div class="workbench" tabindex="-1"></div>
+            </div>
+          </div>
+          <div class="sr" role="status" id="demo-status"></div>
+          <figcaption>
+            <span id="demo-info"><svg aria-hidden="true"><use href="#cursor"/></svg><strong>Interactive demo</strong> · Sample data and beta features</span>
+            <div class="demo-links">
+              <button data-action="approval">Try an approval</button>
+              <button data-page="canvas">Explore the canvas</button>
+              <button data-action="reset"><svg aria-hidden="true"><use href="#refresh"/></svg>Reset</button>
+            </div>
+          </figcaption>
+          <dialog id="quick-switch" aria-label="Quick switch">
+            <div class="switch-query">
+              <svg aria-hidden="true"><use href="#search"/></svg>
+              <input type="search" autocomplete="off" aria-label="Search the sample workspace" placeholder="Jump to a session, project or tool…" autofocus>
+              <button data-action="close" aria-label="Esc · Close quick switch">Esc</button>
+            </div>
+            <div class="switch-results"></div>
+          </dialog>
+        </figure>
       </div>
-    </div>
-  </section>
+      <noscript><figure class="wrap"><img src="shots/workspace-projects.png" width="1120" height="618" alt="The current omux workspace with four projects, their session counts and a conversation about the usage chart"></figure></noscript>
+    </section>
 
-  <section class="section" id="codex">
-    <div class="container split">
+    <section class="wrap section scene attention" id="approvals" aria-labelledby="approvals-heading">
+      <div class="scene-copy">
+        <div class="eyebrow">Session status</div>
+        <h2 id="approvals-heading">See who’s waiting<br> on you.</h2>
+        <p>Claude Code can keep working while Codex waits for a decision. An amber dot marks the session, and a macOS notification takes you straight to the request.</p>
+        <p>Check the command, then allow or deny it right there.</p>
+        <a class="scene-link" data-open-session="test" href="#tour">Open Billing tests in the demo <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="activity-stage" role="group" aria-label="Sample session activity">
+        <div class="activity-row">
+          <svg class="agent-mark" aria-hidden="true"><use href="#provider-claude"/></svg>
+          <strong>Usage chart</strong><span class="agent-label">Claude Code</span>
+          <span class="status-label"><i class="led"></i>Working</span>
+        </div>
+        <div class="permission-example" data-decision="reset">
+          <div class="activity-row">
+            <svg aria-hidden="true"><use href="#provider-openai"/></svg>
+            <strong>Billing tests</strong><span class="agent-label">Codex</span>
+            <span class="status-label" id="request-state"><i class="led waiting"></i>Needs you</span>
+          </div>
+          <div class="sample-command"><svg aria-hidden="true"><use href="#terminal"/></svg><code>pnpm test billing</code></div>
+          <div class="approval-controls">
+            <span id="example-result" role="status">Try a sample approval</span>
+            <div>
+              <button type="button" data-decision-button="deny">Deny</button>
+              <button type="button" data-decision-button="allow">Allow</button>
+              <button type="button" data-decision-button="reset" hidden>Try again</button>
+            </div>
+          </div>
+        </div>
+        <div class="activity-row">
+          <svg class="agent-mark" aria-hidden="true"><use href="#provider-claude"/></svg>
+          <strong>API docs</strong><span class="agent-label">Claude Code</span>
+          <span class="status-label"><i class="led done"></i>Done</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="features" aria-labelledby="features-heading">
+      <div class="tour-grid">
+        <div>
+          <div class="eyebrow">Inside omux · Beta</div>
+          <h2 id="features-heading">Follow the work, <br>session by session.</h2>
+          <div class="tour-options">
+            <button aria-pressed="true" data-shot="rail">
+              <svg aria-hidden="true"><use href="#project"/></svg>
+              <span><strong>Projects at a glance</strong><span>Expand the rail to see project names and session counts. Press <kbd>⌘K</kbd> to jump straight to a session.</span></span>
+            </button>
+            <button aria-pressed="false" data-shot="cards">
+              <svg aria-hidden="true"><use href="#messages"/></svg>
+              <span><strong>Conversations in cards</strong><span>Each prompt stays with the commands it ran, the files it changed, and the reply. Fold earlier turns to a single line.</span></span>
+            </button>
+            <button aria-pressed="false" data-shot="panes">
+              <svg aria-hidden="true"><use href="#split"/></svg>
+              <span><strong>Split panes</strong><span>Watch one agent write tests while another edits the UI. The shared composer shows which pane will receive your message.</span></span>
+            </button>
+            <button aria-pressed="false" data-shot="changes">
+              <svg aria-hidden="true"><use href="#changes"/></svg>
+              <span><strong>Review in place</strong><span>Read the diff next to the conversation. Leave notes on individual lines and send them to the agent in one message.</span></span>
+            </button>
+          </div>
+        </div>
+        <button class="tour-image" aria-label="Enlarge the project rail screenshot" aria-haspopup="dialog">
+          <img id="tour-screen" src="shots/workspace-projects.png" width="1120" height="618" loading="lazy" alt="Four named projects on the rail, with the weekly usage chart session open in orbit-web.">
+          <span class="zoom"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+        </button>
+      </div>
+    </section>
+
+    <dialog id="lightbox" aria-label="Full-size omux screenshot">
       <div>
-        <h2>Codex sessions</h2>
-        <p>A project or session can run <a href="https://developers.openai.com/codex/cli">Codex</a> instead of Claude Code. Pick the agent in the project or session settings, in the worktree sheet, or with File › New Codex Session. omux starts a private Codex app-server per session and uses Codex's existing CLI login; it doesn't implement its own login or read Codex's credentials.</p>
-        <p class="muted">Needs Codex CLI 0.165 or later installed as <code>codex</code>. The app-server integration is experimental on the Codex side.</p>
+        <button aria-label="Close screenshot" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button>
+        <img id="full-screen" alt="">
       </div>
-      <ul class="checklist">
-        <li>Live status in the sidebar and header</li>
-        <li>Allow and Deny for command and file-change approvals</li>
-        <li>Subagents and their transcripts</li>
-        <li>Conversations that resume after a relaunch</li>
-        <li>Recent Codex conversations (⇧⌘O)</li>
-        <li>Codex usage limits</li>
-      </ul>
-    </div>
-  </section>
+    </dialog>
 
-  <section class="section section-alt" id="install">
-    <div class="container">
-      <h2>Install</h2>
+    <section class="section worktrees" id="different" aria-labelledby="branches-heading">
+      <div class="wrap">
+        <div class="scene-copy">
+          <div class="eyebrow">Git worktrees</div>
+          <h2 id="branches-heading">Two agents. Two branches.<br> One project.</h2>
+          <p>Press <kbd>⌥⌘T</kbd> to give a session its own branch and working folder. Let one agent build the chart while another fixes billing, then review each diff on its own.</p>
+        </div>
+        <div class="branch-lab">
+          <div class="branch-map" role="group" aria-label="Choose a sample Git worktree to review">
+            <div class="branch-root"><svg aria-hidden="true"><use href="#project"/></svg><strong>orbit-web</strong><code>main</code></div>
+            <div class="branch-paths">
+              <button type="button" aria-pressed="true" data-tree="chart">
+                <svg class="agent-mark" aria-hidden="true"><use href="#provider-claude"/></svg>
+                <span><strong>Claude Code</strong><code><svg aria-hidden="true"><use href="#branch"/></svg>feat/usage</code></span>
+                <svg aria-hidden="true"><use href="#chevron"/></svg>
+              </button>
+              <button type="button" aria-pressed="false" data-tree="test">
+                <svg aria-hidden="true"><use href="#provider-openai"/></svg>
+                <span><strong>Codex</strong><code><svg aria-hidden="true"><use href="#branch"/></svg>fix/billing</code></span>
+                <svg aria-hidden="true"><use href="#chevron"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="branch-review" aria-live="polite" aria-atomic="true">
+            <div class="branch-head"><svg aria-hidden="true"><use href="#changes"/></svg><strong>UsageChart.tsx</strong><span>vs main</span></div>
+            <pre aria-label="Excerpt of the selected branch diff"><code><span class="removed">− const data = useRequests()</span><span class="added">+ const data = useRequests(days)</span><span class="added">+ const points = fillMissingDays(data)</span></code></pre>
+            <div class="line-note"><span>JD</span><div><strong>Jamie <small>Review note</small></strong><p>Can we also test a week with no requests?</p></div></div>
+            <a href="#tour" class="scene-link" data-open-session="chart" data-open-diff>Inspect the full diff <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          </div>
+        </div>
+      </div>
+    </section>
 
-      <div class="split">
+    <section class="wrap section scene remote" id="remote" aria-labelledby="remote-heading">
+      <div class="scene-copy">
+        <div class="eyebrow">Remote sessions · SSH</div>
+        <h2 id="remote-heading">Close your Mac.<br> The job keeps going.</h2>
+        <p>Open a project on a machine you can reach over SSH. Its sessions run there, even when your Mac sleeps or you quit omux. Reconnect to see what finished while you were away.</p>
+        <button class="scene-link" type="button" id="sleep-demo" aria-controls="host-demo">
+          <svg aria-hidden="true"><use href="#moon"/></svg><span>Simulate sleep</span>
+        </button>
+      </div>
+      <div class="host-demo" id="host-demo" data-host="connected" role="group" aria-label="Remote session simulation">
+        <div class="devices">
+          <div class="machine local">
+            <div><svg aria-hidden="true"><use href="#laptop"/></svg></div>
+            <strong>Your Mac</strong><span>Connected</span>
+          </div>
+          <div class="signal">
+            <span>SSH</span>
+            <svg viewBox="0 0 300 88" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M0 44C72 44 86 8 150 8S230 44 300 44M0 44C72 44 86 80 150 80S230 44 300 44"/>
+              <path d="M0 44C72 44 86 26 150 26S230 44 300 44M0 44C72 44 86 62 150 62S230 44 300 44"/>
+              <path d="M0 44H300"/>
+            </svg>
+          </div>
+          <div class="machine host">
+            <div><svg aria-hidden="true"><use href="#server"/></svg></div>
+            <strong>build-01</strong><span>Running</span>
+          </div>
+        </div>
+        <div class="remote-log">
+          <div><svg aria-hidden="true"><use href="#terminal"/></svg>build-01 <span>~/orbit-web</span></div>
+          <code>$ pnpm test</code>
+          <span role="status">Running tests on build-01…</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="beta" class="beta section" aria-labelledby="beta-heading">
+      <div class="wrap beta-grid">
         <div>
-          <h3>Requirements</h3>
-          <ul class="plain">
-            <li>A Mac with Apple Silicon, macOS 14 or later</li>
-            <li><a href="https://claude.com/claude-code">Claude Code</a> installed as <code>claude</code> for Claude sessions; plain shell sessions work without it</li>
-            <li><a href="https://developers.openai.com/codex/cli">Codex CLI</a> 0.165 or later installed as <code>codex</code>, optional, for Codex sessions</li>
-            <li><a href="https://cli.github.com">GitHub CLI</a>, optional, for pull request status</li>
+          <div class="eyebrow">Beta preview</div>
+          <h2 id="beta-heading">Give agents a plan <br>they can share.</h2>
+          <p>Connect tasks on a canvas and follow the same work on a board. Each step can use results from the steps before it.</p>
+          <ul>
+            <li><strong>Creative templates</strong> start a marketing campaign or short drama. Pause for your approval before the next step runs.</li>
+            <li><strong>Inbox</strong> puts reviews, failures, and permission requests in one queue.</li>
+            <li><strong>Shared MCP</strong> lets you grant tools to Claude Code, Codex, and Gemini by project.</li>
           </ul>
+          <p class="beta-note">These features are in development and aren’t included in the public download.</p>
         </div>
-
-        <div>
-          <h3>Download</h3>
-          <p>Get the disk image from the <a href="https://github.com/onurozcan/omux/releases/latest">latest GitHub release</a>, open it and drag <strong>omux</strong> to <strong>Applications</strong>.</p>
-<pre><code>omux-<span data-release-version>0.6.1</span>.dmg</code></pre>
-          <p>The app is signed with a Developer ID and notarized by Apple, so it opens like any other download. A zip of the same build is attached to each release for scripts.</p>
+        <div class="workflow">
+          <div class="templates" role="group" aria-label="Preview a workflow template">
+            <button data-example="release" aria-pressed="true">Release</button>
+            <button data-example="campaign" aria-pressed="false">Marketing</button>
+            <button data-example="drama" aria-pressed="false">Short drama</button>
+          </div>
+          <div class="workflow-bar">
+            <strong>Release checklist</strong>
+            <div>
+              <button data-layout="canvas" aria-pressed="true"><svg aria-hidden="true"><use href="#flow"/></svg>Canvas</button>
+              <button data-layout="board" aria-pressed="false"><svg aria-hidden="true"><use href="#board"/></svg>Board</button>
+            </div>
+          </div>
+          <div class="workflow-body" data-view="canvas" aria-label="Example workflow" role="group">
+            <svg class="wires" viewBox="0 0 600 270" preserveAspectRatio="none" aria-hidden="true">
+              <path class="wide" d="M149 135C229 135 190 68 260 68M149 135C229 135 190 202 260 202M340 68C412 68 376 135 454 135M340 202C412 202 376 135 454 135"/>
+              <path class="narrow" d="M300 45C300 118 146 58 146 135M300 45C300 118 454 58 454 135M146 135C146 208 300 148 300 225M454 135C454 208 300 148 300 225"/>
+            </svg>
+            <div class="step" data-phase="done"><small><span class="led done"></span>Done</small><strong>Plan the release</strong><span class="step-owner">Claude Code</span></div>
+            <div class="step" data-phase="live"><small><span class="led"></span>Working</small><strong>Test the chart</strong><span class="step-owner">Codex</span></div>
+            <div class="step" data-phase="review"><small><span class="led waiting"></span>Review</small><strong>Write release notes</strong><span class="step-owner">Gemini</span></div>
+            <div class="step" data-phase="next"><small><span class="led queued"></span>Queued</small><strong>Approve release</strong><span class="step-owner">Manual approval</span></div>
+          </div>
+          <a href="#tour" class="scene-link workflow-example-link" data-open-flow="release">Try this workflow in the demo <svg aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
       </div>
+    </section>
 
-      <h3>Or build from source</h3>
-      <p>Needs Swift 6.2 or later (Xcode 26 or the Command Line Tools); the downloaded app needs no Swift. <code>build.sh</code> builds a release binary and replaces <code>/Applications/omux.app</code>, signed with your Apple Development certificate if you have one, ad hoc otherwise.</p>
-<pre><code>git clone https://github.com/onurozcan/omux.git
+    <section id="install" class="section wrap install" aria-labelledby="install-heading">
+      <div>
+        <img src="favicon.svg" width="66" height="66" alt="" loading="lazy">
+        <h2 id="install-heading">Open your first <br>session.</h2>
+        <p>On a Mac with Apple silicon and macOS 14 or later, open the disk image and drag omux to Applications. The app is signed with a Developer ID and notarized by Apple.</p>
+        <a class="button primary" href="https://github.com/onurozcan/omux/releases/latest" data-download><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a>
+        <p class="requirements"><span>omux <span data-release-version>0.12.7</span></span><span data-release-size>GitHub Releases</span></p>
+      </div>
+      <div class="faq">
+        <details open>
+          <summary>What do I need?</summary>
+          <p>Open a folder and start a shell with <kbd>⇧⌘T</kbd>. For agent sessions, install <a href="https://claude.com/claude-code">Claude Code</a> or <a href="https://developers.openai.com/codex/cli">Codex CLI</a> and sign in as usual. Install <a href="https://cli.github.com">GitHub CLI</a> for pull request status.</p>
+          <p>omux is free and open source. Your existing provider plans and usage limits apply.</p>
+        </details>
+        <details id="codex">
+          <summary>How do I use Codex?</summary>
+          <p>Install Codex CLI 0.165.0 or later as <code>codex</code>. Choose File › New Codex Session or set Codex as a project’s default agent. Press <kbd>⇧⌘O</kbd> to reopen a recent conversation.</p>
+          <p>omux starts a private app-server for each Codex session. The app-server integration is experimental on the Codex side.</p>
+        </details>
+        <details id="privacy">
+          <summary>What data leaves my Mac?</summary>
+          <p>The omux app has no telemetry. Claude Code and Codex connect to their providers according to your settings. omux connects to Codex over authenticated loopback WebSockets with analytics disabled.</p>
+          <p>To display usage limits, omux reads Claude Code’s login from the macOS Keychain and sends it to Claude’s usage endpoint. omux never logs or saves the token to disk.</p>
+          <p>For pull request status, <code>gh pr view</code> uses GitHub CLI’s own login. omux never reads your GitHub token. omux checks <code>omux.app/appcast.xml</code> for updates about once a day and downloads from GitHub when you accept. See the <a href="https://github.com/onurozcan/omux#privacy">full privacy notes</a>.</p>
+          <p>This website uses Google Analytics for visits and download and GitHub clicks. It also requests the latest release from GitHub. The demo runs entirely in your browser.</p>
+        </details>
+        <details>
+          <summary>Can I build from source?</summary>
+          <p>Yes. Install Swift 6.2 or later with Xcode 26 or the Command Line Tools. Running <code>build.sh</code> replaces <code>/Applications/omux.app</code>.</p>
+          <pre><code>git clone https://github.com/onurozcan/omux.git
 cd omux
 ./build.sh
 open /Applications/omux.app</code></pre>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <div class="footer-top">
+      <a class="brand" href="#top" aria-label="omux home"><img src="favicon.svg" width="34" height="34" loading="lazy" alt="">omux</a>
+      <nav aria-label="Footer">
+        <a href="https://github.com/onurozcan/omux">GitHub</a>
+        <a href="https://github.com/onurozcan/omux/releases">Releases</a>
+        <a href="changelog">Changelog</a>
+        <a href="https://github.com/onurozcan/omux/issues">Issues</a>
+        <a href="https://github.com/onurozcan/omux/blob/main/LICENSE">MIT license</a>
+        <a href="#privacy">Privacy</a>
+      </nav>
     </div>
-  </section>
-
-  <section id="compare" class="section">
-  <div class="container">
-    <h2>Compared to other tools</h2>
-    <p class="muted">Honest, side-by-side pages for people deciding between omux and the tools it's most often weighed against.</p>
-    <div class="compare-grid">
-      <a href="/terminal-alternative">Terminal alternative<span>Beyond a tab per agent</span></a>
-      <a href="/tmux-alternative">tmux alternative<span>A native Mac app instead of panes</span></a>
-      <a href="/cmux-alternative">cmux alternative<span>Two native terminals for agents</span></a>
-      <a href="/warp-alternative">Warp alternative<span>Your own agents, no platform</span></a>
-      <a href="/herdr-alternative">herdr alternative<span>A window instead of a TUI</span></a>
-      <a href="/t3-code-alternative">T3 Code alternative<span>A terminal, not a control plane</span></a>
-      <a href="/vscode-alternative">VS Code alternative<span>Sessions without the editor</span></a>
-      <a href="/cursor-alternative">Cursor alternative<span>Your own agents, no credits</span></a>
-      <a href="/antigravity-alternative">Antigravity alternative<span>Keep Claude Code and Codex</span></a>
-      <a href="/devin-alternative">Devin alternative<span>Hands on, on your Mac</span></a>
-    </div>
-  </div>
-</section>
-
-<section class="section section-alt" id="privacy">
-    <div class="container narrow">
-      <h2>Privacy</h2>
-      <p>omux has no telemetry. It makes three kinds of network requests, all for features you can see:</p>
-      <ul class="plain">
-        <li><strong>Usage limits.</strong> To show your plan limits, omux reads Claude Code's login from the macOS Keychain and sends it to the Claude usage endpoint, the same one Claude Code's <code>/usage</code> command uses. The token is never written to disk or logged.</li>
-        <li><strong>Pull request status.</strong> If <code>gh</code> is installed, omux runs <code>gh pr view</code> for each worktree session's branch. gh uses its own login; omux never reads your GitHub token.</li>
-        <li><strong>Updates.</strong> About once a day, omux fetches <code>omux.app/appcast.xml</code> to see whether a newer version exists, and downloads it from GitHub only when you accept. Nothing about you or your machine is sent.</li>
-        <li><strong>Codex.</strong> omux talks to its own Codex app-servers over authenticated loopback WebSockets, with analytics disabled. Codex itself connects to whatever your Codex settings say.</li>
-      </ul>
-      <p>The <a href="https://github.com/onurozcan/omux#privacy">Privacy section of the README</a> lists every local file omux reads or writes.</p>
-    </div>
-  </section>
-
-</main>
-
-<footer class="site-footer">
-  <div class="container">
-    <nav class="footer-links" aria-label="Footer">
-      <a href="https://github.com/onurozcan/omux">GitHub</a>
-      <a href="https://github.com/onurozcan/omux/releases">Releases</a>
-      <a href="changelog">Changelog</a>
-      <a href="https://github.com/onurozcan/omux/issues">Issues</a>
-      <a href="https://github.com/onurozcan/omux/blob/main/LICENSE">MIT license</a>
+    <nav id="compare" aria-label="Comparisons">
+      <strong>Compare omux</strong>
+      <a href="terminal-multiplexer">Terminal multiplexer</a>
+      <a href="terminal-alternative">Terminal alternative</a>
+      <a href="tmux-alternative">tmux</a>
+      <a href="cmux-alternative">cmux</a>
+      <a href="warp-alternative">Warp</a>
+      <a href="herdr-alternative">herdr</a>
+      <a href="t3-code-alternative">T3 Code</a>
+      <a href="vscode-alternative">VS Code</a>
+      <a href="cursor-alternative">Cursor</a>
+      <a href="antigravity-alternative">Antigravity</a>
+      <a href="devin-alternative">Devin</a>
     </nav>
-    <nav class="footer-links footer-compare" aria-label="Comparisons">
-      <span class="muted">Compare:</span><a href="/terminal-alternative">Terminal alternative</a><a href="/tmux-alternative">tmux alternative</a><a href="/cmux-alternative">cmux alternative</a><a href="/warp-alternative">Warp alternative</a><a href="/herdr-alternative">herdr alternative</a><a href="/t3-code-alternative">T3 Code alternative</a><a href="/vscode-alternative">VS Code alternative</a><a href="/cursor-alternative">Cursor alternative</a><a href="/antigravity-alternative">Antigravity alternative</a><a href="/devin-alternative">Devin alternative</a>
-    </nav>
-    <p class="fineprint">omux is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex is a trademark of OpenAI.</p>
-  </div>
-</footer>
-
-<script src="main.js?v=2"></script>
+    <p>omux is an independent project. Anthropic and OpenAI do not sponsor or endorse it. Claude and Claude Code are trademarks of Anthropic. Codex is a trademark of OpenAI.</p>
+  </footer>
 </body>
 </html>

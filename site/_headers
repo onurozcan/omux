@@ -14,3 +14,15 @@
 
 /main.js
   Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/home.css
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/home.js
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/demo.css
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/demo.js
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400

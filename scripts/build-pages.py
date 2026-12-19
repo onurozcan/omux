@@ -10,6 +10,8 @@ root = pathlib.Path(__file__).resolve().parent.parent
 site = root / "site"
 BASE = "https://omux.app"
 TODAY = datetime.date.today().isoformat()
+# When the facts about other tools were last checked. Change it only after checking them again.
+CHECKED = "2026-11-16"
 
 OMUX_FEATURES = [
     ("Projects with sessions under them, in a sidebar", "yes"),
@@ -559,6 +561,7 @@ HEADER = '''<header class="site-header">
 </header>'''
 
 def footer_html(current=None):
+    MUX_LINK = "" if current == MUX["slug"] else f'<a href="/{MUX["slug"]}">Terminal multiplexer</a>'
     links = "".join(f'<a href="/{p["slug"]}">{esc(p["other"])} alternative</a>' for p in PAGES if p["slug"] != current)
     return f'''<footer class="site-footer">
   <div class="container">
@@ -570,9 +573,9 @@ def footer_html(current=None):
       <a href="https://github.com/onurozcan/omux/blob/main/LICENSE">MIT license</a>
     </nav>
     <nav class="footer-links footer-compare" aria-label="Comparisons">
-      <span class="muted">Compare:</span>{links}
+      <span class="muted">Compare:</span>{MUX_LINK}{links}
     </nav>
-    <p class="fineprint">omux is the native agentic development platform for the Mac: a small Swift terminal that runs fleets of Claude Code and Codex sessions. omux is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex is a trademark of OpenAI. Other product names belong to their owners; comparisons reflect their public documentation as of {TODAY} and may be out of date.</p>
+    <p class="fineprint">omux is the native agentic development platform for the Mac: a small Swift terminal that runs fleets of Claude Code and Codex sessions. omux is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex is a trademark of OpenAI. Other product names belong to their owners; comparisons reflect their public documentation as of {CHECKED} and may be out of date.</p>
   </div>
 </footer>'''
 
@@ -592,6 +595,42 @@ def glance_html(p):
     return f'''<div class="glance" role="table" aria-label="At a glance">
       <div class="glance-row glance-head" role="row"><span class="glance-label">At a glance</span><span>omux</span><span>{esc(p["other"])}</span></div>
 {rows}    </div>'''
+
+GALLERY = '''    <h2>A closer look at omux</h2>
+    <div class="gallery">
+        <figure class="shot">
+          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
+          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
+          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
+          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
+          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
+          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
+          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
+          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
+          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
+        </figure>
+    </div>'''
 
 def page_html(p):
     canonical = f"{BASE}/{p['slug']}"
@@ -643,42 +682,7 @@ def page_html(p):
     </table>
     </div>
 
-    <h2>A closer look at omux</h2>
-    <div class="gallery">
-        <figure class="shot">
-          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
-          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
-          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
-          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
-          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
-          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
-          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
-          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
-          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
-        </figure>
-    </div>
-
+{GALLERY}
     <div class="split">
       <div class="card pick pick-other">
         <h2><span class="pick-icon" aria-hidden="true">→</span> Pick {esc(p["other"])} if</h2>
@@ -696,7 +700,152 @@ def page_html(p):
 
     <h2>Questions</h2>
 {faq}
-    <p class="muted">Also compared: {others}. Facts about {esc(p["other"])} come from its public documentation as of {TODAY}; if something is out of date, <a href="https://github.com/onurozcan/omux/issues">open an issue</a>.</p>
+    <p class="muted">Also compared: {others}. Facts about {esc(p["other"])} come from its public documentation as of {CHECKED}; if something is out of date, <a href="https://github.com/onurozcan/omux/issues">open an issue</a>.</p>
+  </div>
+</main>
+
+{footer_html(p["slug"])}
+<script src="main.js?v=2" defer></script>
+</body>
+</html>
+'''
+
+# The keyword page: what a terminal multiplexer is, and omux as one for coding agents.
+MUX = {
+    "slug": "terminal-multiplexer",
+    "title": "Terminal multiplexer for Claude Code and Codex on Mac: omux",
+    "meta": "omux is a terminal multiplexer for AI coding agents on macOS: many Claude Code and Codex sessions in one native window, with split panes, live agent status, Allow/Deny, worktrees and sessions that keep running on remote machines. Free and open source.",
+    "h1": "A terminal multiplexer built for AI coding agents",
+    "intro": [
+        "A terminal multiplexer runs many terminal sessions inside one window, splits them into panes, and lets you move between them from the keyboard. tmux, GNU Screen and Zellij do that for shells.",
+        "omux does it for coding agents. It's a native macOS app that keeps many Claude Code and Codex sessions in one window, as panes or tabs, and it knows what is inside each one: which agent is working, which one is waiting on you, and which is done. Free, open source, no account.",
+    ],
+    "others": "tmux, Screen, Zellij",
+    "rows": [
+        ("Many sessions in one window", "Yes: projects on a rail, their sessions beside them as a list or as tabs", "Yes: sessions, windows and panes"),
+        ("Split panes", "Yes: ⌘D and ⇧⌘D open a shell to the right or below, drag a session onto an edge, resize, maximize; one layout per project, saved", "Yes, any layout"),
+        ("Moving between panes", "⌥⌘ with an arrow, ⌘1 to ⌘9, or ⌘K to jump to a session by name", "A prefix key and a binding"),
+        ("Sessions that outlive the window", "On a remote machine they keep running when the Mac sleeps or omux quits. Local sessions end with the app, and each agent conversation resumes at the next launch", "Yes, detach and reattach"),
+        ("Remote machines", "Yes: a project can run on a Linux machine you reach with ssh; omux installs itself there", "Yes, the multiplexer runs on the remote end"),
+        ("Knows what a pane is doing", "Yes: working, needs you or done, read from Claude Code's and Codex's own signals", "No: a pane is a pane"),
+        ("Answering an agent's prompt", "Allow and Deny on the session, without switching to it", "Switch to the pane and type"),
+        ("Git worktrees and pull requests", "A branch and folder per session, pull request checks beside it, merge and clean up", "Manual"),
+        ("Diff, files and browser", "Built-in panels next to the session", "Other tools in other panes"),
+        ("Scripting", "Yes: the omux command lists, reads, starts and steers sessions over a local socket", "Yes, a full command line"),
+        ("Where it runs", "A Mac app for macOS 14 or later", "Inside any terminal on macOS, Linux and BSD"),
+        ("Price and license", "Free, MIT", "Free and open source"),
+    ],
+    "keys": [
+        ("New session / new shell", "⌘T / ⇧⌘T"),
+        ("New session in a git worktree", "⌥⌘T"),
+        ("Shell to the right / below", "⌘D / ⇧⌘D"),
+        ("Pane to the left, right, above or below", "⌥⌘ ← → ↑ ↓"),
+        ("Session 1 to 9 in the project", "⌘1 … ⌘9"),
+        ("Next / previous session", "⇧⌘] / ⇧⌘["),
+        ("Jump to a session by name", "⌘K"),
+        ("Find in the terminal", "⌘F"),
+        ("Close session", "⌘W"),
+    ],
+    "better_other": [
+        "You want one tool on every machine, including Linux desktops and servers you reach from something other than a Mac.",
+        "You detach and reattach local sessions, or keep a long-tuned set of layouts and keybindings.",
+        "Most of what you run is shells and editors, not agents.",
+    ],
+    "better_omux": [
+        "You run several Claude Code or Codex sessions on a Mac and want to see at a glance which one needs you.",
+        "You'd rather click Allow than find the pane that's asking.",
+        "You want a worktree per session, the diff beside the agent, and every conversation back after a relaunch, without configuring any of it.",
+    ],
+    "faq": [
+        ("Is omux a terminal multiplexer?", "In the everyday sense, yes: many terminal sessions in one window, split into panes and switched from the keyboard. It is not a drop-in replacement for tmux. omux is a Mac app rather than a program that runs inside another terminal, and local sessions don't detach; sessions on a remote machine do keep running without it."),
+        ("What is a terminal multiplexer?", "A program that runs several terminal sessions inside one window, usually with split panes and a way to keep sessions alive after the window closes. tmux, GNU Screen and Zellij are the best known."),
+        ("Can I run tmux or Zellij inside omux?", "Yes. A shell session in omux is a normal login shell, so any multiplexer runs in it. omux's agent features apply to sessions that run Claude Code or Codex directly."),
+        ("Does omux work with agents other than Claude Code and Codex?", "A shell session runs any program. Live status, Allow and Deny, subagents and resumed conversations are built for Claude Code and Codex."),
+        ("Is omux free?", "Yes. It is MIT licensed, with no account and no telemetry. Claude Code and Codex run on the plans you already have."),
+    ],
+}
+
+def mux_html():
+    p = MUX
+    canonical = f"{BASE}/{p['slug']}"
+    faq_ld = {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [
+        {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in p["faq"]]}
+    crumbs_ld = {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "omux", "item": BASE + "/"},
+        {"@type": "ListItem", "position": 2, "name": "Terminal multiplexer", "item": canonical}]}
+    app_ld = {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "omux",
+              "applicationCategory": "DeveloperApplication", "applicationSubCategory": "Terminal multiplexer",
+              "operatingSystem": "macOS 14 or later", "url": BASE + "/", "license": "https://opensource.org/license/mit",
+              "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
+    extra = "".join(f'  <script type="application/ld+json">{json.dumps(x)}</script>\n' for x in (faq_ld, crumbs_ld, app_ld))
+    rows = "".join(f"<tr><th scope=\"row\">{esc(f)}</th><td>{cell(o)}</td><td>{cell(t)}</td></tr>\n" for f, o, t in p["rows"])
+    keys = "".join(f"<tr><th scope=\"row\">{esc(a)}</th><td>{esc(k)}</td></tr>\n" for a, k in p["keys"])
+    intro = "".join(f"<p class=\"lede\">{esc(x)}</p>\n" for x in p["intro"])
+    better_other = "".join(f"<li>{esc(x)}</li>" for x in p["better_other"])
+    better_omux = "".join(f"<li>{esc(x)}</li>" for x in p["better_omux"])
+    faq = "".join(f"<details><summary>{esc(q)}</summary><p>{esc(a)}</p></details>\n" for q, a in p["faq"])
+    compared = ", ".join(f'<a href="/{q["slug"]}">{esc(q["other"])} alternative</a>' for q in PAGES)
+    return f'''{head_html(p["title"], p["meta"], canonical, extra)}
+<body>
+
+{HEADER}
+
+<main class="section compare">
+  <div class="container narrow">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/">omux</a> › Terminal multiplexer</nav>
+    <h1>{esc(p["h1"])}</h1>
+{intro}
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/onurozcan/omux/releases/latest" data-download>Download omux for macOS</a>
+      <a class="btn btn-secondary" href="/tmux-alternative">omux compared to tmux</a>
+    </div>
+
+    {facts_html()}
+
+    <figure class="shot compare-shot">
+      <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" alt="Two Claude Code sessions side by side in one omux window, with one message box under both that names the pane it writes to">
+      <figcaption>Two agent sessions multiplexed in one window, with one message box under them that writes to the active pane.</figcaption>
+    </figure>
+
+    <h2>What a terminal multiplexer does, and what omux adds</h2>
+    <p>The first half of this table is the job every multiplexer does. The second half is what changes when the thing in each pane is an agent that stops to ask you something.</p>
+    <div class="table-wrap">
+    <table class="compare-table">
+      <thead><tr><th scope="col"></th><th scope="col">omux</th><th scope="col">{esc(p["others"])}</th></tr></thead>
+      <tbody>
+{rows}      </tbody>
+    </table>
+    </div>
+
+    <h2>Multiplexing from the keyboard</h2>
+    <p>No prefix key. Sessions and panes are on ordinary Mac shortcuts.</p>
+    <div class="table-wrap">
+    <table class="compare-table">
+      <thead><tr><th scope="col">To do this</th><th scope="col">Press</th></tr></thead>
+      <tbody>
+{keys}      </tbody>
+    </table>
+    </div>
+
+{GALLERY}
+    <div class="split">
+      <div class="card pick pick-other">
+        <h2><span class="pick-icon" aria-hidden="true">→</span> Pick tmux or Zellij if</h2>
+        <ul>{better_other}</ul>
+      </div>
+      <div class="card pick pick-omux">
+        <h2><span class="pick-icon" aria-hidden="true">★</span> Pick omux if</h2>
+        <ul>{better_omux}</ul>
+      </div>
+    </div>
+
+    <h2>What omux does for every session</h2>
+    <ul class="checklist">
+{"".join(f"      <li>{esc(f)}</li>{chr(10)}" for f, _ in OMUX_FEATURES)}    </ul>
+
+    <h2>Questions</h2>
+{faq}
+    <p class="muted">Compared one to one: {compared}. Facts about other tools come from their public documentation as of {CHECKED}; if something is out of date, <a href="https://github.com/onurozcan/omux/issues">open an issue</a>.</p>
   </div>
 </main>
 
@@ -708,10 +857,11 @@ def page_html(p):
 
 for p in PAGES:
     (site / f"{p['slug']}.html").write_text(page_html(p))
+(site / f"{MUX['slug']}.html").write_text(mux_html())
 
-urls = [("", "1.0", "weekly"), ("changelog", "0.7", "weekly")] + [(p["slug"], "0.8", "monthly") for p in PAGES]
+urls = [("", "1.0", "weekly"), ("changelog", "0.7", "weekly"), (MUX["slug"], "0.9", "monthly")] + [(p["slug"], "0.8", "monthly") for p in PAGES]
 sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "".join(
     f"  <url><loc>{BASE}/{u}</loc><lastmod>{TODAY}</lastmod><changefreq>{c}</changefreq><priority>{pr}</priority></url>\n" for u, pr, c in urls) + "</urlset>\n"
 (site / "sitemap.xml").write_text(sitemap)
 (site / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {BASE}/sitemap.xml\n")
-print("wrote", ", ".join(p["slug"] + ".html" for p in PAGES), "sitemap.xml robots.txt")
+print("wrote", ", ".join(p["slug"] + ".html" for p in PAGES + [MUX]), "sitemap.xml robots.txt")
