@@ -538,8 +538,14 @@ def head_html(title, meta, canonical, extra=""):
   <meta property="og:url" content="{canonical}">
   <meta property="og:title" content="{html.escape(title)}">
   <meta property="og:description" content="{html.escape(meta)}">
-  <meta property="og:image" content="{BASE}/social-preview.png">
+  <meta property="og:image" content="{BASE}/omux-social.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{BASE}/omux-social.jpg">
+  <meta name="twitter:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css?v=8">

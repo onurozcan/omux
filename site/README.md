@@ -6,7 +6,7 @@ This directory contains the static homepage, changelog, comparison pages and app
 - `demo.css` and `demo.js` power the interactive workspace. The session data, approval prompts and workflow examples are fictional. Notes, bookmarks, decisions and task positions stay in memory until reset or reload. The demo never runs commands, calls a provider or changes a real project. Claude and OpenAI marks come from `Resources/icons/` under the terms described in `Resources/icons/LICENSE.md`.
 - `main.js` is shared with the other pages. It requests the latest GitHub release, prefers a DMG and falls back to a ZIP. If the request fails or scripts are disabled, download links open GitHub Releases. It also reports download and GitHub clicks to the existing Google Analytics tag. The homepage loads that tag only on omux.app and www.omux.app.
 - `style.css` styles the changelog and comparison pages. Homepage styles are separate.
-- `shots/` holds the product screenshots. `social-preview.png` supplies the Open Graph and Twitter cards. `favicon.svg` and `apple-touch-icon.png` use the omux app icon.
+- `shots/` holds the product screenshots. `omux-social.jpg` is the 1200 × 630 Open Graph and Twitter card. `_redirects` keeps the previous image URL working. `favicon.svg` and `apple-touch-icon.png` use the omux app icon.
 - `_headers` sets the Cloudflare Pages response headers. `appcast.xml` is the desktop app’s update feed.
 
 ## Check the homepage
@@ -16,6 +16,8 @@ Open `site/index.html` in a browser or run `python3 -m http.server 8000 --bind 1
 Check desktop and phone layouts. Open Billing tests in Split, make an approval decision and check Inbox and the shell. Switch projects, edit a note, move a task in Board and confirm its status in Canvas. Check the mobile sidebar, quick switch, keyboard navigation, reset, screenshot viewer and script-free fallback. Keep beta features clearly labeled until they ship. When a release changes the installation requirements, check the static version fallback and the public feature copy against the release notes.
 
 Below the demo, approve or deny the billing command and check that the same decision appears in the session. Inspect both branches and follow each link to the corresponding diff. Simulate sleep, reconnect and replay the example. Open the release, marketing and short drama templates in both Canvas and Board. The template, tasks and owners should match the preview.
+
+When changing the social card, keep the image URL, type, size and alternative text in sync across `index.html`, `scripts/build-pages.py` and `scripts/build-changelog.py`. Check the generated pages before publishing.
 
 ## Deploy to Cloudflare Pages
 
