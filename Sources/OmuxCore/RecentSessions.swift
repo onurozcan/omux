@@ -1,23 +1,24 @@
 import Foundation
 
 public enum RecentConversation: Identifiable {
-    case claude(RecentSession), codex(CodexConversation)
+    case claude(RecentSession), codex(CodexConversation), gemini(RecentSession)
 
     public var id: String {
         switch self {
         case .claude(let session): return "claude:" + session.id.uuidString.lowercased()
+        case .gemini(let session): return "gemini:" + session.id.uuidString.lowercased()
         case .codex(let session): return "codex:" + session.id
         }
     }
     public var cwd: String {
-        switch self { case .claude(let s): return s.cwd; case .codex(let s): return s.cwd }
+        switch self { case .claude(let s), .gemini(let s): return s.cwd; case .codex(let s): return s.cwd }
     }
     public var folder: String { cwd.tildeAbbreviated }
     public var prompt: String {
-        switch self { case .claude(let s): return s.prompt; case .codex(let s): return s.name }
+        switch self { case .claude(let s), .gemini(let s): return s.prompt; case .codex(let s): return s.name }
     }
     public var date: Date {
-        switch self { case .claude(let s): return s.date; case .codex(let s): return s.date }
+        switch self { case .claude(let s), .gemini(let s): return s.date; case .codex(let s): return s.date }
     }
 }
 

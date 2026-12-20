@@ -49,6 +49,8 @@ struct ChipLabel: View {
     let text: String
     var icon: String?
     var logo: NSImage?
+    @Environment(\.chipCompact) private var compact
+    @Environment(\.composeStyle) private var style
 
     var body: some View {
         HStack(spacing: 5) {
@@ -57,13 +59,36 @@ struct ChipLabel: View {
             } else if let icon {
                 Image(systemName: icon).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
             }
-            Text(text).font(.system(size: 10, weight: .medium)).foregroundStyle(.primary.opacity(0.85)).lineLimit(1)
+            // Its mark alone where the row has no room for the words; a chip with no mark keeps them.
+            if !compact || (logo == nil && icon == nil) {
+                Text(text).font(.system(size: style.isEmpty ? 10 : 11.5, weight: .medium)).foregroundStyle(.primary.opacity(0.85)).lineLimit(1)
+            }
             Image(systemName: "chevron.down").font(.system(size: 6.5, weight: .bold)).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(.primary.opacity(0.07), in: Capsule())
-        .contentShape(Capsule())
+        .frame(height: style.isEmpty ? 22 : 27)
+        .background(.primary.opacity(style == "focus" ? 0 : 0.07), in: RoundedRectangle(cornerRadius: style.isEmpty ? 11 : 7))
+        .contentShape(Rectangle())
+    }
+}
+
+private struct ChipCompactKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct ComposeStyleKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var composeStyle: String {
+        get { self[ComposeStyleKey.self] }
+        set { self[ComposeStyleKey.self] = newValue }
+    }
+    /// Chips under this are drawn as their marks, without the words: for a row too narrow for both.
+    var chipCompact: Bool {
+        get { self[ChipCompactKey.self] }
+        set { self[ChipCompactKey.self] = newValue }
     }
 }
 

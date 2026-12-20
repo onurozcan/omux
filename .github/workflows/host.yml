@@ -13,6 +13,7 @@ on:
       - "Sources/OmuxHostKit/**"
       - "Sources/omux-host/**"
       - "Package.swift"
+      - "scripts/test-host.sh"
       - ".github/workflows/host.yml"
   workflow_dispatch:
 
@@ -43,7 +44,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD":/src -w /src swift:6.2-amazonlinux2 \
             swift build -c release --product omux-host --static-swift-stdlib
-      - name: Pack
+      - name: Strip and check Linux compatibility
         run: |
           mkdir -p out
           sudo chown -R "$(id -u)" .build
@@ -52,6 +53,10 @@ jobs:
           needs=$(objdump -T out/omux-host-linux-${{ matrix.arch }} | grep -o 'GLIBC_[0-9.]*' | sort -V | uniq | tail -1)
           echo "Needs $needs"
           [ "$(printf '%s\n' "$needs" GLIBC_2.26 | sort -V | tail -1)" = "GLIBC_2.26" ] || { echo "Built against too new a C library"; exit 1; }
+      - name: Test session reconnect with the release binary
+        run: timeout 30s bash scripts/test-host.sh out/omux-host-linux-${{ matrix.arch }}
+      - name: Pack
+        run: |
           cd out
           # The hash is of the program itself: what the app compares with the copy on a machine.
           sha256sum omux-host-linux-${{ matrix.arch }} | cut -d' ' -f1 > omux-host-linux-${{ matrix.arch }}.sha256

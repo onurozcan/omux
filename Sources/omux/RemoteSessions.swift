@@ -22,7 +22,7 @@ enum RemoteHost {
     /// Where the copies of a host's conversations are kept, one folder per session.
     static var mirrorRoot: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return caches.appendingPathComponent(Persistence.isBeta ? "omux-beta" : "omux", isDirectory: true).appendingPathComponent("remote", isDirectory: true)
+        return caches.appendingPathComponent(Persistence.profileDirectoryName, isDirectory: true).appendingPathComponent("remote", isDirectory: true)
     }
 
     static func mirrorFolder(host: String, tab: UUID) -> URL {

@@ -5,12 +5,6 @@ import WebKit
 /// The Transcript view's conversation, drawn by WebKit from Resources/transcript: markdown with
 /// highlighted code, diffs on edits, foldable tool runs. Everything is local; the page can't
 /// load anything from the network, and links go to the default browser.
-/// The process pool every omux page shares: WebKit can then keep pages in one content process
-/// and reuse the scripts it already parsed, so a second pane opens faster than the first.
-enum OmuxWebKit {
-    static let pool = WKProcessPool()
-}
-
 /// One page per slot: the single-session view has one, each pane has its own. A page outlives
 /// the sessions it shows, so picking another session is a redraw inside a loaded page, not a
 /// new WebKit process and a load. Each page is a content process, so there are few.
@@ -49,7 +43,6 @@ final class TranscriptPages {
     func warm(_ slot: String) {
         guard pages[slot] == nil else { return }
         let config = WKWebViewConfiguration()
-        config.processPool = OmuxWebKit.pool
         config.preferences.isElementFullscreenEnabled = false
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         view.setValue(false, forKey: "drawsBackground")
@@ -129,7 +122,6 @@ struct TranscriptWebView: NSViewRepresentable {
             page.warmer = nil
         } else {
             let config = WKWebViewConfiguration()
-            config.processPool = OmuxWebKit.pool
             config.userContentController.add(context.coordinator, name: "omux")
             config.preferences.isElementFullscreenEnabled = false
             let view = WKWebView(frame: .zero, configuration: config)
@@ -145,6 +137,12 @@ struct TranscriptWebView: NSViewRepresentable {
         }
         context.coordinator.page = page
         page.owner = context.coordinator
+        // Navigation can finish between two SwiftUI owners with no delegate attached.
+        if !page.loaded && page.webView.url != nil {
+            page.webView.evaluateJavaScript("typeof window.omux?.render === 'function'") { [weak coordinator = context.coordinator] ready, _ in
+                if ready as? Bool == true { coordinator?.ready() }
+            }
+        }
         let view = page.webView
         let container = TerminalHost.Container(frame: .zero)
         container.onClick = onClick
@@ -226,29 +224,33 @@ struct TranscriptWebView: NSViewRepresentable {
             let soft = String(format: "rgba(%d,%d,%d,0.16)", Int(accentSoft.redComponent * 255), Int(accentSoft.greenComponent * 255), Int(accentSoft.blueComponent * 255))
             let font = Fonts.terminal()
             let object: [String: Any] = [
-                "bg": hex(theme.background), "fg": hex(theme.foreground), "accent": hex(accent), "accentSoft": soft,
+                "bg": Persistence.workspaceEnabled ? (theme.isLight ? "#FCFDFD" : "#131516") : hex(theme.background),
+                "fg": Persistence.workspaceEnabled ? (theme.isLight ? "#161B20" : "#F5F6F7") : hex(theme.foreground),
+                "accent": hex(accent), "accentSoft": soft,
                 "dark": luminance(theme.background) < 0.5, "neutral": style.accent == "neutral",
                 "mono": "'\(font.familyName ?? "Menlo")', ui-monospace, Menlo, monospace",
                 "font": style.fontStack, "size": style.size, "width": style.width, "density": style.density,
                 "bubbles": style.bubbles, "timestamps": style.timestamps, "cards": style.layout == "cards",
-                "colorBlind": style.colorBlind,
+                "colorBlind": style.colorBlind, "readingMode": style.readingMode,
             ]
             let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
             return String(decoding: data, as: UTF8.self)
         }
 
         nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            Task { @MainActor in
-                guard let page else { return }
-                page.loaded = true
-                if let themeJSON = page.themeJSON { webView.evaluateJavaScript("omux.setTheme(\(themeJSON))") }
-                if let pending, pending.model.loaded {
-                    page.session = pending.model.tabID
-                    page.sentVersion = pending.model.version
-                    page.sentEnvelope = pending.envelope
-                    send(blocks: pending.model.delta(since: -1), envelope: pending.envelope, session: pending.model.tabID)
-                    self.pending = nil
-                }
+            MainActor.assumeIsolated { ready() }
+        }
+
+        func ready() {
+            guard let page, page.owner === self, !page.loaded else { return }
+            page.loaded = true
+            if let themeJSON = page.themeJSON { page.webView.evaluateJavaScript("omux.setTheme(\(themeJSON))") }
+            if let pending, pending.model.loaded {
+                page.session = pending.model.tabID
+                page.sentVersion = pending.model.version
+                page.sentEnvelope = pending.envelope
+                send(blocks: pending.model.delta(since: -1), envelope: pending.envelope, session: pending.model.tabID)
+                self.pending = nil
             }
         }
 
@@ -267,6 +269,7 @@ struct TranscriptWebView: NSViewRepresentable {
             MainActor.assumeIsolated {
                 guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
                 switch type {
+                case "ready": ready()
                 case "open":
                     if let href = body["href"] as? String, let url = URL(string: href),
                        ["http", "https", "mailto"].contains(url.scheme ?? "") {

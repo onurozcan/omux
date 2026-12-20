@@ -11,17 +11,22 @@ if ! docker info >/dev/null 2>&1; then
   command -v colima >/dev/null || { echo "No Docker runtime. Install one: brew install colima docker" >&2; exit 1; }
   colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --mount-type virtiofs >/dev/null
 fi
-trap 'git checkout -q -- Package.resolved 2>/dev/null || true' EXIT
 mkdir -p build/host
 
 build() {  # docker platform, name suffix
   echo "Building omux-host for linux/$2…"
+  mkdir -p ".build-al2-$2"
   # Built on Amazon Linux 2 for its old C library (2.26): a program runs on that version and
   # every later one, so this reaches Debian 10, Ubuntu 18.04, RHEL 8 and up. Built on a
   # current Ubuntu it asked for 2.38, and wouldn't start on Debian 12 or Ubuntu 22.04.
-  docker run --rm --platform "linux/$1" -v "$PWD":/src -w /src swift:6.2-amazonlinux2 bash -c "
-    swift build -c release --product omux-host --static-swift-stdlib --scratch-path .build-al2-$2 2>&1 | tail -1 &&
-    strip -o build/host/omux-host-linux-$2 .build-al2-$2/release/omux-host"
+  # Keep the Mac's Package.resolved out of Linux SwiftPM's working directory.
+  docker run --rm --platform "linux/$1" -w /src \
+    -v "$PWD/Package.swift:/src/Package.swift:ro" -v "$PWD/Sources:/src/Sources:ro" -v "$PWD/Tests:/src/Tests:ro" \
+    -v "$PWD/.build-al2-$2:/src/.build" -v "$PWD/build/host:/out" -v "$PWD/scripts/test-host.sh:/test-host.sh:ro" \
+    swift:6.2-amazonlinux2 bash -ec "
+      swift build -c release --product omux-host --static-swift-stdlib
+      strip -o /out/omux-host-linux-$2 .build/release/omux-host
+      timeout 30s bash /test-host.sh /out/omux-host-linux-$2"
   pack "build/host/omux-host-linux-$2"
 }
 
@@ -37,6 +42,11 @@ pack() {
 native=$(docker info --format '{{.Architecture}}')
 case "${1:-native}" in
   all) build arm64 aarch64; build amd64 x86_64 ;;
-  native) [[ "$native" == "aarch64" || "$native" == "arm64" ]] && build arm64 aarch64 || build amd64 x86_64 ;;
+  native)
+    case "$native" in
+      aarch64|arm64) build arm64 aarch64 ;;
+      x86_64|amd64) build amd64 x86_64 ;;
+      *) echo "Unsupported Docker architecture: $native" >&2; exit 1 ;;
+    esac ;;
   *) echo "usage: $0 [all]" >&2; exit 2 ;;
 esac

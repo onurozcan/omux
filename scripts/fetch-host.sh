@@ -13,7 +13,7 @@ cd "${0:A:h}/.."
 commit=$(git rev-parse "${1:-HEAD}")
 # The newest commit at or before this one that changed what the host is built from: later
 # commits that don't touch it didn't start a build, and don't need one.
-built=$(git log -1 --format=%H "$commit" -- Sources/OmuxCore Sources/OmuxHostKit Sources/omux-host Package.swift .github/workflows/host.yml)
+built=$(git log -1 --format=%H "$commit" -- Sources/OmuxCore Sources/OmuxHostKit Sources/omux-host Package.swift scripts/test-host.sh .github/workflows/host.yml)
 [[ -n "$built" ]] || { echo "No commit here touches the host's sources." >&2; exit 1; }
 
 # A push of several commits builds only its last one, so the run may sit on any commit from

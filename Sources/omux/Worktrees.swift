@@ -14,7 +14,8 @@ extension Store {
 
     /// Creates the worktree off the main thread, then adds a session that runs in it.
     /// `completion` gets an error message, or nil on success.
-    func createWorktreeSession(groupID: UUID, name: String, branch: String, base: String, provider: SessionProvider? = nil, completion: @escaping (String?) -> Void) {
+    func createWorktreeSession(groupID: UUID, name: String, branch: String, base: String, provider: SessionProvider? = nil,
+                               draft: WorkspaceSessionDraft? = nil, completion: @escaping (String?) -> Void) {
         guard let dir = groups.first(where: { $0.id == groupID })?.directory.map({ ($0 as NSString).expandingTildeInPath }) else {
             completion("This project has no folder.")
             return
@@ -33,6 +34,7 @@ extension Store {
                 tab.command = provider?.command
                 let setup = self.groups.first { $0.id == groupID }?.worktreeSetup
                 self.addSession(tab, to: groupID, setup: setup)
+                draft?.apply(to: tab.id, in: self)
                 completion(nil)
             }
         }
@@ -245,6 +247,7 @@ struct WorktreeSheet: View {
     @State private var error: String?
     @State private var working = false
     @State private var provider: SessionProvider?
+    @State private var draft: WorkspaceSessionDraft?
 
     private var group: TabGroup? { store.groups.first { $0.id == groupID } }
 
@@ -272,6 +275,7 @@ struct WorktreeSheet: View {
                         Text("Project default").tag(Optional<SessionProvider>.none)
                         Text("Claude Code").tag(Optional(SessionProvider.claude))
                         Text("Codex").tag(Optional(SessionProvider.codex))
+                        if Persistence.workspaceEnabled { Text("Gemini").tag(Optional(SessionProvider.gemini)) }
                     }
                     LabeledContent("Branch") {
                         TextField("Branch", text: Binding(get: { branch }, set: { branch = $0; branchEdited = true }))
@@ -327,6 +331,8 @@ struct WorktreeSheet: View {
     }
 
     private func load() async {
+        draft = store.newWorktreeDraft
+        store.newWorktreeDraft = nil
         provider = store.newWorktreeProvider
         store.newWorktreeProvider = nil
         name = "Session \((group?.tabs.count ?? 0) + 1)"
@@ -345,7 +351,7 @@ struct WorktreeSheet: View {
         working = true
         error = nil
         let finalName = name.trimmingCharacters(in: .whitespaces)
-        store.createWorktreeSession(groupID: groupID, name: finalName, branch: branch, base: base, provider: provider) { message in
+        store.createWorktreeSession(groupID: groupID, name: finalName, branch: branch, base: base, provider: provider, draft: draft) { message in
             working = false
             if let message { error = message } else { dismiss() }
         }
@@ -395,6 +401,7 @@ struct PermissionButtons: View {
 
     var body: some View {
         let shown = codex.approval(for: tabID)
+        let gemini = store.gemini[tabID]?.approvals.first
         HStack(spacing: 6) {
             if let approval = shown {
                 Button { details.toggle() } label: { Image(systemName: "info.circle") }
@@ -404,9 +411,10 @@ struct PermissionButtons: View {
                             .frame(width: 420, height: 180)
                     }
             }
-            Button("Allow") { store.answerPermission(tabID, allow: true, codexApproval: shown) }
+            Button("Allow") { store.answerPermission(tabID, allow: true, codexApproval: shown, geminiApproval: gemini?.id) }
                 .buttonStyle(.borderedProminent)
-            Button("Deny") { store.answerPermission(tabID, allow: false, codexApproval: shown) }
+                .disabled(gemini.map { !$0.options.contains { $0.kind == "allow_once" } } ?? false)
+            Button("Deny") { store.answerPermission(tabID, allow: false, codexApproval: shown, geminiApproval: gemini?.id) }
                 .buttonStyle(.bordered)
         }
         .controlSize(.small)

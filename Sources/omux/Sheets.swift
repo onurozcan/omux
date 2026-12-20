@@ -79,7 +79,7 @@ struct TabEditSheet: View {
     let tabID: UUID
 
     private enum CommandMode: String, CaseIterable, Identifiable {
-        case inherit = "Project default", claude = "Claude Code", codex = "Codex", shell = "Plain shell", custom = "Custom"
+        case inherit = "Project default", claude = "Claude Code", codex = "Codex", gemini = "Gemini", shell = "Plain shell", custom = "Custom"
         var id: String { rawValue }
     }
 
@@ -89,6 +89,7 @@ struct TabEditSheet: View {
     @State private var customCommand = ""
     @State private var sessionID = UUID()
     @State private var codexThreadID: String?
+    @State private var geminiSessionID: UUID?
     /// Only a fresh start is saved: Codex can assign or replace the thread while the sheet is open.
     @State private var freshConversation = false
 
@@ -97,6 +98,7 @@ struct TabEditSheet: View {
         case .inherit: return store.group(containing: tabID)?.provider ?? .shell
         case .claude: return .claude
         case .codex: return .codex
+        case .gemini: return .gemini
         case .shell: return .shell
         case .custom: return .custom
         }
@@ -114,7 +116,7 @@ struct TabEditSheet: View {
                 HomeFolderHint(provider: provider)
             }
             Picker("Command", selection: $mode) {
-                ForEach(CommandMode.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(CommandMode.allCases.filter { $0 != .gemini || (Persistence.workspaceEnabled && group?.isRemote == false) }) { Text($0.rawValue).tag($0) }
             }
             if mode == .custom {
                 TextField("Command", text: $customCommand, prompt: Text("claude"))
@@ -122,15 +124,16 @@ struct TabEditSheet: View {
                 Text(group?.command?.isEmpty == false ? group!.command! : "plain shell")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if provider == .claude || provider == .codex {
-                LabeledContent(provider == .codex ? "Codex conversation" : "Claude conversation") {
+            if provider.isAgent {
+                LabeledContent(provider.label + " conversation") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(provider == .codex ? codexThreadID ?? "New conversation" : sessionID.uuidString.lowercased())
+                        Text(provider == .gemini ? geminiSessionID?.uuidString.lowercased() ?? "New conversation" : provider == .codex ? codexThreadID ?? "New conversation" : sessionID.uuidString.lowercased())
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                             .foregroundStyle(.secondary)
                         Button("Start a fresh conversation on next restart") {
-                            if provider == .codex { codexThreadID = nil }
+                            if provider == .gemini { geminiSessionID = nil }
+                            else if provider == .codex { codexThreadID = nil }
                             else { sessionID = UUID() }
                             freshConversation = true
                         }
@@ -155,6 +158,7 @@ struct TabEditSheet: View {
                 if let command = tab.command, command != "claude" { mode = .custom; customCommand = command }
                 else { mode = .claude }
             case .codex: mode = .codex
+            case .gemini: mode = .gemini
             case .shell: mode = .shell
             case .custom: mode = .custom; customCommand = tab.command ?? ""
             case nil:
@@ -162,12 +166,14 @@ struct TabEditSheet: View {
                 case nil: mode = .inherit
                 case "": mode = .shell
                 case "codex": mode = .codex
+                case "gemini": mode = .gemini
                 case "claude": mode = .claude
                 case let cmd?: mode = .custom; customCommand = cmd
                 }
             }
             sessionID = tab.claudeSessionID
             codexThreadID = tab.codexThreadID
+            geminiSessionID = tab.geminiSessionID
         }
     }
 
@@ -180,11 +186,13 @@ struct TabEditSheet: View {
             case .inherit: tab.command = nil; tab.provider = nil
             case .claude: tab.command = "claude"; tab.provider = .claude
             case .codex: tab.command = "codex"; tab.provider = .codex
+            case .gemini: tab.command = "gemini"; tab.provider = .gemini
             case .shell: tab.command = ""; tab.provider = .shell
             case .custom: tab.command = customCommand; tab.provider = SessionProvider.infer(command: customCommand)
             }
             if freshConversation {
-                if provider == .codex { tab.codexThreadID = nil } else { tab.claudeSessionID = sessionID }
+                if provider == .gemini { tab.geminiSessionID = nil }
+                else if provider == .codex { tab.codexThreadID = nil } else { tab.claudeSessionID = sessionID }
             }
         }
         dismiss()
@@ -222,109 +230,56 @@ struct GroupEditSheet: View {
         return pickedIcon.flatMap(NSImage.init(data:)) ?? ProjectIcons.image(named: iconFile)
     }
 
+    private enum Page: String, CaseIterable {
+        case general = "General", sessions = "Sessions", worktrees = "Worktrees"
+    }
+    @State private var page = Page.general
+    private var machine: String { host.trimmingCharacters(in: .whitespaces) }
+    private var validation: String? {
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a project name." }
+        if remote && !RemoteMachines.isValid(machine) { return "Check the SSH address in General." }
+        if remote && provider == .gemini { return "Choose a local folder or another agent." }
+        return nil
+    }
+
     var body: some View {
-        Form {
-            TextField("Name", text: $name)
-            LabeledContent("Icon") {
-                HStack(spacing: 10) {
-                    Group {
-                        if let preview = iconPreview {
-                            Image(nsImage: preview).resizable().scaledToFill()
-                        } else {
-                            Text(name.isEmpty ? "·" : String(name.prefix(1)).uppercased()).font(.system(size: 13, weight: .bold)).foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Button("Choose…") {
-                        if let data = ProjectIcons.choose() { pickedIcon = data; removeIcon = false }
-                    }
-                    if iconPreview != nil {
-                        Button("Remove") { pickedIcon = nil; removeIcon = true }
-                    }
-                    Spacer()
-                }
-            }
-            LabeledContent("") {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                WorkspaceProjectIcon(name: name, image: iconPreview,
+                                     pinned: store.groups.first { $0.id == groupID }?.pinned == true, size: 46)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        TextField("Website", text: $iconSite, prompt: Text("example.com"))
-                            .labelsHidden().onSubmit(fetchIcon)
-                        Button(fetchingIcon ? "Fetching…" : "Use Site's Icon", action: fetchIcon)
-                            .disabled(fetchingIcon || iconSite.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                    if iconNotFound {
-                        Text("No icon found there.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("Edit project").font(.title3.weight(.semibold))
+                    Text(name.isEmpty ? "Untitled project" : name).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Label(remote ? "SSH" : "This Mac", systemImage: remote ? "network" : "laptopcomputer")
+                    .font(.caption.weight(.medium)).foregroundStyle(WorkspaceStyle.text)
+                    .padding(.horizontal, 9).padding(.vertical, 5).background(WorkspaceStyle.hover, in: Capsule())
+            }.padding(.horizontal, 22).padding(.top, 22)
+            Picker("Project settings", selection: $page) {
+                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 22).padding(.top, 20)
+
+            Form {
+                switch page {
+                case .general: general
+                case .sessions: sessions
+                case .worktrees: worktrees
                 }
             }
-            MachineField(host: $host)
-            Text(remote ? "Sessions run on \(host.trimmingCharacters(in: .whitespaces)) over SSH and keep running there when omux is closed. omux sets itself up on the machine the first time. The folder below is a folder there."
-                        : "Leave empty for this Mac. To run this project on another machine, enter how you reach it with ssh: a name from ~/.ssh/config, or user@address.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if remote {
-                RemoteFolderField(host: host.trimmingCharacters(in: .whitespaces), folder: $directory)
-                HStack {
-                    Button("Test") {
-                        let machine = host.trimmingCharacters(in: .whitespaces)
-                        Task { await RemoteMachines.shared.check(machine, folder: directory.isEmpty ? nil : directory) }
-                    }
-                    .disabled(!RemoteMachines.isValid(host.trimmingCharacters(in: .whitespaces)))
-                    Spacer()
-                }
-                MachineCheck(host: host.trimmingCharacters(in: .whitespaces), folder: directory.isEmpty ? nil : directory, provider: provider)
-            } else {
-                HStack {
-                    TextField("Folder", text: $directory, prompt: Text("~"))
-                    Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
-                }
-            }
-            if !remote, !provider.startsAutomatically(in: directory.isEmpty ? "~" : directory) {
-                HomeFolderHint(provider: provider)
-            }
-            Picker("New sessions", selection: $provider) {
-                ForEach(SessionProvider.allCases) { Text($0.label).tag($0) }
-            }
-            if provider == .custom {
-                TextField("Command", text: $command)
-            }
-            if provider == .claude || provider == .codex {
-                TextField("Model", text: $model, prompt: Text(provider == .codex ? "Codex's default" : "claude-opus-5-5, or the plan's default"))
-                    .font(.system(.body, design: .monospaced))
-                Picker("Effort", selection: $effort) {
-                    Text("Default").tag("")
-                    ForEach(provider == .codex ? ["low", "medium", "high", "xhigh"] : ["auto", "low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                }
-            }
-            if provider == .claude {
-                Toggle("Skip permission prompts", isOn: $skipPermissions)
-                Text("Starts Claude Code with --dangerously-skip-permissions: it runs every command and edit without asking. Use it only where a mistake costs little, such as a worktree or a machine you can throw away.")
-                    .font(.caption).foregroundStyle(skipPermissions ? AnyShapeStyle(Palette.needs) : AnyShapeStyle(.secondary))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Picker("Show sessions as", selection: $sessionView) {
-                Text("Settings' choice").tag("")
-                Text("Terminal").tag("terminal")
-                Text("Transcript").tag("transcript")
-            }
-            Text("Applies when a session starts. Existing sessions keep running.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("Give new sessions their own Git worktree", isOn: $useWorktrees)
-            TextField("Worktree setup", text: $worktreeSetup, prompt: Text("cp \"$OMUX_REPO/.env\" . && npm install"))
-                .font(.system(.body, design: .monospaced))
-            Text(WorktreeSetupHint.text)
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            .formStyle(.grouped).scrollContentBackground(.hidden)
+            .id(page)
+            Divider()
+            HStack(spacing: 10) {
+                if let validation { Text(validation).font(.caption).foregroundStyle(WorkspaceStyle.amber) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }.keyboardShortcut(.defaultAction)
-            }
+                Button("Save Changes") { save() }.keyboardShortcut(.defaultAction)
+                    .disabled(validation != nil || fetchingIcon)
+            }.padding(.horizontal, 22).padding(.vertical, 15)
         }
-        .padding(20)
-        .frame(width: 460)
+        .frame(width: 524, height: 508)
+        .background(WorkspaceStyle.background)
         .onAppear {
             guard let group = store.groups.first(where: { $0.id == groupID }) else { return }
             name = group.name
@@ -339,6 +294,101 @@ struct GroupEditSheet: View {
             skipPermissions = group.skipPermissions
             host = group.host ?? ""
             iconFile = group.icon
+        }
+    }
+
+    @ViewBuilder private var general: some View {
+        Section {
+            TextField("Project name", text: $name, prompt: Text("Project name"))
+            LabeledContent("Icon") {
+                if iconPreview != nil {
+                    Button("Use initials") { pickedIcon = nil; removeIcon = true }
+                }
+                Button("Choose image…") {
+                    if let data = ProjectIcons.choose() { pickedIcon = data; removeIcon = false; iconNotFound = false }
+                }.disabled(fetchingIcon)
+            }
+            HStack(spacing: 8) {
+                TextField("Website", text: $iconSite, prompt: Text("example.com"))
+                    .autocorrectionDisabled().onSubmit(fetchIcon)
+                Button(fetchingIcon ? "Fetching…" : "Get icon", action: fetchIcon)
+                    .disabled(fetchingIcon || iconSite.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if iconNotFound { Text("No icon found for this site.").font(.caption).foregroundStyle(.secondary) }
+        }
+        Section("Location") {
+            MachineField(host: $host)
+            if remote {
+                RemoteFolderField(host: machine, folder: $directory)
+                HStack {
+                    MachineCheck(host: machine, folder: directory.isEmpty ? nil : directory, provider: provider)
+                    Spacer()
+                    Button("Test connection") {
+                        Task { await RemoteMachines.shared.check(machine, folder: directory.isEmpty ? nil : directory) }
+                    }.disabled(!RemoteMachines.isValid(machine))
+                }
+            } else {
+                HStack {
+                    TextField("Folder", text: $directory, prompt: Text("~"))
+                    Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
+                }
+            }
+        }
+        Text(remote ? "Choose a folder on \(machine). Sessions run there over SSH and continue when omux closes."
+                    : "Leave Machine empty for this Mac, or enter an SSH host to work remotely.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var sessions: some View {
+        Section("Session defaults") {
+            Picker("Default agent", selection: $provider) {
+                ForEach(SessionProvider.allCases.filter { $0 != .gemini || (Persistence.workspaceEnabled && !remote) }) { Text($0.label).tag($0) }
+            }
+            if provider == .custom {
+                TextField("Command", text: $command)
+            }
+            if provider == .gemini {
+                TextField("Model", text: $model, prompt: Text("Gemini CLI default"))
+                Text("Gemini opens in chat. Choose the model and approval mode in the composer.").font(.caption).foregroundStyle(.secondary)
+            }
+            if provider == .claude || provider == .codex {
+                TextField("Model", text: $model, prompt: Text(provider == .codex ? "Codex's default" : "claude-opus-5-5, or the plan's default"))
+                    .font(.system(.body, design: .monospaced))
+                Picker("Effort", selection: $effort) {
+                    Text("Default").tag("")
+                    ForEach(provider == .codex ? ["low", "medium", "high", "xhigh"] : ["auto", "low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                }
+            }
+            if provider == .claude {
+                Toggle("Skip permission prompts", isOn: $skipPermissions)
+                Text("Claude Code will run commands and edit files without asking. Only use this in an isolated environment.")
+                    .font(.caption).foregroundStyle(skipPermissions ? AnyShapeStyle(Palette.needs) : AnyShapeStyle(.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Picker("View", selection: $sessionView) {
+                Text("Use app settings").tag("")
+                Text("Terminal").tag("terminal")
+                Text("Transcript").tag("transcript")
+            }
+        }
+        if !remote, !provider.startsAutomatically(in: directory.isEmpty ? "~" : directory) {
+            HomeFolderHint(provider: provider)
+        }
+        Text("Changes apply the next time a session starts. Running sessions keep their current settings.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var worktrees: some View {
+        Section {
+            Toggle("Give new sessions their own Git worktree", isOn: $useWorktrees)
+            Text("Keep parallel changes in separate folders and branches within this repository.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Section("Setup command") {
+            TextField("Setup command", text: $worktreeSetup, prompt: Text("cp \"$OMUX_REPO/.env\" . && npm install"), axis: .vertical)
+                .labelsHidden().font(.system(.body, design: .monospaced)).lineLimit(2...5)
+            Text(WorktreeSetupHint.text).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -410,6 +460,7 @@ struct RecentSessionsSheet: View {
         Set(store.allTabs.compactMap { entry in
             switch store.provider(of: entry.tab) {
             case .claude: return "claude:" + entry.tab.claudeSessionID.uuidString.lowercased()
+            case .gemini: return entry.tab.geminiSessionID.map { "gemini:" + $0.uuidString.lowercased() }
             case .codex: return entry.tab.codexThreadID.map { "codex:" + $0 }
             case .shell, .custom: return nil
             }
@@ -436,6 +487,7 @@ struct RecentSessionsSheet: View {
             Picker("Agent", selection: $provider) {
                 Text("Claude Code").tag(SessionProvider.claude)
                 Text("Codex").tag(SessionProvider.codex)
+                if Persistence.workspaceEnabled { Text("Gemini").tag(SessionProvider.gemini) }
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 12)
@@ -463,14 +515,16 @@ struct RecentSessionsSheet: View {
             }
         }
         .frame(width: 560, height: 440)
-        .onAppear { provider = store.selectedProvider == .codex ? .codex : .claude }
+        .onAppear { provider = store.selectedProvider.isAgent ? store.selectedProvider : .claude }
         .onExitCommand { dismiss() }
         .task(id: provider) {
             focused = true
             loaded = false; error = nil; sessions = []
             do {
                 let result: [RecentConversation]
-                if provider == .codex {
+                if provider == .gemini {
+                    result = await Task.detached { GeminiHistory.recent().map(RecentConversation.gemini) }.value
+                } else if provider == .codex {
                     result = try await CodexManager.shared.recent().map(RecentConversation.codex)
                 } else {
                     result = await Task.detached { RecentSession.load().map(RecentConversation.claude) }.value
@@ -512,6 +566,7 @@ struct RecentSessionsSheet: View {
         switch session {
         case .claude(let recent): store.openClaudeSession(recent)
         case .codex(let recent): store.openCodexSession(recent)
+        case .gemini(let recent): store.openGeminiSession(recent)
         }
         dismiss()
     }

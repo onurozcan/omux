@@ -34,7 +34,7 @@ public struct TabRuntime: Equatable {
         self.statusDetail = statusDetail; self.statusKind = statusKind; self.statusChildren = statusChildren
     }
 
-    public enum StatusState: String { case idle, working, done, blocked, error }
+    public enum StatusState: String, Sendable { case idle, working, done, blocked, error }
 
     /// The state without what changes many times a turn: the status wording, the subagent
     /// records, the window title and the time of the last sign of life. Two states equal in this
@@ -45,7 +45,7 @@ public struct TabRuntime: Equatable {
         return copy
     }
 
-    public struct StatusChild: Equatable {
+    public struct StatusChild: Equatable, Sendable {
         public let id: String
         public let state: StatusState?
         public let kind: String?
@@ -62,7 +62,7 @@ public struct TabRuntime: Equatable {
     /// it has no description for the call, as with some long Bash commands.
     public var awaitsPermission: Bool {
         guard statusState == .blocked, statusKind == "permission" else { return false }
-        guard provider != .codex, let message = statusDetail else { return true }
+        guard provider != .codex, provider != .gemini, let message = statusDetail else { return true }
         return message == "permission prompt" || message.range(of: #"^approve [\w-]+: "#, options: .regularExpression) != nil
     }
 

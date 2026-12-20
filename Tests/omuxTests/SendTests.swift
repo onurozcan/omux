@@ -23,6 +23,11 @@ final class SendTests: XCTestCase {
         XCTAssertFalse(Store.asksForRestart(["› ", "  ? for shortcuts"]))
         XCTAssertTrue(Store.showsComposer(["› ", "  ? for shortcuts"]))
         XCTAssertTrue(Store.showsComposer(["──────", "❯ ", "──────"]))
+        // Codex's startup questions put the same mark before the chosen answer.
+        let question = ["  Codex just got an upgrade.", "› 1. Try new model", "  2. Use existing model"]
+        XCTAssertFalse(Store.showsComposer(question))
+        XCTAssertTrue(Store.showsChoice(question))
+        XCTAssertFalse(Store.showsChoice(["› ", "  ? for shortcuts"]))
         XCTAssertFalse(Store.showsComposer(["Updating Codex via `npm install -g @openai/codex`", "onur@mac ~ %"]))
     }
 

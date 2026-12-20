@@ -132,7 +132,7 @@ public final class PtyProcess: @unchecked Sendable {
         source.resume()
         // Waiting blocks, so it has a thread to itself for the life of the program.
         let queue = queue
-        Thread.detachNewThread {
+        Thread.detachNewThread { [pid] in
             var status: Int32 = 0
             while waitpid(pid, &status, 0) < 0, errno == EINTR {}
             let signal = status & 0x7f

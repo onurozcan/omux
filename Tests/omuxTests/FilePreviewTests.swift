@@ -7,7 +7,7 @@ final class FilePreviewTests: XCTestCase {
     @MainActor
     private func shows(_ marker: String, for url: URL) -> Bool {
         var out = ""
-        dump(FilePreview(url: url).body, to: &out, maxDepth: 60)
+        dump(FilePreview(url: url).content(editingMarkdown: false), to: &out, maxDepth: 60)
         return out.contains(marker)
     }
 

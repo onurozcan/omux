@@ -30,6 +30,10 @@ public final class SessionTranscript {
     /// The file was long, so reading started partway through it.
     public private(set) var truncated = false { willSet { changing() } }
     public private(set) var notice: String? { willSet { changing() } }
+    private static let unavailableNotice = "Start the session to load its transcript."
+    public var isEmptyConversation: Bool {
+        loaded && blocks.isEmpty && notice != Self.unavailableNotice
+    }
     /// Bumped when Claude Code refused a /restart because Remote Control is connected: omux
     /// does the restart then, the way the message asks, and resumes the conversation.
     public private(set) var restartAsked = 0 { willSet { changing() } }
@@ -123,6 +127,10 @@ public final class SessionTranscript {
     /// Prompts the thread listed at the last read; more means echoes were taken.
     private var codexUserCount = 0
     private var codexReloadPending = false
+    /// The thread the last read was of.
+    private var codexReadThread: String?
+    /// The last read, done or failed, was of a thread whose session isn't running.
+    private var codexAtRest = false
     /// A Claude Code conversation that resumes is already in view: reading starts at its end.
     private var startAtEnd = false
     private var countedMessages: Set<String> = []
@@ -189,7 +197,7 @@ public final class SessionTranscript {
         let from = self.provider
         self.provider = provider
         stopReading()
-        if changed, !blocks.isEmpty, provider == .claude || provider == .codex {
+        if changed, !blocks.isEmpty, provider.isAgent {
             // The other agent carries on: the turns so far stay above a line, and reading
             // starts over from the new agent's conversation after them.
             handOver(from: from, to: provider)
@@ -219,6 +227,18 @@ public final class SessionTranscript {
         reset()
     }
 
+    // A restart can open a fresh Gemini ID on the same tab. A first handoff from
+    // another provider should still keep the earlier messages above the divider.
+    private var geminiConversation: UUID?
+
+    public func beginGeminiConversation(_ id: UUID, replay: [[String: Any]]) {
+        guard provider == .gemini, geminiConversation != id else { return }
+        if geminiConversation != nil { reset() }
+        geminiConversation = id
+        geminiUpdates(replay, history: true)
+        loaded = true
+    }
+
     /// Keeps the conversation shown and reads the next agent's after it.
     private func handOver(from: SessionProvider, to: SessionProvider) {
         generation += 1
@@ -228,7 +248,7 @@ public final class SessionTranscript {
         lastPrompt = nil; awaitingThumbnails = [:]
         var list = blocks
         for index in list.indices where list[index].kind == .user && list[index].pending != nil { list[index].pending = .removed }
-        list.append(ChatBlock(id: next, kind: .note, text: "Continued with \(to.label)" + (from == .claude || from == .codex ? ", handed the conversation so far" : ""))); next += 1
+        list.append(ChatBlock(id: next, kind: .note, text: "Continued with \(to.label)" + (from.isAgent ? ", handed the conversation so far" : ""))); next += 1
         codexBase = list.count
         codexLive = nil; codexLiveBlock = nil; codexUserCount = 0; codexReloadPending = false
         // An agent that ran here before resumes its conversation: only what it adds now is read.
@@ -241,8 +261,10 @@ public final class SessionTranscript {
     /// Forgets the conversation; a read in flight is dropped when it lands.
     private func reset() {
         generation += 1
+        geminiConversation = nil
         codexBase = 0
         codexLive = nil; codexLiveBlock = nil; codexLastItem = nil; codexSkipThrough = nil; codexUserCount = 0; codexReloadPending = false
+        codexReadThread = nil; codexAtRest = false
         startAtEnd = false
         loading = false
         url = nil; offset = 0; remainder = Data()
@@ -276,8 +298,15 @@ public final class SessionTranscript {
             codex?.listen(tabID) { [weak self] event in self?.codexEvent(event) }
             loadCodex()
             timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.loadCodex() }
+                // A stopped session's thread stays as it was read until the session starts.
+                Task { @MainActor in
+                    guard let self, !(self.codexAtRest && self.codex?.isConnected(self.tabID) != true) else { return }
+                    self.loadCodex()
+                }
             }
+        case .gemini:
+            loaded = true
+            if blocks.isEmpty { notice = "Send a message below to start Gemini." }
         case .shell, .custom:
             break
         }
@@ -404,11 +433,31 @@ public final class SessionTranscript {
         var lookups: [String] = []
         func wrote(_ time: Date?) { if let time, time > (lastWrite ?? .distantPast) { lastWrite = time } }
         func append(_ block: ChatBlock) { list.append(block); next += 1 }
+        // Only waiting prompts can be replaced. Discover them once per batch,
+        // on demand, instead of searching the full history for every prompt.
+        lazy var waiting = IndexSet(list.indices.filter { list[$0].isWaiting })
+        func pendingIndex(for text: String) -> Int? {
+            guard !waiting.isEmpty else { return nil }
+            let key = TranscriptParser.matchKey(text)
+            return waiting.last { TranscriptParser.matchKey(list[$0].text) == key }
+        }
+        func echoIndex(for text: String, at time: Date?) -> Int? {
+            guard !waiting.isEmpty else { return nil }
+            let now = time ?? Date()
+            let fresh = waiting.filter { list[$0].time.map { now.timeIntervalSince($0) < 600 } ?? false }
+            let key = TranscriptParser.matchKey(text)
+            return fresh.first { TranscriptParser.matchKey(list[$0].text) == key } ?? fresh.first
+        }
+        func finishWaiting(_ index: Int, removed: Bool = false) {
+            waiting.remove(index)
+            list[index].pending = removed ? .removed : nil
+            touched.insert(index)
+        }
         for event in events {
             switch event {
             case .queued(let text, let time):
                 // Typed here, it's already echoed and now confirmed; typed in the terminal, it shows now.
-                if let index = pendingIndex(for: text, in: list) {
+                if let index = pendingIndex(for: text) {
                     if list[index].time == nil { list[index].time = time }
                     list[index].pending = .queued
                     touched.insert(index)
@@ -416,22 +465,21 @@ public final class SessionTranscript {
                 }
                 var block = ChatBlock(id: next, kind: .user, text: text, time: time)
                 block.pending = .queued
+                waiting.insert(list.count)
                 append(block)
             case .absorbed(let text, let time):
                 // Handed to the agent mid-turn: a real prompt from here on, with no record coming.
-                guard let index = pendingIndex(for: text, in: list) else { continue }
-                list[index].pending = nil
+                guard let index = pendingIndex(for: text) else { continue }
+                finishWaiting(index)
                 list[index].time = time ?? list[index].time
-                touched.insert(index)
                 promptCount += 1
                 if firstPrompt == nil { firstPrompt = time }
             case .taken(let text):
                 // Taken together with the others waiting; one record with them all follows.
-                if let index = pendingIndex(for: text, in: list) { takenEchoes.insert(index) }
+                if let index = pendingIndex(for: text) { takenEchoes.insert(index) }
             case .unqueued(let text):
-                guard let index = pendingIndex(for: text, in: list) else { continue }
-                list[index].pending = .removed
-                touched.insert(index)
+                guard let index = pendingIndex(for: text) else { continue }
+                finishWaiting(index, removed: true)
             case .dequeued:
                 dequeues += 1
             case .summary(let text):
@@ -441,18 +489,17 @@ public final class SessionTranscript {
                 var taken = takenEchoes.sorted().filter { list.indices.contains($0) && list[$0].pending != nil }
                 takenEchoes = []
                 // One taken from the queue: the oldest waiting prompt is the one this record is.
-                if taken.isEmpty, dequeues > 0, let oldest = list.indices.first(where: { list[$0].isWaiting }) {
+                if taken.isEmpty, dequeues > 0, let oldest = waiting.first {
                     dequeues -= 1
                     taken = [oldest]
                 }
                 if let first = taken.first {
-                    for index in taken.dropFirst() { list[index].pending = .removed; touched.insert(index) }
+                    for index in taken.dropFirst() { finishWaiting(index, removed: true) }
                     list[first].text = text
                     list[first].time = time
                     list[first].images = keep(images)
                     awaitingThumbnails[list[first].id] = nil
-                    list[first].pending = nil
-                    touched.insert(first)
+                    finishWaiting(first)
                     lastPrompt = time
                     lastWrite = time
                     promptCount += 1
@@ -461,14 +508,13 @@ public final class SessionTranscript {
                     continue
                 }
                 // A prompt echoed from the compose box becomes its real record, in place.
-                if let index = echoIndex(for: text, in: list, at: time) {
+                if let index = echoIndex(for: text, at: time) {
                     if let sent = list[index].time { Timing.mark("prompt-record", tabID, String(format: "%.2fs after echo", Date().timeIntervalSince(sent))) }
                     list[index].text = text
                     list[index].time = time
                     list[index].images = keep(images)
                     awaitingThumbnails[list[index].id] = nil
-                    list[index].pending = nil
-                    touched.insert(index)
+                    finishWaiting(index)
                     lastPrompt = time
                     lastWrite = time
                     promptCount += 1
@@ -481,9 +527,8 @@ public final class SessionTranscript {
                     append(ChatBlock(id: next, kind: .note, text: "Worked for " + Self.duration(end.timeIntervalSince(start))))
                 }
                 // Anything still waiting from long before this prompt was never taken: hide it.
-                for index in list.indices where list[index].isWaiting
-                    && (list[index].time.map { (time ?? Date()).timeIntervalSince($0) > 600 } ?? false) {
-                    list[index].pending = .removed; touched.insert(index)
+                for index in waiting where list[index].time.map({ (time ?? Date()).timeIntervalSince($0) > 600 }) ?? false {
+                    finishWaiting(index, removed: true)
                 }
                 append(ChatBlock(id: next, kind: .user, text: text, time: time, images: keep(images)))
                 lastPrompt = time
@@ -609,10 +654,17 @@ public final class SessionTranscript {
         if needing.count > 64 {
             // A first read brings hundreds of blocks at once: encode them across the cores.
             var results = [String](repeating: "", count: needing.count)
+            let snapshot = needing.map { list[$0] }
             results.withUnsafeMutableBufferPointer { buffer in
-                let snapshot = needing.map { list[$0] }
-                DispatchQueue.concurrentPerform(iterations: snapshot.count) { i in
-                    buffer[i] = (try? JSONEncoder().encode(snapshot[i])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+                // concurrentPerform joins before the buffer's lifetime ends. Each
+                // worker owns a disjoint range and a single reusable encoder.
+                nonisolated(unsafe) let output = buffer
+                let batch = 16
+                DispatchQueue.concurrentPerform(iterations: (snapshot.count + batch - 1) / batch) { group in
+                    let encoder = JSONEncoder()
+                    for i in (group * batch)..<min((group + 1) * batch, snapshot.count) {
+                        output[i] = (try? encoder.encode(snapshot[i])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+                    }
                 }
             }
             for (i, index) in needing.enumerated() { store(results[i], at: index) }
@@ -785,21 +837,6 @@ public final class SessionTranscript {
         }
     }
 
-    /// The waiting prompt a queue record names: the one with that text, newest first.
-    private func pendingIndex(for text: String, in list: [ChatBlock]) -> Int? {
-        let key = TranscriptParser.matchKey(text)
-        return list.indices.last { list[$0].isWaiting && TranscriptParser.matchKey(list[$0].text) == key }
-    }
-
-    /// The echo a real prompt record stands for: the one with the same text, else the oldest
-    /// still waiting. Echoes from more than ten minutes before the record were never taken.
-    private func echoIndex(for text: String, in list: [ChatBlock], at time: Date?) -> Int? {
-        let now = time ?? Date()
-        let fresh = list.indices.filter { list[$0].isWaiting && (list[$0].time.map { now.timeIntervalSince($0) < 600 } ?? false) }
-        let key = TranscriptParser.matchKey(text)
-        return fresh.first { TranscriptParser.matchKey(list[$0].text) == key } ?? fresh.first
-    }
-
     /// Pulls back the prompts the agent never took: their echoes go, and the text comes back
     /// for the compose box. Nil when none was waiting.
     public func takeUnsent() -> String? {
@@ -913,6 +950,75 @@ public final class SessionTranscript {
         return String(format: "%dh %02dm", s / 3600, s % 3600 / 60)
     }
 
+    // MARK: Gemini
+
+    /// Gemini sends history and live output over the same ACP stream. Apply a replay
+    /// in one commit and coalesce live text chunks without rebuilding previous turns.
+    public func geminiUpdates(_ updates: [[String: Any]], history: Bool = false) {
+        guard provider == .gemini, !updates.isEmpty else { return }
+        var list = blocks, touched = Set<Int>()
+        func append(_ kind: ChatBlock.Kind, _ text: String) {
+            if !history, kind == .assistant || kind == .thinking, let index = list.indices.last, list[index].kind == kind {
+                list[index].text += text
+                touched.insert(index)
+            } else {
+                list.append(ChatBlock(id: list.count, kind: kind, text: text, time: history ? nil : Date()))
+            }
+        }
+        for update in updates {
+            let text = (update["content"] as? [String: Any])?["text"] as? String ?? ""
+            switch update["sessionUpdate"] as? String {
+            case "user_message_chunk":
+                guard GeminiHistory.isUserText(text) else { continue }
+                append(.user, text)
+                promptCount += 1
+                if !history { lastPrompt = Date(); if firstPrompt == nil { firstPrompt = lastPrompt } }
+            case "agent_message_chunk":
+                if !text.isEmpty && !text.hasPrefix("[MODE_UPDATE] ") { append(.assistant, text) }
+            case "agent_thought_chunk":
+                if !text.isEmpty { append(.thinking, text) }
+            case "usage_update":
+                if let used = update["used"] as? Int { lastContext = used }
+            case "tool_call", "tool_call_update":
+                guard let id = update["toolCallId"] as? String else { continue }
+                let index = list.lastIndex { $0.kind == .tools && $0.tools.first?.id == id }
+                var row = index.flatMap { list[$0].tools.first } ?? ToolRow(id: id, name: update["kind"] as? String ?? "Tool", detail: "")
+                if let title = update["title"] as? String { row.detail = title }
+                for part in update["content"] as? [[String: Any]] ?? [] {
+                    if part["type"] as? String == "diff" {
+                        row.path = part["path"] as? String
+                        row.old = part["oldText"] as? String
+                        row.new = part["newText"] as? String
+                    } else if let output = (part["content"] as? [String: Any])?["text"] as? String {
+                        row.output = String(output.prefix(60_000))
+                    }
+                }
+                if let state = update["status"] as? String, state == "failed" || state == "completed" {
+                    row.isError = state == "failed"
+                    row.result = row.isError ? "Failed" : "Done"
+                    if let path = row.path, !row.isError { filesTouched.insert(path) }
+                }
+                if let index {
+                    list[index].tools = [row]; touched.insert(index)
+                } else {
+                    list.append(ChatBlock(id: list.count, kind: .tools, text: "", tools: [row]))
+                }
+            default: break
+            }
+        }
+        guard list.count != blocks.count || !touched.isEmpty else { return }
+        next = list.count
+        if notice != nil { notice = nil }
+        if !history { lastWrite = Date() }
+        commit(list, touched: touched)
+    }
+
+    public func geminiUsage(model: String?, output: Int) {
+        guard provider == .gemini else { return }
+        lastModel = model
+        totalOut += max(0, output)
+    }
+
     // MARK: Codex
 
     /// What the app-server says the thread did: a read follows at once, and the reply's text
@@ -960,6 +1066,7 @@ public final class SessionTranscript {
             return
         }
         loading = true
+        codexAtRest = codex?.isConnected(tabID) != true
         let generation = generation
         Task {
             defer {
@@ -974,32 +1081,47 @@ public final class SessionTranscript {
                 }
                 if let last = items.last?["id"] as? String { codexLastItem = last }
                 let base = min(codexBase, blocks.count)
-                let fresh = Self.blocks(fromCodex: items, base: base, skipping: codexLive?.id)
-                var list = Array(blocks.prefix(base)) + fresh
-                // Echoes at the end stay until the thread lists their prompts: one more prompt
-                // listed than last time means the oldest echo was taken.
-                let users = fresh.filter { $0.kind == .user }.count
-                var echoes: [ChatBlock] = []
-                var index = blocks.count - 1
-                while index >= base, blocks[index].kind == .user, let pending = blocks[index].pending, pending != .removed {
-                    echoes.insert(blocks[index], at: 0); index -= 1
+                // Settings cards and action results belong to omux. The server never echoes
+                // them back. Keep their positions so buttons still address the same card.
+                var list = Array(blocks.prefix(base))
+                let sameThread = codexReadThread == nil || codexReadThread == thread
+                let previous = sameThread ? blocks[base...] : blocks[base..<base]
+                Self.appendCodex(items, skipping: codexLive?.id, to: &list, keeping: previous)
+                let users = list[base...].lazy.filter { $0.kind == .user }.count
+                // A settings card can follow a prompt the server hasn't recorded yet.
+                var echoes = blocks[base...].filter(\.isWaiting)
+                // Reading a thread for the first time, its earlier prompts are no echoes taken:
+                // only one that says what the newest prompt says is.
+                var taken = max(0, users - codexUserCount)
+                if codexReadThread != thread, users > 1 {
+                    let newest = list[base...].last { $0.kind == .user }?.text
+                    taken = (echoes.lastIndex { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == newest } ?? -1) + 1
                 }
-                echoes.removeFirst(min(max(0, users - codexUserCount), echoes.count))
+                echoes.removeFirst(min(taken, echoes.count))
                 codexUserCount = users
+                codexReadThread = thread
                 codexLiveBlock = nil
                 if let live = codexLive {
+                    Self.keepLocalCards(in: &list, from: previous)
                     list.append(ChatBlock(id: list.count, kind: .assistant, text: live.text))
                     codexLiveBlock = list.count - 1
                 }
                 // Thumbnails still being made follow their echo to its new place.
                 var awaiting: [Int: UUID] = [:]
                 for echo in echoes {
+                    Self.keepLocalCards(in: &list, from: previous)
                     var block = ChatBlock(id: list.count, kind: .user, text: echo.text, time: echo.time, images: echo.images)
                     block.pending = echo.pending
                     awaiting[block.id] = awaitingThumbnails[echo.id]
                     list.append(block)
                 }
                 awaitingThumbnails = awaiting
+                // A shorter thread or a dismissed echo may leave a gap before a card.
+                if list.count < previous.endIndex {
+                    for card in previous[list.count...] where card.kind == .info || card.kind == .note {
+                        list.append(ChatBlock(id: list.count, kind: card.kind, text: card.text, info: card.info))
+                    }
+                }
                 // Items keep their place, so only the ones that changed are re-encoded. A rebuilt
                 // block starts at revision 0: it takes the revision of the block in its place
                 // first, so an unchanged item compares equal however often that block changed
@@ -1019,24 +1141,36 @@ public final class SessionTranscript {
             } catch {
                 guard generation == self.generation else { return }
                 loading = false; loaded = true
-                if blocks.isEmpty { notice = "Start the session to load its transcript." }
+                if blocks.isEmpty { notice = Self.unavailableNotice }
             }
         }
     }
 
+    private static func keepLocalCards(in list: inout [ChatBlock], from previous: ArraySlice<ChatBlock>) {
+        while previous.indices.contains(list.count) {
+            let block = previous[list.count]
+            guard block.kind == .info || block.kind == .note else { break }
+            list.append(block)
+        }
+    }
+
     /// `skipping` is the message still streaming in, shown from its deltas instead.
-    private static func blocks(fromCodex items: [[String: Any]], base: Int = 0, skipping live: String? = nil) -> [ChatBlock] {
-        var list: [ChatBlock] = []
-        var next = base
+    private static func appendCodex(_ items: [[String: Any]], skipping live: String?, to list: inout [ChatBlock],
+                                    keeping previous: ArraySlice<ChatBlock>) {
+        let base = list.count
         func add(_ kind: ChatBlock.Kind, _ text: String, tools: [ToolRow] = []) {
-            list.append(ChatBlock(id: next, kind: kind, text: text, tools: tools)); next += 1
+            keepLocalCards(in: &list, from: previous)
+            list.append(ChatBlock(id: list.count, kind: kind, text: text, tools: tools))
         }
         func tool(_ row: ToolRow) {
-            if let last = list.indices.last, list[last].kind == .tools { list[last].tools.append(row) } else { add(.tools, "", tools: [row]) }
+            if list.count > base, list.last?.kind == .tools { list[list.count - 1].tools.append(row) }
+            else { add(.tools, "", tools: [row]) }
         }
         func finish(_ row: inout ToolRow, status: String) {
             if status != "inProgress" { row.result = status.isEmpty ? "Done" : status.capitalized; row.isError = status == "failed" }
         }
+        var prompt: Int?
+        var linkedAgents = Set<String>()
         for item in items {
             let id = item["id"] as? String ?? UUID().uuidString
             let status = item["status"] as? String ?? ""
@@ -1044,7 +1178,12 @@ public final class SessionTranscript {
             case "userMessage":
                 let content = item["content"] as? [[String: Any]] ?? []
                 let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { add(.user, text) }
+                if !text.isEmpty { add(.user, text); prompt = list.count - 1 }
+            case "collabAgentToolCall", "subAgentActivity":
+                guard let prompt else { continue }
+                for agent in CodexAgentActivity.events(in: item) where linkedAgents.insert(agent.id).inserted {
+                    list[prompt].agentIDs.append(agent.id)
+                }
             case "agentMessage":
                 guard id != live else { break }
                 let text = (item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1084,7 +1223,6 @@ public final class SessionTranscript {
                 break
             }
         }
-        return list
     }
 }
 

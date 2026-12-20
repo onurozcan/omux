@@ -65,7 +65,7 @@ final class UsageMonitor: ObservableObject {
 
     func schedule(every seconds: TimeInterval) {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { _ in
+        timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.refresh() }
         }
     }

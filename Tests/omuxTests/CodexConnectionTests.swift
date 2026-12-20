@@ -3,6 +3,47 @@ import XCTest
 @testable import OmuxCore
 
 final class CodexConnectionTests: XCTestCase {
+    /// Use the same loopback handshake as a session, without opening a user thread.
+    @MainActor
+    func testLargeImageDoesNotDisconnectHistoryOrLiveEvents() async throws {
+        guard (ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh").hasSuffix("/zsh") else {
+            throw XCTSkip("Puts a fake codex on the login shell's PATH through ZDOTDIR")
+        }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fake = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/fake-codex.py")
+        try "codex() { exec /usr/bin/python3 \(Git.quote(fake.path)) \"$@\"; }\n"
+            .write(to: home.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
+        var env = ProcessInfo.processInfo.environment
+        env["ZDOTDIR"] = home.path
+        let connection = CodexConnection(environment: env)
+        defer { connection.close() }
+        try await connection.connect()
+        try await checkLargeImages(connection)
+    }
+
+    @MainActor
+    private func checkLargeImages(_ connection: CodexConnection) async throws {
+        var liveBytes = 0
+        defer { connection.onMessage = nil; connection.onDisconnect = nil }
+        connection.onDisconnect = { XCTFail("The image closed the socket") }
+        connection.onMessage = { event in
+            let params = event["params"] as? [String: Any]
+            let item = params?["item"] as? [String: Any]
+            liveBytes = (item?["result"] as? String)?.utf8.count ?? 0
+        }
+        let legacy = try await connection.transcriptItems(threadID: "legacy")
+        XCTAssertEqual(legacy.compactMap { $0["id"] as? String }, ["art", "message"])
+        XCTAssertEqual(legacy.last?["text"] as? String, "Ready")
+        _ = try await connection.request("test/liveImage")
+        XCTAssertEqual(liveBytes, 4 * 1024 * 1024)
+        let recent = try await connection.transcriptItems(threadID: "current")
+        XCTAssertEqual(recent.first?["fileId"] as? String, "file-art")
+        XCTAssertNil(recent.first?["result"])
+        XCTAssertTrue(connection.isReady)
+    }
+
     /// A codex that exits while connecting (not on PATH, bad flag, crash) gets the
     /// "Install Codex CLI" message, not "Swift.CancellationError error 1", and no disconnect.
     @MainActor
@@ -53,22 +94,40 @@ final class CodexConnectionTests: XCTestCase {
     func testATunnelToAnAppServerOnALiveMachine() async throws {
         guard let host = ProcessInfo.processInfo.environment["OMUX_LIVE_HOST"], !host.isEmpty else { throw XCTSkip("no OMUX_LIVE_HOST") }
         let fake = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/fake-codex.py")
-        // On the login shell's PATH there, as the real one would be.
-        let installed = RemotePath.run(#"mkdir -p "$HOME/.local/bin" "$HOME/bin" && cat > "$HOME/bin/codex" && chmod +x "$HOME/bin/codex" && "${SHELL:-/bin/sh}" -lc 'command -v codex'"#, on: host, input: fake)
-        try XCTSkipIf(installed.status != 0 || !installed.text.contains("/bin/codex"), "couldn't put a stand-in codex on the PATH there: \(installed.text) \(installed.error)")
-        defer { _ = RemotePath.run(#"rm -f "$HOME/bin/codex"; rm -rf "$HOME/.omux""#, on: host) }
+        // Never replace an existing CLI or clear the user's .omux.
+        let name = "live-test-\(UUID().uuidString)"
+        let path = CodexConnection.remoteTokenPath(name: name)
+        let installed = RemotePath.run("""
+        set -e
+        if "${SHELL:-/bin/sh}" -lc 'command -v codex' >/dev/null; then exit 1; fi
+        mkdir -p "$HOME/bin"
+        cat > "$HOME/bin/\(name)"
+        chmod +x "$HOME/bin/\(name)"
+        ln -sT "\(name)" "$HOME/bin/codex"
+        """, on: host, input: fake)
+        defer {
+            _ = RemotePath.run("""
+            if [ "$(readlink "$HOME/bin/codex")" = "\(name)" ]; then unlink "$HOME/bin/codex"; fi
+            rm -f "$HOME/bin/\(name)" "\(path)"
+            """, on: host)
+        }
+        try XCTSkipIf(installed.status != 0, "need a test machine without an existing Codex CLI: \(installed.error)")
+        let which = RemotePath.run(#""${SHELL:-/bin/sh}" -lc 'test "$(command -v codex)" = "$HOME/bin/codex"'"#, on: host)
+        try XCTSkipIf(which.status != 0, "the test machine needs ~/bin on its login PATH")
 
-        let connection = CodexConnection(remote: (host, "live-test"))
+        let connection = CodexConnection(remote: (host, name))
+        defer { connection.close() }
         try await connection.connect()
         XCTAssertNotEqual(connection.endpoint, connection.tuiEndpoint, "this Mac's end of the tunnel and the machine's")
         let started = try await connection.request("thread/start", params: ["cwd": "/tmp"])
         XCTAssertEqual((started["thread"] as? [String: Any])?["id"] as? String, "fake-thread-1")
 
-        let there = RemotePath.run(#"stat -c '%a' "$HOME/.omux/codex/live-test.token"; pgrep -f '[c]odex app-server' | wc -l"#, on: host).text.split(whereSeparator: \.isNewline).map(String.init)
+        try await checkLargeImages(connection)
+        let there = RemotePath.run("stat -c '%a' \"\(path)\"; pgrep -f '[c]odex app-server' | wc -l", on: host).text.split(whereSeparator: \.isNewline).map(String.init)
         XCTAssertEqual(there.first, "600", "the token is its owner's alone")
         XCTAssertNotEqual(there.last?.trimmingCharacters(in: .whitespaces), "0", "the app-server runs there")
         // The token there is the one this connection holds, so a TUI there can use it.
-        let token = RemotePath.run(#"cat "$HOME/.omux/codex/live-test.token""#, on: host).text
+        let token = RemotePath.run("cat \"\(path)\"", on: host).text
         XCTAssertEqual(token, connection.token)
 
         connection.close()

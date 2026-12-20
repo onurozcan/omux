@@ -5,7 +5,7 @@ import Foundation
 /// otherwise shows in dialogs. Changes go through the agents' own command lines, or, for
 /// permission rules, the settings files Claude Code reads.
 public enum AgentConfig {
-    public struct Row: Equatable, Encodable {
+    public struct Row: Equatable, Encodable, Sendable {
         public var name: String
         public var detail: String
         public var note: String
@@ -21,13 +21,13 @@ public enum AgentConfig {
         }
     }
 
-    public struct Overview: Equatable, Encodable {
+    public struct Overview: Equatable, Encodable, Sendable {
         public var title: String
         public var summary: String
         public var rows: [Row]
         /// The Claude Code command that manages this, for the button.
         public var command: String
-        /// Which add form the page offers: "mcp" or "permission".
+        /// Which add form the page offers: "mcp", "codex-mcp" or "permission".
         public var form: String?
         /// Which overview this is, so an action can rebuild it.
         public var kind: String = ""
@@ -52,7 +52,7 @@ public enum AgentConfig {
 
     private static var home: String { NSHomeDirectory() }
 
-    private static func json(_ path: String) -> [String: Any]? {
+    static func json(_ path: String) -> [String: Any]? {
         guard let data = FileManager.default.contents(atPath: path) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
@@ -62,6 +62,7 @@ public enum AgentConfig {
     public static func hasOverview(for command: String) -> Bool { commands.contains(command) }
 
     public static func overview(for command: String, project: String, provider: SessionProvider = .claude) -> Overview? {
+        if provider == .gemini { return geminiOverview(for: command, project: project) }
         if provider == .codex { return codexOverview(for: command, project: project) }
         var overview: Overview?
         switch command {
@@ -129,23 +130,27 @@ public enum AgentConfig {
 
     // MARK: Codex
 
-    /// Codex keeps MCP servers in ~/.codex/config.toml, skills and prompts in folders, hooks in
-    /// hooks.json, and approvals as config keys. No plugins or custom agents.
-    public static func codexOverview(for command: String, project: String) -> Overview? {
-        let codex = "\(home)/.codex"
+    /// Offline fallback for a project without a connected Codex app-server.
+    public static func codexOverview(for command: String, project: String, codexHome: String? = nil) -> Overview? {
+        let codex = codexHome ?? ProcessInfo.processInfo.environment["CODEX_HOME"] ?? "\(home)/.codex"
         switch command {
         case "mcp":
-            var rows: [Row] = []
-            for (name, table) in tomlTables(prefix: "mcp_servers.", in: "\(codex)/config.toml") {
-                let url = table["url"]
-                let command = [table["command"] ?? "", table["args"] ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
-                let off = table["enabled"] == "false"
-                rows.append(Row(name: name, detail: url.map { "http " + $0 } ?? command, note: "user", state: off ? "off" : "on",
-                                actions: (url != nil ? ["login", "logout"] : []) + ["remove"], arg: "user"))
+            var servers = [String: Row]()
+            for (file, scope) in [("\(codex)/config.toml", "user"), ("\(project)/.codex/config.toml", "project")] {
+                for (name, table) in tomlTables(prefix: "mcp_servers.", in: file) {
+                    guard table["url"] != nil || table["command"] != nil else { continue }
+                    // Codex CLI edits user configuration. Never remove a user server hidden
+                    // by an identically named project entry, or show credentials from args.
+                    let http = table["url"] != nil
+                    let actions = scope == "user" ? (http ? ["login", "logout", "remove"] : ["remove"]) : []
+                    servers[name] = Row(name: name, detail: http ? "HTTP" : "stdio", note: scope,
+                                        state: table["enabled"] == "false" ? "off" : "on", actions: actions, arg: scope)
+                }
             }
+            let rows = servers.keys.sorted().compactMap { servers[$0] }
             let claudeCount = claudeUserServers().count
-            var overview = Overview(title: "MCP servers", summary: rows.isEmpty ? "Codex has none configured." : "\(rows.filter { $0.state == "on" }.count) enabled of \(rows.count) configured in ~/.codex/config.toml. Changes apply to sessions started afterwards.",
-                                    rows: rows, command: "/mcp", form: "mcp", kind: "mcp")
+            var overview = Overview(title: "MCP servers", summary: rows.isEmpty ? "Codex has none configured." : "\(rows.filter { $0.state == "on" }.count) enabled of \(rows.count) configured. Project settings depend on trust. New servers are added to your user configuration.",
+                                    rows: rows, command: "/mcp", form: "codex-mcp", kind: "mcp")
             overview.empty = "Codex keeps its own list of MCP servers in ~/.codex/config.toml, separate from Claude Code's" + (claudeCount > 0 ? ", so Claude Code's \(claudeCount) aren't here until they're added to Codex." : ".")
             if claudeCount > 0 {
                 overview.actionID = "mcp-import"
@@ -154,13 +159,26 @@ public enum AgentConfig {
             return overview
         case "skills":
             var rows: [Row] = []
-            for (root, source) in [("\(codex)/skills", "user"), ("\(project)/.codex/skills", "project"), ("\(project)/.agents/skills", "project")] {
-                guard let names = try? FileManager.default.contentsOfDirectory(atPath: root) else { continue }
-                for name in names.sorted() where FileManager.default.fileExists(atPath: "\(root)/\(name)/SKILL.md") {
-                    rows.append(Row(name: name, detail: frontmatter("\(root)/\(name)/SKILL.md", key: "description") ?? "", note: source, state: "on"))
+            var seen = Set<String>()
+            func add(_ root: String, _ source: String, prefix: String = "") {
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: root) else { return }
+                for name in names.sorted() {
+                    let file = "\(root)/\(name)/SKILL.md"
+                    guard FileManager.default.fileExists(atPath: file) else { continue }
+                    let label = prefix + (frontmatter(file, key: "name") ?? name)
+                    guard seen.insert(label).inserted else { continue }
+                    rows.append(Row(name: label, detail: frontmatter(file, key: "description") ?? "", note: source, state: "on"))
                 }
             }
-            return Overview(title: "Skills", summary: "\(rows.count) available to Codex.", rows: rows, command: "/skills", kind: "skills")
+            add("\(project)/.agents/skills", "project")
+            add("\(project)/.codex/skills", "project")
+            add("\((codex as NSString).deletingLastPathComponent)/.agents/skills", "user")
+            add("\(codex)/skills", "user")
+            add("\(codex)/skills/.system", "system")
+            for plugin in codexPlugins(root: codex, project: project) where plugin.enabled && !plugin.path.isEmpty {
+                add(plugin.path + "/skills", "plugin " + plugin.name, prefix: plugin.name + ":")
+            }
+            return Overview(title: "Skills", summary: "\(rows.count) skills found locally. Use $ to mention a skill.", rows: rows, command: "/skills", kind: "skills")
         case "hooks":
             var rows: [Row] = []
             for (file, source) in [("\(codex)/hooks.json", "user"), ("\(project)/.codex/hooks.json", "project")] {
@@ -185,8 +203,8 @@ public enum AgentConfig {
             for (path, table) in tomlTables(prefix: "projects.", in: "\(codex)/config.toml") where path == project {
                 rows.append(Row(name: "project trust", detail: table["trust_level"] ?? "", note: "config.toml", state: "on"))
             }
-            return Overview(title: "Approvals and sandbox", summary: "Codex decides with an approval policy and a sandbox mode; /approvals changes them for the session.",
-                            rows: rows, command: "/approvals", kind: "permissions")
+            return Overview(title: "Approvals and sandbox", summary: "Use the permission control in the composer to change this session’s approval policy and sandbox.",
+                            rows: rows, command: "/permissions", kind: "permissions")
         case "commands":
             var rows: [Row] = []
             if let names = try? FileManager.default.contentsOfDirectory(atPath: "\(codex)/prompts") {
@@ -196,12 +214,39 @@ public enum AgentConfig {
             }
             return Overview(title: "Custom prompts", summary: "\(rows.count) in ~/.codex/prompts.", rows: rows, command: "/prompts", kind: "commands")
         case "plugins", "plugin":
-            return Overview(title: "Plugins", summary: "Codex has no plugin system; skills and MCP servers cover it.", rows: [], command: "/mcp", kind: "plugins")
+            let rows = codexPlugins(root: codex, project: project).map {
+                Row(name: $0.name, detail: $0.marketplace, note: $0.scope, state: $0.enabled ? "on" : "off")
+            }
+            return Overview(title: "Plugins", summary: "\(rows.count) configured locally. Open /plugins in Codex to manage installations.",
+                            rows: rows, command: "/plugins", kind: "plugins")
         case "agents":
-            return Overview(title: "Agents", summary: "Codex has no custom agent definitions; its subagents are built in.", rows: [], command: "/status", kind: "agents")
+            var rows: [Row] = []
+            for (path, scope) in [("\(project)/.codex/agents", "project"), ("\(codex)/agents", "user")] {
+                for file in ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).sorted() where file.hasSuffix(".toml") {
+                    let config = tomlTopLevel(in: path + "/" + file)
+                    rows.append(Row(name: config["name"] ?? String(file.dropLast(5)), detail: config["description"] ?? "", note: scope, state: "on"))
+                }
+            }
+            return Overview(title: "Agents", summary: "Custom agent definitions for this project.", rows: rows, command: "/agent", kind: "agents")
         default:
             return nil
         }
+    }
+
+    private static func codexPlugins(root: String, project: String) -> [Plugin] {
+        var plugins = [String: Plugin]()
+        for (file, scope) in [(root + "/config.toml", "user"), (project + "/.codex/config.toml", "project")] {
+            for (id, table) in tomlTables(prefix: "plugins.", in: file) {
+                let parts = id.split(separator: "@").map(String.init)
+                guard parts.count == 2, parts.allSatisfy({ validName($0) && $0 != "." && $0 != ".." }) else { continue }
+                let folder = "\(root)/plugins/cache/\(parts[1])/\(parts[0])"
+                let versions = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+                let version = versions.filter { !$0.hasPrefix(".") }.max { $0.localizedStandardCompare($1) == .orderedAscending }
+                plugins[id] = Plugin(name: parts[0], marketplace: parts[1], version: version ?? "", scope: scope,
+                                     path: version.map { folder + "/" + $0 } ?? "", enabled: table["enabled"] != "false")
+            }
+        }
+        return plugins.keys.sorted().compactMap { plugins[$0] }
     }
 
     /// Tables `[<prefix><name>]` in a TOML file, each as flat string values. Enough for Codex's config:
@@ -260,12 +305,14 @@ public enum AgentConfig {
     /// `claude <arguments>` or `codex <arguments>`, run with the login shell's PATH. Returns success and the output.
     /// Runs the agent's CLI. `pty` gives it a terminal, for commands that refuse to run without
     /// one, such as `claude mcp login`, which opens the browser and waits for the callback.
-    public static func run(_ arguments: [String], tool: String = "claude", timeout: TimeInterval = 180, pty: Bool = false) async -> (ok: Bool, output: String) {
+    public static func run(_ arguments: [String], tool: String = "claude", timeout: TimeInterval = 180, pty: Bool = false, project: String? = nil) async -> (ok: Bool, output: String) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                let command = tool == "codex" ? "codex" : "claude"
+                if let project { process.currentDirectoryURL = URL(fileURLWithPath: project, isDirectory: true) }
+                guard ["claude", "codex", "gemini"].contains(tool) else { continuation.resume(returning: (false, "Unknown provider")); return }
+                let command = tool
                 process.arguments = ["-lc", pty ? "exec /usr/bin/script -q /dev/null \(command) \"$@\"" : "exec \(command) \"$@\"", tool] + arguments
                 var environment = ProcessInfo.processInfo.environment
                 environment["CI"] = "1"
@@ -340,7 +387,7 @@ public enum AgentConfig {
         add(config["mcpServers"] as? [String: Any] ?? [:], scope: "user", arg: "user")
         add(projectConfig["mcpServers"] as? [String: Any] ?? [:], scope: "project (local)", arg: "local")
         add(json("\(project)/.mcp.json")?["mcpServers"] as? [String: Any] ?? [:], scope: ".mcp.json", arg: "project")
-        for plugin in installedPlugins(project: project) where plugin.enabled {
+        for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
             for file in ["\(plugin.path)/.mcp.json", "\(plugin.path)/mcp.json"] {
                 guard let servers = json(file)?["mcpServers"] as? [String: Any] else { continue }
                 for (name, value) in servers.sorted(by: { $0.key < $1.key }) {
@@ -365,8 +412,8 @@ public enum AgentConfig {
     /// Asks the CLI to connect to every server, the way a new session would, and reads what it
     /// says: connected, needs authentication, or failed with the reason. Takes a few seconds,
     /// since it starts the stdio servers. Keyed by server name as Claude Code shows it.
-    public static func mcpHealth() async -> [String: Health] {
-        parseMCPHealth(await run(["mcp", "list"], timeout: 90).output)
+    public static func mcpHealth(project: String? = nil) async -> [String: Health] {
+        parseMCPHealth(await run(["mcp", "list"], timeout: 90, project: project).output)
     }
 
     /// `name: target - ✔ Connected`, `! Needs authentication`, or `✘ Failed to connect — reason`.
@@ -452,16 +499,24 @@ public enum AgentConfig {
         public var shortName: String { name }
     }
 
-    public static func installedPlugins(project: String) -> [Plugin] {
-        let registry = json("\(home)/.claude/plugins/installed_plugins.json")?["plugins"] as? [String: Any] ?? [:]
-        let settings = json("\(home)/.claude/settings.json") ?? [:]
-        let enabled = settings["enabledPlugins"] as? [String: Bool] ?? [:]
+    public static func installedPlugins(project: String, registry path: String? = nil) -> [Plugin] {
+        let file = path ?? "\(home)/.claude/plugins/installed_plugins.json"
+        let registry = json(file)?["plugins"] as? [String: Any] ?? [:]
+        let user = ((file as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+        let folder = ((project as NSString).expandingTildeInPath as NSString).standardizingPath
+        var enabled = [String: Bool]()
+        for path in ["\(user)/settings.json", "\(folder)/.claude/settings.json", "\(folder)/.claude/settings.local.json"] {
+            let values = json(path)?["enabledPlugins"] as? [String: Any] ?? [:]
+            enabled.merge(values.compactMapValues { $0 as? Bool }) { _, new in new }
+        }
         var result: [Plugin] = []
         for (key, value) in registry.sorted(by: { $0.key < $1.key }) {
             let entries = (value as? [[String: Any]]) ?? (value as? [String: Any]).map { [$0] } ?? []
             for entry in entries {
                 let scope = entry["scope"] as? String ?? "user"
-                if scope == "project", let path = entry["projectPath"] as? String, path != project { continue }
+                if scope == "project" || scope == "local" {
+                    guard let owner = entry["projectPath"] as? String, folder == owner || folder.hasPrefix(owner + "/") else { continue }
+                }
                 let parts = key.split(separator: "@", maxSplits: 1).map(String.init)
                 result.append(Plugin(name: parts.first ?? key, marketplace: parts.count > 1 ? parts[1] : "",
                                      version: entry["version"] as? String ?? "", scope: scope,
@@ -484,7 +539,7 @@ public enum AgentConfig {
 
     // MARK: Skills, agents, commands
 
-    private static func frontmatter(_ path: String, key: String) -> String? {
+    static func frontmatter(_ path: String, key: String) -> String? {
         guard let data = FileManager.default.contents(atPath: path), let text = String(data: data, encoding: .utf8),
               text.hasPrefix("---") else { return nil }
         for line in text.split(separator: "\n").dropFirst().prefix(40) {
@@ -510,7 +565,7 @@ public enum AgentConfig {
         }
         add(root: "\(home)/.claude/skills", source: "user")
         add(root: "\(project)/.claude/skills", source: "project")
-        for plugin in installedPlugins(project: project) where plugin.enabled {
+        for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
             add(root: "\(plugin.path)/skills", source: "plugin " + plugin.name, prefix: plugin.name + ":")
         }
         return Overview(title: "Skills", summary: "\(rows.count) available. Invoke one with /name.", rows: rows, command: "/skills")
@@ -528,7 +583,7 @@ public enum AgentConfig {
         }
         add(root: "\(home)/.claude/agents", source: "user")
         add(root: "\(project)/.claude/agents", source: "project")
-        for plugin in installedPlugins(project: project) where plugin.enabled {
+        for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
             add(root: "\(plugin.path)/agents", source: "plugin " + plugin.name, prefix: plugin.name + ":")
         }
         return Overview(title: "Agents", summary: rows.isEmpty ? "No custom agents. Built-in ones such as general-purpose and Explore are always available." : "\(rows.count) custom, plus the built-in ones.",

@@ -132,7 +132,6 @@ struct CodeEditorView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.processPool = OmuxWebKit.pool
         config.userContentController.add(context.coordinator, name: "omux")
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator

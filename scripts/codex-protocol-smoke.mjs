@@ -58,7 +58,7 @@ async function client(endpoint, token, name) {
   const request = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++next; pending.set(id, {resolve, reject}); ws.send(JSON.stringify({id, method, params}));
   });
-  await request('initialize', {clientInfo:{name,version:'0.1.0'}});
+  await request('initialize', {clientInfo:{name,version:'0.1.0'},capabilities:{experimentalApi:true}});
   ws.send(JSON.stringify({method:'initialized'}));
   return {request, events, respond:(id, result)=>ws.send(JSON.stringify({id,result}))};
 }
@@ -154,7 +154,7 @@ supports_websockets = false
   await waitFor(() => b.events.some(e=>e.method==='serverRequest/resolved' && e.params.requestId===approvalA.id), 'TUI clears native answer');
   const completed = await waitFor(() => a.events.find(e=>e.method==='turn/completed'), 'turn completion');
   assert.equal(completed.params.turn.status,'completed');
-  const items = await a.request('thread/items/list',{threadId:id,limit:100,sortDirection:'asc'});
+  const items = await a.request('thread/items/list',{threadId:id,limit:100,sortDirection:'asc',deferImages:true});
   assert.ok(items.data.some(row=>row.item.type==='commandExecution' && row.item.aggregatedOutput?.includes('omux-approval-smoke')));
   a.events.length=0; b.events.length=0;
   await b.request('turn/start', {threadId:id,input:[{type:'text',text:'Run the second local approval test.'}]});

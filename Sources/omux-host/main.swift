@@ -109,7 +109,7 @@ func attach(_ session: SessionInfo, _ client: HostClient) -> Never {
         raw.c_cflag |= tcflag_t(CS8)
         tcsetattr(STDIN_FILENO, TCSANOW, &raw)
     }
-    let restore: @Sendable (String, Int32) -> Never = { note, code in
+    let restore: @Sendable (String, Int32) -> Never = { [saved] note, code in
         if interactive { var saved = saved; tcsetattr(STDIN_FILENO, TCSANOW, &saved) }
         if !note.isEmpty { FileHandle.standardError.write(Data(("\r\n[" + note + "]\r\n").utf8)) }
         exit(code)
@@ -304,7 +304,7 @@ case "connect":
     // Standard input and output become the socket: what the app runs at the far end of SSH.
     do { _ = try Daemon.connect(to: socket) } catch { fail("\(error)") }
     let address = socket
-    func pump(from input: Int32, to output: Int32) {
+    @Sendable func pump(from input: Int32, to output: Int32) {
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         while true {
             let count = read(input, &buffer, buffer.count)

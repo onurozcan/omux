@@ -18,6 +18,7 @@ struct ProviderLogo: View {
 
     static func image(for provider: SessionProvider) -> NSImage? {
         if let hit = cache[provider] { return hit }
+        if provider == .gemini { return NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Gemini") }
         let name = provider == .codex ? "openai" : provider == .claude ? "claude" : nil
         guard let name, let url = Bundle.main.resourceURL?.appendingPathComponent("icons/\(name).svg"), let image = NSImage(contentsOf: url) else { return nil }
         image.isTemplate = true
@@ -35,6 +36,7 @@ enum CodexModels {
         var name: String
         var isDefault: Bool
         var efforts: [String]
+        var defaultEffort: String?
     }
 
     private(set) static var cached: [Model] = []
@@ -98,7 +100,7 @@ enum CodexModels {
         return data.compactMap { entry in
             guard entry["hidden"] as? Bool != true, let id = (entry["model"] ?? entry["id"]) as? String else { return nil }
             let efforts = (entry["supportedReasoningEfforts"] as? [[String: Any]] ?? []).compactMap { $0["reasoningEffort"] as? String }
-            return Model(id: id, name: entry["displayName"] as? String ?? id, isDefault: entry["isDefault"] as? Bool ?? false, efforts: efforts)
+            return Model(id: id, name: entry["displayName"] as? String ?? id, isDefault: entry["isDefault"] as? Bool ?? false, efforts: efforts, defaultEffort: entry["defaultReasoningEffort"] as? String)
         }
     }
 

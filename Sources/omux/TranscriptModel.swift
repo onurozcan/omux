@@ -26,10 +26,16 @@ final class TranscriptModels {
 
     /// Drops the models of sessions that no longer exist, and the content of ones nothing has
     /// shown for a while, so a workspace of many sessions doesn't hold every conversation.
-    func prune(keeping ids: Set<UUID>) {
+    func prune(keeping ids: Set<UUID>, store: Store) {
         for id in models.keys where !ids.contains(id) { models[id]?.pause(); models[id] = nil }
         for model in models.values {
-            if let since = model.pausedAt, Date().timeIntervalSince(since) > Self.unloadAfter, model.memoryBytes > Self.unloadOver { model.unload() }
+            guard let since = model.pausedAt, Date().timeIntervalSince(since) > Self.unloadAfter else { continue }
+            // A live Gemini process owns its stream. Resume its exact ID on the
+            // next visit, and never discard a turn that is waiting for approval.
+            if model.provider == .gemini {
+                guard store.releaseIdleGemini(model.tabID) else { continue }
+            }
+            if model.memoryBytes > Self.unloadOver { model.unload() }
         }
     }
     private static let unloadAfter: TimeInterval = 10 * 60

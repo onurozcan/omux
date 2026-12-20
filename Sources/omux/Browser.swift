@@ -319,6 +319,11 @@ struct BrowserPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if Persistence.workspaceEnabled, let target = store.promptTarget, let url = session.currentURL,
+               ["http", "https"].contains(url.scheme ?? "") {
+                AddContextButton(target: target, title: "Add page link to prompt",
+                                 context: PromptContext(id: url.absoluteString, label: url.host ?? "Page", body: url.absoluteString))
+            }
             if let notice = session.notice {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark").foregroundStyle(Color.accent)

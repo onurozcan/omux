@@ -61,6 +61,8 @@ final class CodexManager: ObservableObject {
     /// The account's plan, like "free" or "plus", from the last usage read.
     @Published private(set) var plan: String?
     @Published private(set) var agents: [UUID: [CodexAgent]] = [:]
+    /// What each connected session's next turn runs with.
+    @Published private(set) var settings: [UUID: CodexSettings] = [:]
     private var agentOwners: [String: UUID] = [:]
     private var threads: [UUID: String] = [:]
     private var turns: [String: String] = [:]
@@ -72,7 +74,10 @@ final class CodexManager: ObservableObject {
 
     init() {}
 
-    func register(tabID: UUID, threadID: String) { threads[tabID] = threadID }
+    func register(tabID: UUID, threadID: String) {
+        if let old = threads[tabID], old != threadID { clearActivity(tabID) }
+        threads[tabID] = threadID
+    }
 
     /// `host` names the machine Codex runs on for a session of a project elsewhere; it counts
     /// when the connection is first made.
@@ -91,7 +96,11 @@ final class CodexManager: ObservableObject {
 
     /// `model` and `effort` are set on the thread here: the TUI attached over `--remote` runs
     /// turns with the thread's model, and its own `-c model=` flag doesn't reach it.
-    func prepare(tabID: UUID, threadID: String?, cwd: String, name: String, model: String? = nil, effort: String? = nil, host: String? = nil) async throws -> (threadID: String, command: String) {
+    /// `continuing` picks up the folder's latest conversation when the session has none of its
+    /// own. One whose saved conversation is gone does so either way: it held one here. `taken`
+    /// are the ones other sessions hold, which are left alone.
+    func prepare(tabID: UUID, threadID: String?, cwd: String, name: String, model: String? = nil, effort: String? = nil, host: String? = nil,
+                 continuing: Bool = false, taken: Set<String> = [], sharedServers: [SharedMCPServer] = []) async throws -> (threadID: String, command: String) {
         let connection = connection(for: tabID, host: host)
         // Taken out before the wait: a slow shutdown is reported once, not on every restart.
         if let previous = retiring.removeValue(forKey: tabID) {
@@ -100,10 +109,31 @@ final class CodexManager: ObservableObject {
         }
         try await connection.connect()
         try Task.checkCancellation()
-        var params: [String: Any] = threadID.map { ["threadId": $0, "excludeTurns": true] } ?? ["cwd": cwd]
-        if let model { params["model"] = model }
-        if let effort { params["config"] = ["model_reasoning_effort": effort] }
-        let response = try await connection.request(threadID == nil ? "thread/start" : "thread/resume", params: params)
+        var choice: [String: Any] = [:]
+        if let model { choice["model"] = model }
+        let config = SharedMCPServer.codexConfig(host == nil ? sharedServers : [], effort: effort)
+        if !config.isEmpty { choice["config"] = config }
+        func resume(_ id: String) async throws -> [String: Any] {
+            try await connection.request("thread/resume", params: choice.merging(["threadId": id, "excludeTurns": true]) { $1 })
+        }
+        var threadID = threadID
+        var response: [String: Any] = [:]
+        var continuing = continuing
+        if let saved = threadID {
+            do { response = try await resume(saved) } catch CodexError.server(let message) where message.hasPrefix("no rollout found") {
+                threadID = nil
+                continuing = true
+            }
+        }
+        // One that can't be resumed, because a Codex outside omux has it open, is left alone.
+        if threadID == nil, continuing, let latest = await Self.latestThread(in: cwd, taken: taken, on: connection),
+           let resumed = try? await resume(latest) {
+            threadID = latest
+            response = resumed
+        }
+        if threadID == nil {
+            response = try await connection.request("thread/start", params: choice.merging(["cwd": cwd]) { $1 })
+        }
         guard let thread = response["thread"] as? [String: Any], let id = thread["id"] as? String,
               let endpoint = connection.tuiEndpoint else { throw CodexError.server("Codex didn't return a conversation ID") }
         // Naming materializes a new conversation before a second client (the TUI)
@@ -113,6 +143,19 @@ final class CodexManager: ObservableObject {
         }
         try Task.checkCancellation()
         register(tabID: tabID, threadID: id)
+        if threadID != nil {
+            // A child already running when we attach won't send another started event.
+            // This query is independent of the page of messages the transcript loads.
+            Task {
+                let response = try? await connection.request("thread/list", params: [
+                    "parentThreadId": id, "sourceKinds": ["subAgentThreadSpawn"], "limit": 100
+                ])
+                guard connections[tabID] === connection, threads[tabID] == id,
+                      let rows = response?["data"] as? [[String: Any]] else { return }
+                restoreAgents(rows, owner: tabID)
+            }
+        }
+        settings[tabID] = CodexSettings(response)
         if let raw = thread["status"] as? [String: Any], let decoded = CodexStatus.decode(raw) {
             publish(id, decoded)
         }
@@ -125,6 +168,31 @@ final class CodexManager: ObservableObject {
         }
         return (id, command)
     }
+
+    /// The newest conversation held in `directory`, other than the ones `taken`.
+    private static func latestThread(in directory: String, taken: Set<String>, on connection: CodexConnection) async -> String? {
+        // Codex compares the path as it recorded it, which may have its links resolved.
+        let paths = Array(Set([directory, URL(fileURLWithPath: directory).resolvingSymlinksInPath().path, realPath(directory)]))
+        let page = try? await connection.request("thread/list", params: ["cwd": paths, "sortKey": "updated_at", "limit": min(100, taken.count + 1)])
+        return (page?["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.first { !taken.contains($0) }
+    }
+
+    private static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// Changes what the thread's next turns run with, live: the TUI attached to it follows.
+    /// The turn already running keeps what it started with.
+    func update(_ tabID: UUID, _ change: [String: Any]) async throws {
+        guard let thread = threads[tabID], let connection = connections[tabID], connection.isReady else { throw CodexError.disconnected }
+        _ = try await connection.request("thread/settings/update", params: change.merging(["threadId": thread]) { $1 })
+    }
+
+    /// Has the transcript read the thread now: a conversation just resumed shows before anything
+    /// happens in it.
+    func refreshTranscript(_ tabID: UUID) { transcriptListeners[tabID]?(.turn(completed: false)) }
 
     func thread(for tabID: UUID) -> String? { threads[tabID] }
     func isConnected(_ tabID: UUID) -> Bool { connections[tabID]?.isReady == true }
@@ -164,14 +232,14 @@ final class CodexManager: ObservableObject {
 
     /// Stop a turn before removing its subscriber or deleting its worktree.
     func detach(_ tabID: UUID) async throws {
-        guard let thread = threads[tabID] else { return }
+        guard threads[tabID] != nil else { return }
         try await interrupt(tabID)
         if let connection = connections.removeValue(forKey: tabID) {
             connection.close()
             try await connection.waitForShutdown()
         }
+        clearActivity(tabID)
         threads[tabID] = nil
-        approvals[thread] = nil; status[thread] = nil; turns[thread] = nil
     }
 
     func shutdown() {
@@ -196,15 +264,22 @@ final class CodexManager: ObservableObject {
             approvals[id] = nil; turns[id] = nil; status[id] = nil; completedTurns[id] = nil; agentOwners[id] = nil
         }
         agents[tabID] = nil
+        settings[tabID] = nil
     }
 
     /// The thread's latest items, oldest first: messages, commands, file changes and tool calls.
+    /// A session that isn't running has no server of its own: the catalog's reads the thread from
+    /// disk, which takes no hold of it, so the session can still start.
     func transcriptItems(threadID: String, tabID: UUID) async throws -> [[String: Any]] {
-        guard threads[tabID] == threadID || agentOwners[threadID] == tabID,
-              let connection = connections[tabID] else { throw CodexError.disconnected }
-        let result = try await connection.request("thread/items/list", params: ["threadId": threadID, "limit": 100, "sortDirection": "desc"])
-        let entries = result["data"] as? [[String: Any]] ?? []
-        return entries.compactMap { $0["item"] as? [String: Any] }.reversed()
+        let connection: CodexConnection
+        if let own = connections[tabID], own.isReady {
+            guard threads[tabID] == threadID || agentOwners[threadID] == tabID else { throw CodexError.disconnected }
+            connection = own
+        } else {
+            try await catalog.connect()
+            connection = catalog
+        }
+        return try await connection.transcriptItems(threadID: threadID)
     }
 
     func transcript(threadID: String, tabID: UUID) async throws -> String {
@@ -341,13 +416,17 @@ final class CodexManager: ObservableObject {
             // A TUI /clear creates a new root conversation. A server is private to
             // this terminal, so the new root can never be attributed to another tab.
             guard let raw = params["thread"] as? [String: Any], let id = raw["id"] as? String else { return }
-            if let parent = raw["parentThreadId"] as? String, threads[owner] == parent || agentOwners[parent] == owner {
-                updateAgent(id, owner: owner, name: raw["agentNickname"] as? String ?? raw["agentRole"] as? String)
+            if let parent = Self.parent(of: raw) {
+                guard threads[owner] == parent || agentOwners[parent] == owner else { return }
+                updateAgent(id, owner: owner, name: Self.agentName(raw))
                 return
             }
             let source = raw["source"] as? [String: Any]
             guard raw["parentThreadId"] as? String == nil, source?["subAgent"] == nil,
                   let current = threads[owner], current != id else { return }
+            // Codex's TUI also starts short-lived threads of its own beside the conversation. They
+            // are never saved: taking one for a /clear lost the session's conversation.
+            guard raw["ephemeral"] as? Bool != true else { return }
             clearActivity(owner)
             threads[owner] = id
             onThreadChange?(owner, id)
@@ -358,27 +437,32 @@ final class CodexManager: ObservableObject {
                     if raw["name"] as? String == nil {
                         _ = try await connection.request("thread/name/set", params: ["threadId": id, "name": "Codex conversation"])
                     }
-                    _ = try await connection.request("thread/resume", params: ["threadId": id, "excludeTurns": true])
+                    let response = try await connection.request("thread/resume", params: ["threadId": id, "excludeTurns": true])
+                    guard threads[owner] == id, connections[owner] === connection else { return }
+                    settings[owner] = CodexSettings(response)
                 } catch { publish(id, CodexStatus(state: .error, detail: error.localizedDescription)) }
             }
         case "item/started", "item/completed":
-            guard let item = params["item"] as? [String: Any], item["type"] as? String == "collabAgentToolCall" else { return }
-            let states = item["agentsStates"] as? [String: [String: Any]] ?? [:]
-            for id in item["receiverThreadIds"] as? [String] ?? [] {
-                updateAgent(id, owner: owner, name: item["prompt"] as? String,
-                            state: states[id]?["status"] as? String)
+            guard thread != nil, let item = params["item"] as? [String: Any] else { return }
+            for event in CodexAgentActivity.events(in: item) {
+                updateAgent(event.id, owner: owner, name: event.name, state: event.state)
             }
+        case "thread/settings/updated":
+            guard let thread, thread == threads[owner], let raw = params["threadSettings"] as? [String: Any],
+                  let value = CodexSettings(raw), settings[owner] != value else { return }
+            settings[owner] = value
         case "thread/status/changed":
             guard let thread, let raw = params["status"] as? [String: Any], let value = CodexStatus.decode(raw) else { return }
             if value.state == .idle, status[thread]?.state == .done || status[thread]?.state == .error { return }
             publish(thread, value)
             if agentOwners[thread] == owner {
-                updateAgent(thread, owner: owner, state: value.state == .working ? "running" : value.state == .error ? "errored" : nil)
+                updateAgent(thread, owner: owner, state: Self.agentState(value))
             }
         case "turn/started":
             guard let thread, let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String else { return }
             turns[thread] = id
             approvals[thread] = nil
+            if agentOwners[thread] == owner { updateAgent(thread, owner: owner, state: "running") }
             publish(thread, CodexStatus(state: .working))
         case "turn/completed":
             guard let thread, let turn = params["turn"] as? [String: Any] else { return }
@@ -388,7 +472,9 @@ final class CodexManager: ObservableObject {
             let failed = turn["status"] as? String == "failed"
             let error = turn["error"] as? [String: Any]
             publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String))
-            if agentOwners[thread] == owner { updateAgent(thread, owner: owner, state: failed ? "errored" : "completed") }
+            if agentOwners[thread] == owner {
+                updateAgent(thread, owner: owner, state: failed ? "errored" : turn["status"] as? String ?? "completed")
+            }
         case "serverRequest/resolved":
             guard let id = CodexRequestID(params["requestId"]) else { return }
             removeApproval(id, owner: owner)
@@ -398,10 +484,49 @@ final class CodexManager: ObservableObject {
         }
     }
 
+    private static func spawn(_ raw: [String: Any]) -> [String: Any]? {
+        let source = raw["source"] as? [String: Any]
+        let agent = source?["subAgent"] as? [String: Any]
+        return agent?["thread_spawn"] as? [String: Any]
+    }
+
+    private static func parent(of raw: [String: Any]) -> String? {
+        raw["parentThreadId"] as? String ?? spawn(raw)?["parent_thread_id"] as? String
+    }
+
+    private static func agentName(_ raw: [String: Any]) -> String? {
+        let metadata = spawn(raw)
+        return raw["agentNickname"] as? String ?? metadata?["agent_nickname"] as? String
+            ?? raw["agentRole"] as? String ?? metadata?["agent_role"] as? String
+    }
+
+    private static func agentState(_ value: CodexStatus) -> String {
+        switch value.state {
+        case .working: "running"
+        case .blocked: "waiting"
+        case .error: "errored"
+        case .idle: "idle"
+        case .done: "completed"
+        }
+    }
+
+    /// Older servers may ignore the parent filter. Verify each relationship locally.
+    func restoreAgents(_ rows: [[String: Any]], owner: UUID) {
+        guard let root = threads[owner] else { return }
+        for row in rows {
+            guard Self.parent(of: row) == root, let id = row["id"] as? String,
+                  agentOwners[id] == nil, let raw = row["status"] as? [String: Any],
+                  let value = CodexStatus.decode(raw) else { continue }
+            updateAgent(id, owner: owner, name: Self.agentName(row), state: Self.agentState(value))
+        }
+    }
+
     /// Resume includes the turn that may have started before we subscribed.
     /// Live events received while the request was pending take precedence.
     func synchronizeAgent(_ thread: [String: Any], owner: UUID) {
-        guard let id = thread["id"] as? String, agentOwners[id] == owner else { return }
+        guard let id = thread["id"] as? String, agentOwners[id] == owner,
+              let agent = agents[owner]?.first(where: { $0.id == id }),
+              !agent.finished || agent.state == "idle" else { return }
         let history = thread["turns"] as? [[String: Any]] ?? []
         if let active = history.last(where: { $0["status"] as? String == "inProgress" }),
            let turnID = active["id"] as? String {
@@ -412,20 +537,23 @@ final class CodexManager: ObservableObject {
         }
         if let raw = thread["status"] as? [String: Any], let value = CodexStatus.decode(raw) {
             publish(id, value)
+            updateAgent(id, owner: owner, name: Self.agentName(thread), state: Self.agentState(value))
         }
     }
 
     private func updateAgent(_ id: String, owner: UUID, name: String? = nil, state: String? = nil) {
-        guard id != threads[owner] else { return }
+        guard !id.isEmpty, !threads.values.contains(id),
+              agentOwners[id] == nil || agentOwners[id] == owner else { return }
         agentOwners[id] = owner
         var list = agents[owner] ?? []
         if let index = list.firstIndex(where: { $0.id == id }) {
-            if let name, !name.isEmpty { list[index].name = String(name.prefix(160)) }
+            if let name, !name.isEmpty, list[index].name == "Codex agent" { list[index].name = String(name.prefix(160)) }
             if let state { list[index].state = state }
         } else {
             list.append(CodexAgent(id: id, name: String((name ?? "Codex agent").prefix(160)), state: state ?? "running"))
-            status[id] = CodexStatus(state: .working)
-            if let connection = connections[owner] {
+            let active = list.last?.finished == false
+            status[id] = CodexStatus(state: active ? .working : .idle)
+            if active, let connection = connections[owner] {
                 Task {
                     // A child can be announced before its initial history write.
                     for attempt in 0..<5 {
@@ -444,7 +572,7 @@ final class CodexManager: ObservableObject {
                 }
             }
         }
-        agents[owner] = list
+        if agents[owner] != list { agents[owner] = list }
     }
 }
 
@@ -452,7 +580,16 @@ struct CodexAgent: Identifiable, Equatable {
     let id: String
     var name: String
     var state: String
-    var finished: Bool { ["completed", "errored", "shutdown", "interrupted", "notFound"].contains(state) }
+    var finished: Bool { ["completed", "errored", "shutdown", "interrupted", "notFound", "idle"].contains(state) }
+    var label: String {
+        switch state {
+        case "pendingInit": "Starting"
+        case "notFound": "Unavailable"
+        case "errored": "Failed"
+        case "shutdown": "Stopped"
+        default: state.capitalized
+        }
+    }
 }
 
 struct CodexAgentRef: Equatable {

@@ -240,6 +240,7 @@ struct TranscriptStyle: Equatable {
     var timestamps = true
     /// "cards": each request with its work and answer is one card. "plain": a stream of bubbles and rows.
     var layout = "cards"
+    var readingMode = ""
     var colorBlind = false
 
     static var current: TranscriptStyle {

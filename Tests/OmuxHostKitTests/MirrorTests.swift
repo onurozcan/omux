@@ -20,7 +20,7 @@ final class MirrorTests: XCTestCase {
     private func append(_ text: String, to path: String) throws {
         let file = source.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
+        if !FileManager.default.fileExists(atPath: file.path) { try Data().write(to: file, options: .withoutOverwriting) }
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd(); try handle.write(contentsOf: Data(text.utf8)); try handle.close()
     }
@@ -65,6 +65,41 @@ final class MirrorTests: XCTestCase {
         var updates: [Mirror.Update] = []
         _ = Mirror.pass(root: source.path, session: session, sent: &again) { updates.append($0); return true }
         XCTAssertEqual(updates, [.data(path: "\(session).jsonl", offset: 4, data: Data("two\n".utf8))])
+    }
+
+    func testReconnectPartwayThroughOneLargeTranscriptLine() throws {
+        let path = "\(session).jsonl"
+        let line = Data(("{\"message\":\"" + String(repeating: "abcdefghij", count: 329_000) + "\"}\n").utf8)
+        try line.write(to: source.appendingPathComponent(path))
+        var sent: [String: UInt64] = [:]
+        var received = 0
+        func receive(_ update: Mirror.Update) -> Bool {
+            guard case .data(_, let offset, let data) = update else {
+                XCTFail("Unexpected reset or sync while transferring one file")
+                return false
+            }
+            XCTAssertEqual(offset, UInt64(received))
+            XCTAssertLessThanOrEqual(data.count, 256 << 10)
+            do {
+                let frame = try Wire.encode(update)
+                try Mirror.apply(Wire.decode(Mirror.Update.self, from: frame.dropFirst(4)), to: copy)
+                received += data.count
+                return true
+            } catch {
+                XCTFail("\(error)")
+                return false
+            }
+        }
+        XCTAssertFalse(Mirror.pass(root: source.path, session: session, sent: &sent) {
+            received < 1 << 20 && receive($0)
+        })
+        XCTAssertEqual(received, 1 << 20)
+        var resume = Mirror.have(in: copy, session: session).sizes
+        XCTAssertEqual(resume[path], UInt64(received))
+        XCTAssertTrue(Mirror.pass(root: source.path, session: session, sent: &resume, send: receive))
+        XCTAssertEqual(received, line.count)
+        XCTAssertEqual(try Data(contentsOf: copy.appendingPathComponent(path)), line)
+        XCTAssertEqual(try sync(&resume), 0)
     }
 
     func testAFileThatStartsOverIsStartedOver() throws {

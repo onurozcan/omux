@@ -7,7 +7,7 @@ final class GitExecTests: XCTestCase {
     func testLoginReturnsWhenTheShellExitsDespiteABackgroundChild() throws {
         #if os(Linux)
         throw XCTSkip("Linux's Foundation reports the exit only once the background child closes the inherited pipes")
-        #endif
+        #else
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -17,6 +17,7 @@ final class GitExecTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertLessThan(elapsed, 5, "waited \(elapsed)s for a background child to close the output pipe")
         XCTAssertTrue(result.out.contains("done"), "out=<\(result.out)> err=<\(result.err)>")
+        #endif
     }
 
     func testRunKillsACommandPastItsTimeout() {

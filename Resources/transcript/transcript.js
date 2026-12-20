@@ -30,6 +30,9 @@
     const s = sessionState(id);
     openRows = s.openRows; closedRows = s.closedRows; openGroups = s.openGroups; openThoughts = s.openThoughts;
     fullOutputs = s.fullOutputs; openForms = s.openForms; confirming = s.confirming;
+    openTurns = s.openTurns ||= new Set();
+    closedTurns = s.closedTurns ||= new Set();
+    openSteps = s.openSteps ||= new Set();
     return s;
   }
   let statusEl = null, agents = [], blocksNow = [], unseen = 0, hasGit = false;
@@ -41,7 +44,45 @@
   const pendingSet = new Set();
   let buildTimer = null;
   const eagerCount = 60, chunkSize = 80;
-  // Rows the retention cap emptied show their result line and nothing to expand.
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const easeOut = 'cubic-bezier(.2,.75,.25,1)';
+
+  // The scroll position and card edges use the final layout from the first frame.
+  // Only reveal the added lines. A token on the same line needs no animation.
+  const streamSizes = new Map();
+  const growth = new ResizeObserver(entries => {
+    for (const {target, contentRect: size} of entries) {
+      if (!streamSizes.has(target)) continue;
+      const before = streamSizes.get(target);
+      streamSizes.set(target, size);
+      if (reducedMotion.matches || !before?.height || before.width !== size.width || size.height <= before.height) continue;
+      const delta = Math.min(96, size.height - before.height);
+      target.animate({clipPath: [`inset(0 0 ${delta}px 0)`, 'inset(0 0 0px 0)']},
+        {duration: 155, easing: easeOut});
+    }
+  });
+  function watchStream(nodes) {
+    for (const target of streamSizes.keys()) {
+      if (!nodes.includes(target)) { growth.unobserve(target); streamSizes.delete(target); }
+    }
+    for (const target of nodes) {
+      if (target && !streamSizes.has(target)) { streamSizes.set(target, null); growth.observe(target); }
+    }
+  }
+
+  // Animate only what is on screen after placement. All parts of a turn fade
+  // together, newest first. Prepending old history never triggers this again.
+  function revealSession() {
+    if (reducedMotion.matches) return;
+    let delay = 0;
+    for (let node = list.lastElementChild; node; node = node.previousElementSibling) {
+      const rect = node.getBoundingClientRect();
+      if (!rect.height || rect.top >= innerHeight) continue;
+      if (rect.bottom <= 0) break;
+      node.animate({opacity: [0.35, 1]}, {duration: 190, delay, easing: easeOut, fill: 'backwards'});
+      if (node.classList.contains('user')) delay = Math.min(54, delay + 18);
+    }
+  }
 
   function post(message) {
     try { window.webkit.messageHandlers.omux.postMessage(message); } catch (e) {}
@@ -58,7 +99,7 @@
     return window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
   }
   function toBottom(smooth) {
-    if (smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches && document.body.scrollHeight - (window.innerHeight + window.scrollY) < 1200) {
+    if (smooth && !reducedMotion.matches && document.body.scrollHeight - (window.innerHeight + window.scrollY) < 1200) {
       window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
     } else {
       window.scrollTo(0, document.body.scrollHeight);
@@ -254,18 +295,19 @@
   }
 
   // MARK: Tool rows
-  const editTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+  const editTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit']);
   const readTools = new Set(['Read', 'Grep', 'Glob', 'LS', 'Search', 'WebFetch', 'WebSearch']);
   function tagClass(name) {
     if (editTools.has(name)) return 'edit';
     if (name === 'Bash' || name === 'Shell') return 'bash';
     if (readTools.has(name)) return 'read';
-    if (name === 'Task') return 'task';
+    if (name === 'Task' || name === 'Agent') return 'task';
     return 'other';
   }
-  function agentFor(row) {
-    if (row.name !== 'Task') return null;
-    return agents.find(a => a.description === row.detail) || null;
+  function agentFor(row, remaining) {
+    if (row.name !== 'Task' && row.name !== 'Agent') return null;
+    return agents.find(a => !a.codex && !a.gemini && (!remaining || remaining.has(a.id)) &&
+      (a.description === row.detail || (row.detail?.endsWith('…') && a.description.startsWith(row.detail.slice(0,-1))))) || null;
   }
   function rowOpen(row) {
     if (openRows.has(row.id)) return true;
@@ -287,7 +329,9 @@
 
   function toolRowHTML(row, block) {
     const tag = tagClass(row.name);
-    const hasDiff = row.old != null || row.new != null || row.unified != null;
+    // A failed or declined edit can still contain its proposed diff. Show the
+    // reason it was declined and keep it out of the changed-file count.
+    const hasDiff = !row.isError && (row.old != null || row.new != null || row.unified != null);
     const hasOutput = !!row.output || (row.images || []).length > 0;
     const expandable = !row.trimmed && ((hasDiff && row.name !== 'ExitPlanMode') || hasOutput);
     const open = expandable && rowOpen(row);
@@ -366,6 +410,13 @@
   // Claude Code reads its queue between tool calls, so a long tool call is what a queued prompt
   // waits on; Codex only takes its queue once the turn ends.
   let queueReadsMidTurn = false;
+  // Keep the controls in the header. Their footprint stays fixed when the time fades out.
+  const promptActions = `<div class="actions" role="group" aria-label="Prompt actions">
+    <button type="button" data-act="copy" title="Copy prompt" aria-label="Copy prompt"><svg viewBox="0 0 20 20"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v7a1 1 0 0 0 1 1h1"/></svg><svg class="check" viewBox="0 0 20 20"><path d="m3 10 4 4L17 4"/></svg></button>
+    <button type="button" data-act="quote" title="Quote in draft" aria-label="Quote in draft"><svg viewBox="0 0 20 20"><path d="M3 9h5v6H3v-4c0-3 1-5 4-6M12 9h5v6h-5v-4c0-3 1-5 4-6"/></svg></button>
+    <button type="button" data-act="resend" title="Send again" aria-label="Send again"><svg viewBox="0 0 20 20"><path d="m2.5 3 15 7-15 7 2-7-2-7Zm2 7h7"/></svg></button>
+    <button type="button" class="reuse-turn" data-act="reuse" title="Reuse prompt in draft" aria-label="Reuse prompt in draft"><svg viewBox="0 0 20 20"><path d="M8 4 3 9l5 5M4 9h8q5 0 5 5v2"/></svg></button>
+  </div>`;
   function queueHint() { return queueReadsMidTurn ? 'read once the running tool call returns' : 'sent when the turn ends'; }
   function userHTML(block) {
     if (block.pending === 'removed' || (isQueued(block) && nestQueued)) return `<div class="queued-slot" hidden></div>`;
@@ -373,9 +424,24 @@
     // A prompt just sent looks like any other prompt; its record replaces it in place when it lands.
     const state = isQueued(block) ? `<div class="pending queued"><span class="dot pulse"></span>Queued · ${queueHint()}</div>` : '';
     return `<div class="user${block.pending && block.pending !== 'sent' ? ' is-pending' : ''}">` +
-      `<div class="actions"><button type="button" data-act="quote">Quote</button><button type="button" data-act="resend">Send again</button><button type="button" data-act="copy">Copy</button></div>` +
       `${images ? `<div class="thumbs">${images}</div>` : ''}` +
-      `<div class="bubble">${esc(block.text)}</div>${state || (block.time ? `<div class="time">${timeOf(block.time)}</div>` : '')}</div>`;
+      `<div class="bubble">${esc(block.text)}</div>${state}<div class="prompt-tools">` +
+      `${!state && block.time ? `<div class="time">${timeOf(block.time)}</div>` : ''}${promptActions}</div></div>`;
+  }
+
+  // A sent prompt and its saved record share a header. Preserve the bubble,
+  // focus and controls when the provider fills in the timestamp or attachments.
+  function patchPrompt(head, next) {
+    const bubble = head.querySelector('.bubble');
+    const text = next.querySelector('.bubble').textContent;
+    if (bubble.textContent !== text) bubble.textContent = text;
+    for (const name of ['thumbs', 'time']) {
+      const old = head.querySelector('.' + name), fresh = next.querySelector('.' + name);
+      if (old && fresh && old.isEqualNode(fresh)) continue;
+      old?.remove();
+      if (fresh) (name === 'thumbs' ? head : head.querySelector('.prompt-tools')).prepend(fresh);
+    }
+    return head;
   }
 
   function thinkingHTML(block, label) {
@@ -401,12 +467,14 @@
     }).join('');
     let form = '';
     if (info.form && openForms.has(block.id)) {
-      if (info.form === 'mcp') {
+      if (['mcp', 'codex-mcp', 'gemini-mcp'].includes(info.form)) {
+        const gemini = info.form === 'gemini-mcp';
+        const codex = info.form === 'codex-mcp';
         form = `<form class="info-form" data-form="mcp-add">` +
           `<input name="name" placeholder="name" required pattern="[\\w.-]{1,64}">` +
-          `<select name="transport"><option value="stdio">stdio</option><option value="http">http</option><option value="sse">sse</option></select>` +
+          `<select name="transport"><option value="stdio">stdio</option><option value="http">http</option>${codex ? '' : '<option value="sse">sse</option>'}</select>` +
           `<input name="target" placeholder="command and args, or URL" required class="wide">` +
-          `<select name="scope"><option value="user">user</option><option value="local">this project, local</option><option value="project">.mcp.json, shared</option></select>` +
+          `<select name="scope"><option value="user">user</option>${codex ? '' : gemini ? '<option value="project">.gemini/settings.json</option>' : '<option value="local">this project, local</option><option value="project">.mcp.json, shared</option>'}</select>` +
           `<button type="submit">Add</button><button type="button" data-cancel>Cancel</button></form>`;
       } else if (info.form === 'permission') {
         form = `<form class="info-form" data-form="perm-add">` +
@@ -498,14 +566,15 @@
     post({ type: 'queue', action: b.dataset.q, id: Number(b.closest('[data-qid]').dataset.qid) });
   });
 
-  function statusHTML(s, queued) {
+  function statusHTML(s) {
     if (!s) return '';
     switch (s.state) {
+      case 'sent':
       case 'working': {
         // "Thinking" until the first tool call of the turn; then "Working". Dots grow and reset.
         const last = blocksNow.length ? blocksNow[blocksNow.length - 1] : null;
-        const verb = last && last.kind === 'tools' ? 'Working' : (last && last.kind === 'user' ? 'Thinking' : 'Working');
-        return `<div class="status working"><span class="dot pulse" style="background: var(--blue); margin-top: 5px"></span><div class="grow"><div class="title"><span>${verb}<span class="dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></span><span class="elapsed" data-since="${s.since || ''}"></span></div>${s.detail ? `<div class="detail">${esc(s.detail)}</div>` : ''}${s.live ? `<div class="live">${markdown(s.live)}<span class="caret"></span></div>` : ''}</div></div>`;
+        const verb = s.state === 'sent' ? 'Sent' : s.sending ? 'Sending' : last?.kind === 'user' ? 'Thinking' : 'Working';
+        return `<div class="status ${s.state}"><span class="dot pulse"></span><div class="grow"><div class="title"><span>${verb}<span class="dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></span><span class="elapsed" data-since="${s.since || ''}"></span></div>${s.detail ? `<div class="detail">${esc(s.detail)}</div>` : ''}${s.live ? `<div class="live">${markdown(s.live)}<span class="caret"></span></div>` : ''}</div></div>`;
       }
       case 'done': {
         const worked = s.workedFor ? `<span class="worked">· worked for ${esc(s.workedFor)}</span>` : '';
@@ -525,7 +594,11 @@
 
   // Updates a status card to match `next` without replacing it; false when they differ in kind.
   function patchStatus(cur, next) {
-    if (cur.className.replace(' enter', '') !== next.className) return false;
+    // decorateTurns adds layout classes to the live node.
+    if (!cur.classList.contains(next.classList[1])) {
+      if (!cur.matches('.working,.sent') || !next.matches('.working,.sent')) return false;
+      cur.classList.replace(cur.classList.contains('sent') ? 'sent' : 'working', next.classList[1]);
+    }
     const a = cur.querySelector(':scope > .grow'), b = next.querySelector(':scope > .grow');
     if (!a || !b) return false;
     const at = a.querySelector(':scope > .title'), bt = b.querySelector(':scope > .title');
@@ -533,8 +606,15 @@
     for (let i = 0; i < bt.children.length; i++) {
       const x = at.children[i], y = bt.children[i];
       if (x.className !== y.className) return false;
-      if (y.classList.contains('elapsed')) { x.dataset.since = y.dataset.since; continue; }
-      if (x.textContent !== y.textContent) x.replaceWith(y.cloneNode(true));
+      if (y.classList.contains('elapsed')) {
+        x.dataset.since = y.dataset.since;
+        if (!y.dataset.since) x.textContent = '';
+        continue;
+      }
+      // Sending → Thinking → Working changes one word. Keep the animated dots in phase.
+      if (x.firstChild?.nodeType === Node.TEXT_NODE && y.firstChild?.nodeType === Node.TEXT_NODE) {
+        if (x.firstChild.data !== y.firstChild.data) x.firstChild.data = y.firstChild.data;
+      } else if (x.textContent !== y.textContent) x.replaceWith(y.cloneNode(true));
     }
     for (const cls of ['detail', 'live']) {
       const x = a.querySelector(`:scope > .${cls}`), y = b.querySelector(`:scope > .${cls}`);
@@ -553,7 +633,62 @@
   }
 
   // MARK: Render. Keyed: only blocks whose data changed are rebuilt.
-  let summaryEl = null, summaryNow = '', statusNow = '';
+  let summaryEl = null, summaryNow = '', statusNow = '', providerStatus = null;
+  // The local echo, its saved record and the agent's status arrive independently.
+  // Keep one status row below the prompt until that handoff finishes. This is
+  // presentation only: the real provider state still owns the queue and approvals.
+  let opening = null;
+  function clearOpening() {
+    if (opening) clearTimeout(opening.timer);
+    opening = null;
+  }
+  function cardStatus(status, switched) {
+    const prompt = blocksNow.at(-1);
+    const eligible = cardsOn && prompt?.kind === 'user' && (!prompt.pending || prompt.pending === 'sent');
+    if (switched || !eligible || opening?.id !== prompt.id) clearOpening();
+    if (!eligible) return status;
+    if (status?.state === 'working') {
+      clearOpening();
+      opening = { id: prompt.id, working: true, since: status.since };
+      return status;
+    }
+    // Never postpone an approval, error, stop or the end of an active turn.
+    if (status && (status.state !== 'done' || opening?.working)) {
+      clearOpening();
+      return status;
+    }
+    if (prompt.pending === 'sent' && !opening) opening = { id: prompt.id };
+    if (!opening) return status;
+    // A lingering Done belongs to the previous card. A short idle update can
+    // also follow the saved prompt or interrupt the first Working notification.
+    if (opening.settled) return { state: 'sent' };
+    if (!opening.timer && !prompt.pending) {
+      opening.timer = setTimeout(() => {
+        // The prompt is saved, but a slow provider hasn't started a reply.
+        // Stop the pulse without taking the bottom half of the card away.
+        opening.settled = true;
+        showStatus({ state: 'sent' }, false);
+        decorateTurns();
+      }, opening.working ? 350 : 1400);
+    }
+    return { state: 'working', sending: !opening.working, since: opening.since };
+  }
+
+  function showStatus(status, switched) {
+    const html = statusHTML(status);
+    if (switched || html !== statusNow || (statusEl && statusEl.parentNode !== list)) {
+      const next = html ? el(html) : null;
+      if (switched || !statusEl || !next || statusEl.parentNode !== list || !patchStatus(statusEl, next)) {
+        const fresh = !switched && statusNow !== '' && !!next;
+        statusEl?.remove();
+        statusEl = next;
+        if (next) { if (fresh) next.classList.add('enter'); list.appendChild(next); }
+      }
+      statusNow = html;
+    } else if (statusEl && statusEl !== lastReal()) {
+      list.appendChild(statusEl);
+    }
+  }
   function summaryHTML(s) {
     if (!s) return '';
     const bits = [];
@@ -593,7 +728,10 @@
       nestQueued = nestNow;
       for (const b of blocks) if (isQueued(b)) { changedIds.add(b.id); const e = cache.get(b.id); if (e) e.rev = -1; }
     }
-    const summaryHTMLNow = summaryHTML(payload.summary);
+    // The first turn count usually lands with the saved record. Give it its
+    // space on Enter so it doesn't push a newly opened card down a line.
+    const firstSend = cardsOn && !payload.summary && blocks.some(b => b.pending === 'sent');
+    const summaryHTMLNow = summaryHTML(payload.summary || (firstSend ? { turns: 1 } : null));
     if (switched || summaryHTMLNow !== summaryNow) {
       summaryNow = summaryHTMLNow;
       if (summaryEl) { summaryEl.remove(); summaryEl = null; }
@@ -624,11 +762,11 @@
         seen.add(block.id);
         if (pendingSet.has(block.id)) continue;
         let entry = cache.get(block.id);
-        const hasAgent = block.kind === 'tools' && (block.tools || []).some(t => t.name === 'Task');
+        const hasAgent = block.kind === 'tools' && (block.tools || []).some(t => t.name === 'Task' || t.name === 'Agent');
         const redraw = !entry || (changedIds.has(block.id) && entry.rev !== block.rev)
           || (agentsChanged && hasAgent) || (gitChanged && block.kind === 'tools');
         if (redraw) {
-          const node = build(block);
+          let node = build(block);
           if (entry) {
             // A tool row that just finished gets a brief highlight.
             if (block.kind === 'tools' && entry.block && entry.block.tools) {
@@ -637,7 +775,18 @@
               for (const t of block.tools) if (!had.has(t.id)) { const el = node.querySelector(`[data-row="${CSS.escape(t.id)}"]`); if (el) el.classList.add('enter'); }
               for (const t of block.tools) if (was.has(t.id) && !t.running) { const el = node.querySelector(`[data-row="${CSS.escape(t.id)}"]`); if (el) el.classList.add('just-done'); }
             }
-            entry.el.replaceWith(node);
+            if (cardsOn && entry.block.kind === block.kind && block.kind === 'assistant') {
+              // Keep the measured body and the copy button stable as text streams.
+              const old = entry.el;
+              old.querySelector('.body').replaceChildren(...node.querySelector('.body').childNodes);
+              if (old.lastElementChild.innerHTML !== node.lastElementChild.innerHTML) old.lastElementChild.replaceWith(node.lastElementChild);
+              node = old;
+            } else if (cardsOn && block.kind === 'user' && entry.block.kind === 'user' &&
+                       !isQueued(block) && !isQueued(entry.block) && !node.hidden && !entry.el.hidden) {
+              node = patchPrompt(entry.el, node);
+            } else {
+              entry.el.replaceWith(node);
+            }
           } else {
             if (!update || !update.full) node.classList.add('enter');
             list.insertBefore(node, statusEl); added++;
@@ -664,24 +813,10 @@
       }
       if (pendingBuild.length && !buildTimer) buildTimer = setTimeout(buildPending, 40);
     }
-    const queuedNow = blocks.filter(isQueued);
     // The queue is on the compose box now; the page keeps the prompts out of the stream and draws no panel of its own.
     renderQueue([], queueReadsMidTurn);
-    const html = statusHTML(payload.status || null, queuedNow) || '';
-    if (switched || html !== statusNow || (statusEl && statusEl.parentNode !== list)) {
-      const next = html ? el(html) : null;
-      // The same card with new words: change them in place, so its dots and pulse keep their beat.
-      if (!switched && statusEl && next && statusEl.parentNode === list && patchStatus(statusEl, next)) {
-        statusNow = html;
-      } else {
-        const fresh = !switched && statusNow !== '' && !!next;
-        statusNow = html;
-        if (statusEl) { statusEl.remove(); statusEl = null; }
-        if (next) { statusEl = next; if (fresh) statusEl.classList.add('enter'); list.appendChild(statusEl); }
-      }
-    } else if (statusEl && statusEl !== lastReal()) {
-      list.appendChild(statusEl);
-    }
+    providerStatus = payload.status || null;
+    showStatus(cardStatus(providerStatus, switched), switched);
     decorateTurns();
     tick();
     if (blocksChanged) renderOutline(blocks);
@@ -690,7 +825,13 @@
       const remembered = state && state.scrollY !== null ? state.scrollY : null;
       const place = () => { if (remembered !== null) window.scrollTo(0, remembered); else toBottom(); };
       place();
-      setTimeout(() => { place(); post({ type: 'rendered' }); }, 0);
+      if (switched && blocks.length) revealSession();
+      const session = sessionID;
+      setTimeout(() => {
+        if (session !== sessionID) return;
+        place();
+        post({ type: 'rendered', session });
+      }, 0);
     }
     if (stick) { requestAnimationFrame(() => toBottom(true)); unseen = 0; }
     else if (added) { unseen += added; }
@@ -739,21 +880,58 @@
   // request is its header, and a foot says what the turn took and changed. The blocks stay
   // flat children of the list, as the rest of this page expects; classes join them up.
   let cardsOn = false;
-  const openTurns = new Set(), closedTurns = new Set();
+  let openTurns = new Set(), closedTurns = new Set(), openSteps = new Set();
+  let readingMode = '';
   const turnFeet = new Map();   // the request's block id -> its foot
-  const turnMarks = ['turn-head', 'turn-mid', 'turn-end', 'turn-live', 'turn-folded', 'turn-worked'];
+  const turnMarks = ['turn-head', 'turn-mid', 'turn-end', 'turn-live', 'turn-folded', 'turn-worked', 'steps-hidden'];
+
+  // Prefer the runner's final summary. Do not turn a successful shell exit or
+  // an assistant's prose into a claim that the tests passed.
+  function testResult(row) {
+    if (!/^(Bash|Shell|exec_command|Run)$/i.test(row.name) || row.running) return '';
+    const output = row.output || row.result || '';
+    const suites = output.includes("Test Suite 'All tests'");
+    const text = (suites ? output : output.slice(-5000)).replace(/\x1b\[[0-9;]*m/g, '');
+    // XCTest repeats each count for nested suites. SwiftPM may also run
+    // several test bundles in one command. Only add their top-level results.
+    const summary = /Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?/gi;
+    const totals = suites
+      ? [...text.matchAll(/Test Suite 'All tests' (?:passed|failed).*\r?\n[ \t]*(Executed [^\r\n]+)/gi)].flatMap(m => [...m[1].matchAll(summary)])
+      : [...text.matchAll(summary)].slice(-1);
+    if (totals.some(m => +m[3]) || /Test Suite 'All tests' failed|\b[1-9]\d* (?:tests? )?failed\b/i.test(text))
+      return '<span class="test-fail">Tests failed</span>';
+    if (row.isError) return '';
+    if (suites && totals.length < (text.match(/Test Suite 'All tests' started/g) || []).length) return '';
+    const passed = totals.length ? totals.reduce((n, m) => n + +m[1] - +(m[2] || 0), 0)
+      : +(text.match(/\b(\d+) (?:tests? )?passed\b/i) || [])[1];
+    return passed > 0 ? `<span class="test-pass">✓ ${passed} test${passed === 1 ? '' : 's'} passed</span>` : '';
+  }
   function lastReal() {
     let node = list.lastElementChild;
     while (node && node.classList.contains('turn-foot')) node = node.previousElementSibling;
     return node;
   }
   function baseName(path) { return path.split('/').pop(); }
+  function showTurnAgents(head, children) {
+    let row = head.lastElementChild?.classList.contains('turn-agents') ? head.lastElementChild : null;
+    if (!children.length) { row?.remove(); return; }
+    if (!row) { row = el('<div class="turn-agents"></div>'); head.appendChild(row); }
+    const html = children.map(agent => {
+      const status = agent.blocked ? 'waiting' : agent.finished ? 'finished' : 'running';
+      return `<button type="button" data-agent="${esc(agent.id)}" class="${status}" title="Open agent activity">
+        <span class="dot"></span><span class="agent-name">${esc(agent.description)}</span>
+        <span class="agent-state">${esc(agent.activity)} ↗</span></button>`;
+    }).join('');
+    if (row.dataset.html !== html) { row.innerHTML = html; row.dataset.html = html; }
+  }
   function decorateTurns() {
     requestAnimationFrame(() => queuePin());
     const kids = Array.from(list.children);
     if (!cardsOn) {
+      watchStream([]);
       if (!turnFeet.size && !list.querySelector('.turn-head')) return;
       kids.forEach(k => { k.classList.remove(...turnMarks); delete k.dataset.sum; });
+      list.querySelectorAll('.turn-agents').forEach(row => row.remove());
       for (const foot of turnFeet.values()) foot.remove();
       turnFeet.clear();
       return;
@@ -768,24 +946,68 @@
       else { node.classList.remove(...turnMarks); delete node.dataset.sum; }
     }
     const kept = new Set();
+    const tail = turns[turns.length - 1];
+    const reply = tail?.nodes.findLast(node => node.classList.contains('assistant'));
+    watchStream([reply?.querySelector('.body'), statusEl?.querySelector('.live')]);
+    const children = new Map(agents.map(a => [a.id, a]));
+    // Claude identifies the delegated task by description, Gemini by tool-call ID.
+    // Prefer the latest occurrence when the same task was requested more than once.
+    if (agents.some(a => !a.codex)) {
+      for (let i = turns.length - 1; i >= 0 && children.size; i--) {
+        const turn = turns[i];
+        for (const block of turn.blocks) for (const row of block.tools || []) {
+          const child = children.get(row.id);
+          const agent = child?.gemini ? child : agentFor(row, children);
+          if (!agent) continue;
+          (turn.agents ||= []).push(agent);
+          children.delete(agent.id);
+        }
+      }
+    }
     turns.forEach((turn, at) => {
       const last = at === turns.length - 1;
+      // Activity can arrive before the saved item that associates it with its prompt.
+      const attached = turn.agents || [];
+      for (const id of turn.blocks[0].agentIDs || []) {
+        if (children.has(id)) { attached.push(children.get(id)); children.delete(id); }
+      }
+      if (last) for (const agent of children.values()) if (!agent.finished) attached.push(agent);
+      showTurnAgents(turn.head, attached);
       const live = last && !!statusEl && statusEl.parentNode === list && /\b(working|blocked)\b/.test(statusEl.className);
       // The two latest turns show in full; older ones fold to their header until opened.
       const folded = !live && (closedTurns.has(turn.key) || (!openTurns.has(turn.key) && at < turns.length - 2));
-      let steps = 0, worked = '';
+      let steps = 0, worked = '', tests = '', reply = null;
       const files = new Map();
       for (const b of turn.blocks) {
+        if (b.kind === 'assistant' && b.text) reply = b.id;
         if (b.kind === 'tools') for (const row of (b.tools || [])) {
           steps++;
+          if (readingMode) tests = testResult(row) || tests;
+          if (row.isError || (row.name === 'edit' && !row.result)) continue;
           if (editTools.has(row.name) && row.path && (row.old != null || row.new != null || row.unified != null)) {
-            const [add, del] = diffCounts(row), sum = files.get(row.path) || [0, 0];
+            const [add, del] = readingMode && row.unified == null
+              ? [row.new, row.old].map(value => value ? value.replace(/\n$/, '').split('\n').length : 0)
+              : diffCounts(row);
+            const sum = files.get(row.path) || [0, 0];
             files.set(row.path, [sum[0] + add, sum[1] + del]);
           }
         }
         if (b.kind === 'note') { const m = /^Worked for (.+)$/.exec(b.text || ''); if (m) worked = m[1]; }
       }
       const bits = [];
+      const review = readingMode && !live;
+      const expanded = openSteps.has(turn.key);
+      if (review) {
+        if (steps) bits.push(`<button class="step-toggle" data-steps="${turn.key}" aria-expanded="${expanded}">${expanded ? '▾' : '▸'} ${steps} step${steps === 1 ? '' : 's'}${worked ? ' · ' + esc(worked) : ''}</button>`);
+        else if (worked) bits.push(`<span>${esc(worked)}</span>`);
+        if (tests) bits.push(tests);
+        if (files.size) {
+          let added = 0, removed = 0;
+          for (const [a, d] of files.values()) { added += a; removed += d; }
+          bits.push(`<button class="turn-files" data-review-turn="${turn.key}" title="Show the recorded edits for this turn">${files.size} file${files.size === 1 ? '' : 's'} <span class="add">+${added}</span><span class="del">−${removed}</span> ↗</button>`);
+        }
+        if (reply != null) bits.push(`<button class="save-reply" data-save-reply="${reply}" title="Save reply to project notes" aria-label="Save reply to project notes"><svg viewBox="0 0 20 20"><path d="M5 17V4q0-2 2-2h6q2 0 2 2v13l-5-3z"/></svg></button>`);
+      } else {
       if (steps) bits.push(`<span class="pill">${steps} step${steps === 1 ? '' : 's'}</span>`);
       if (worked) bits.push(`<span class="pill">${esc(worked)}</span>`);
       const paths = Array.from(files.entries());
@@ -794,6 +1016,7 @@
         bits.push(`<span class="pill file" ${where} title="${esc(path)}">${esc(baseName(path))} <span class="add">+${add}</span>${del ? ` <span class="del">−${del}</span>` : ''}</span>`);
       });
       if (paths.length > 4) bits.push(`<span class="pill">${paths.length - 4} more file${paths.length - 4 === 1 ? '' : 's'}</span>`);
+      }
       const footHTML = live || !bits.length ? '' : bits.join('');
       let foot = turnFeet.get(turn.key);
       if (footHTML) {
@@ -814,6 +1037,8 @@
         node.classList.toggle('turn-end', node === end);
         node.classList.toggle('turn-live', live);
         node.classList.toggle('turn-folded', folded);
+        node.classList.toggle('steps-hidden', !!review && !expanded && block?.kind === 'tools' &&
+          !(block.tools || []).some(row => row.running || row.isError || row.questions?.length || row.images?.length || row.name === 'ExitPlanMode'));
         node.classList.toggle('turn-worked', !!block && block.kind === 'note' && /^Worked for /.test(block.text || ''));
       }
       const sum = [];
@@ -952,6 +1177,20 @@
     return entry ? entry.block : null;
   }
   list.addEventListener('click', e => {
+    const action = e.target.closest('[data-steps],[data-review-turn],[data-save-reply]');
+    if (readingMode && action) {
+      if (action.dataset.steps != null) {
+        const key = Number(action.dataset.steps);
+        if (openSteps.has(key)) openSteps.delete(key); else openSteps.add(key);
+        decorateTurns();
+        if (openSteps.has(key)) cache.get(key)?.el.scrollIntoView({ block: 'start' });
+      } else if (action.dataset.reviewTurn != null) {
+        post({ type: 'reviewTurn', id: Number(action.dataset.reviewTurn), session: sessionID });
+      } else {
+        post({ type: 'saveReply', id: Number(action.dataset.saveReply), session: sessionID });
+      }
+      return;
+    }
     // A click on a turn's header folds the turn or opens it; its buttons and a selection don't.
     const head = cardsOn ? e.target.closest('.turn-head') : null;
     if (head && !e.target.closest('.actions, button, a, img') && window.getSelection().isCollapsed) {
@@ -973,9 +1212,19 @@
     if (act) {
       const block = blockOf(act);
       if (!block) return;
-      if (act.dataset.act === 'copy') { post({ type: 'copy', text: block.text }); act.textContent = 'Copied'; setTimeout(() => { act.textContent = 'Copy'; }, 1200); }
+      if (act.dataset.act === 'copy') {
+        post({ type: 'copy', text: block.text });
+        const icon = act.closest('.prompt-tools');
+        if (icon) { act.classList.add('copied'); act.setAttribute('aria-label', 'Copied'); }
+        else act.textContent = 'Copied';
+        setTimeout(() => {
+          if (icon) { act.classList.remove('copied'); act.setAttribute('aria-label', 'Copy prompt'); }
+          else act.textContent = 'Copy';
+        }, 1200);
+      }
       if (act.dataset.act === 'resend') post({ type: 'send', text: block.text });
       if (act.dataset.act === 'quote') post({ type: 'quote', text: block.text });
+      if (readingMode && act.dataset.act === 'reuse') post({ type: 'reuse', id: block.id, session: sessionID });
       return;
     }
     const link = e.target.closest('a[href]');
@@ -983,7 +1232,7 @@
     const path = e.target.closest('.path');
     if (path) { post({ type: 'path', path: path.dataset.path }); return; }
     const agent = e.target.closest('[data-agent]');
-    if (agent) { e.stopPropagation(); post({ type: 'agent', id: agent.dataset.agent }); return; }
+    if (agent) { e.stopPropagation(); post({ type: 'agent', id: agent.dataset.agent, session: sessionID }); return; }
     if (e.target.closest('[data-changes]')) { e.stopPropagation(); post({ type: 'changes' }); return; }
     const more = e.target.closest('[data-more]');
     if (more) { fullOutputs.add(more.dataset.more); const blockId = Number(more.closest('.tools').dataset.block); rerender(blockId); return; }
@@ -1069,7 +1318,16 @@
     for (const [name, value] of Object.entries(statusColors)) {
       if (theme.colorBlind) root.setProperty(name, value); else root.removeProperty(name);
     }
-    if (cardsOn !== !!theme.cards) { cardsOn = !!theme.cards; document.body.classList.toggle('cards', cardsOn); decorateTurns(); }
+    const mode = theme.cards && ['focus', 'review'].includes(theme.readingMode) ? theme.readingMode : '';
+    if (cardsOn !== !!theme.cards || mode !== readingMode) {
+      cardsOn = !!theme.cards;
+      showStatus(cardStatus(providerStatus, false), false);
+      readingMode = mode;
+      document.body.classList.toggle('cards', cardsOn);
+      document.body.classList.toggle('reading', !!mode);
+      document.body.classList.toggle('focus-mode', mode === 'focus');
+      decorateTurns();
+    }
     const body = document.body.classList;
     ['width-wide', 'width-narrow', 'compact', 'bubbles-outline', 'bubbles-plain', 'no-times'].forEach(c => body.remove(c));
     if (theme.width === 'wide' || theme.width === 'narrow') body.add('width-' + theme.width);
@@ -1085,5 +1343,27 @@
   }
 
   setInterval(tick, 1000);
-  window.omux = { render, setTheme, toBottom, find: () => finder.show() };
+  // Session and block IDs are checked on both sides of the reused WebKit page.
+  // Older blocks are built in batches. The caller can retry until the node exists.
+  function reveal(id, session) {
+    const node = cache.get(id)?.el;
+    if (session !== sessionID || !node?.isConnected || node.hidden) return false;
+    if (cardsOn) {
+      let key = id;
+      while (key >= 0 && (blocksNow[key]?.kind !== 'user' || cache.get(key)?.el.hidden)) key--;
+      if (key >= 0) {
+        closedTurns.delete(key);
+        openTurns.add(key);
+        if (node.classList.contains('steps-hidden')) openSteps.add(key);
+        decorateTurns();
+      }
+    }
+    if (!node.getClientRects().length) return false;
+    node.scrollIntoView({block:'center', behavior:'instant'});
+    if (!reducedMotion.matches) node.animate(
+      {backgroundColor:['rgba(88,198,162,.24)', 'transparent']}, {duration:1300, easing:'ease-out'});
+    return true;
+  }
+  window.omux = { render, setTheme, toBottom, reveal, find: () => finder.show() };
+  post({ type: 'ready' });
 })();

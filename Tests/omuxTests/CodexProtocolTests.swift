@@ -3,6 +3,65 @@ import XCTest
 @testable import OmuxCore
 
 final class CodexProtocolTests: XCTestCase {
+    @MainActor
+    func testAgentActivityAndToolNotificationsShareOneChild() {
+        let manager = CodexManager(), tab = UUID(), other = UUID()
+        manager.register(tabID: tab, threadID: "root")
+        manager.register(tabID: other, threadID: "other")
+        func activity(_ kind: String, owner: UUID) {
+            manager.receive(["method": "item/completed", "params": ["threadId": "root", "item": [
+                "type": "subAgentActivity", "agentThreadId": "worker", "agentPath": "/root/verify", "kind": kind
+            ]]], owner: owner)
+        }
+        activity("started", owner: other)
+        XCTAssertNil(manager.agents[other])
+        activity("started", owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.first?.name, "verify")
+        XCTAssertEqual(manager.agents[tab]?.first?.finished, false)
+        manager.receive(["method": "item/completed", "params": ["threadId": "root", "item": [
+            "type": "collabAgentToolCall", "status": "completed", "agentsStates": ["worker": ["status": "running"]]
+        ]]], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.map(\.id), ["worker"])
+        XCTAssertEqual(manager.agents[tab]?.first?.finished, false)
+        activity("completed", owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.first?.finished, true)
+        manager.synchronizeAgent(["id": "worker", "status": ["type": "active"],
+                                  "turns": [["id": "old", "status": "inProgress"]]], owner: tab)
+        manager.restoreAgents([["id": "worker", "parentThreadId": "root", "status": ["type": "active"]]], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.first?.state, "completed")
+        manager.receive(["method": "turn/started", "params": ["threadId": "worker", "turn": ["id": "new"]]], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.first?.state, "running")
+        manager.register(tabID: tab, threadID: "replacement")
+        activity("started", owner: tab)
+        XCTAssertNil(manager.agents[tab])
+    }
+
+    @MainActor
+    func testAgentDiscoveryChecksSpawnParentAndThreadOwnership() {
+        let manager = CodexManager(), tab = UUID(), other = UUID()
+        manager.register(tabID: tab, threadID: "root")
+        manager.register(tabID: other, threadID: "other")
+        manager.restoreAgents([
+            ["id": "a", "parentThreadId": "root", "agentNickname": "Check", "status": ["type": "active"]],
+            ["id": "b", "parentThreadId": "other", "status": ["type": "active"]],
+            ["id": "c", "status": ["type": "active"]],
+            ["id": "other", "parentThreadId": "root", "status": ["type": "active"]]
+        ], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.map(\.id), ["a"])
+        manager.receive(["method": "thread/started", "params": ["thread": [
+            "id": "d", "source": ["subAgent": ["thread_spawn": ["parent_thread_id": "a", "agent_nickname": "Nested"]]]
+        ]]], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.map(\.name), ["Check", "Nested"])
+        manager.receive(["method": "thread/status/changed", "params": [
+            "threadId": "d", "status": ["type": "active", "activeFlags": ["waitingOnApproval"]]
+        ]], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.last?.state, "waiting")
+        manager.receive(["method": "thread/status/changed", "params": ["threadId": "d", "status": ["type": "idle"]]], owner: tab)
+        XCTAssertEqual(manager.agents[tab]?.last?.finished, true)
+        XCTAssertEqual(manager.thread(for: tab), "root")
+        XCTAssertNil(manager.agents[other])
+    }
+
     func testWaitingForInputIsNotAToolApproval() {
         let state = CodexStatus.decode(["type": "active", "activeFlags": ["waitingOnUserInput"]])
         XCTAssertEqual(state?.state, .blocked)
@@ -137,6 +196,13 @@ final class CodexProtocolTests: XCTestCase {
         XCTAssertNil(manager.approval(for: other))
         var saved: String?
         manager.onThreadChange = { _, id in saved = id }
+        // A throwaway thread the TUI starts for itself isn't a new conversation.
+        manager.receive(["method": "thread/started", "params": ["thread": [
+            "id": "helper", "source": "cli", "ephemeral": true
+        ]]], owner: tab)
+        XCTAssertNil(saved)
+        XCTAssertEqual(manager.thread(for: tab), "root")
+        XCTAssertEqual(manager.agents[tab]?.first?.id, "child")
         manager.receive(["method": "thread/started", "params": ["thread": [
             "id": "new-root", "source": "cli"
         ]]], owner: tab)

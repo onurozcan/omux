@@ -2,6 +2,35 @@
 
 All notable changes to omux are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.13.0] - 2026-12-20
+
+Many agents. One workspace.
+
+Run Claude Code, Codex and Gemini side by side on your Mac. Visit **Workspace** to start a session, **Inbox** to see what needs your attention, or **Agents** to follow background work.
+
+### Added
+- **Project workspaces.** Rearrange widgets, pin projects and keep the rail visible with the sidebar closed. Open a project’s Board, Canvas, Notes or Workflows from the same place.
+- **Workflows and templates.** Connect tasks on Canvas, drag cards on the Board and add approval steps. Start with a feature team, marketing campaign or short drama. New plans stay in Backlog until you queue them.
+- **Gemini CLI for local projects.** Choose a model, answer tool requests and reopen Gemini conversations. Install and sign in to the CLI first.
+- **Shared MCP.** Choose which local projects and agents can use each server in Settings. Restart affected sessions to apply changes.
+- **Session navigation.** Hold Control and press Tab to switch sessions. Press ⇧⌘F to search local conversation text. Split panes show which session will receive your next message.
+- **Project notes.** Start typing to create `notes-omux.md` in the project folder. Turn selected notes into a task or plan.
+- **Codex controls.** Change effort, permissions and plan mode from the composer. Resume the latest conversation in a folder directly from a shell.
+
+### Improved
+- Prompt cards expand more smoothly as responses arrive. Review a diff beside its conversation or switch to Focus for reading.
+- Track child agents from a session, a prompt card or the Agents view. The settings search helps you find provider controls.
+- The sidebar, inspector and composer adapt to narrow windows. Files load in the background, and the theme previews fit their tiles.
+
+### Fixed
+- Large images in Codex history and live responses could disconnect the transcript. Gemini also handles large image updates while continuing to receive events.
+- Codex preserves the conversation when it starts a short-lived helper thread. Stopped sessions show their last conversation, and the first message waits for startup questions to be answered.
+- Linux session hosts for Intel and ARM now go through a reconnect and output replay check before packaging.
+
+### Installation
+- Download the DMG for an Apple Silicon Mac running macOS 14 or later. Open it and drag omux to Applications. The ZIP contains the same app.
+- Upgrading keeps the regular omux workspace. The separate omux Beta profile stays independent.
+
 ## [0.12.7] - 2026-11-29
 
 ### Security

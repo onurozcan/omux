@@ -124,6 +124,13 @@ final class SessionProviderTests: XCTestCase {
         XCTAssertEqual(SessionProvider.withBypassPermissions("claude --dangerously-skip-permissions"), "claude --dangerously-skip-permissions")
     }
 
+    func testProjectInitialsForRail() {
+        XCTAssertEqual(ProjectIcons.initials("omux"), "OM")
+        XCTAssertEqual(ProjectIcons.initials("acme-web"), "AW")
+        XCTAssertEqual(ProjectIcons.initials("My New Project"), "MN")
+        XCTAssertEqual(ProjectIcons.initials("  "), "·")
+    }
+
     func testIconsAPageDeclaresComeLargestFirst() {
         let html = """
         <link rel="stylesheet" href="/a.css"><link rel="icon" href="/favicon.ico">

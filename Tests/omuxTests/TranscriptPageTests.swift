@@ -12,8 +12,9 @@ import XCTest
 final class TranscriptPageTests: XCTestCase {
     private final class Page: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: WKWebViewConfiguration())
-        /// What the page asked the app for, the first drawing's "rendered" aside.
+        /// User actions are separate from page lifecycle notifications.
         var messages: [[String: Any]] = []
+        let ready = XCTestExpectation(description: "the transcript bridge is ready")
         var loaded: (() -> Void)?
 
         override init() {
@@ -23,7 +24,12 @@ final class TranscriptPageTests: XCTestCase {
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            if let body = message.body as? [String: Any], body["type"] as? String != "rendered" { messages.append(body) }
+            guard let body = message.body as? [String: Any] else { return }
+            switch body["type"] as? String {
+            case "ready": ready.fulfill()
+            case "rendered": break
+            default: messages.append(body)
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?() }
@@ -58,6 +64,7 @@ final class TranscriptPageTests: XCTestCase {
         page.loaded = { loaded.fulfill() }
         page.view.loadFileURL(folder.appendingPathComponent("transcript.html"), allowingReadAccessTo: folder)
         guard await XCTWaiter().fulfillment(of: [loaded], timeout: 20) == .completed else { throw XCTSkip("WebKit didn't load the page here") }
+        await fulfillment(of: [page.ready], timeout: 3)
         return page
     }
 
@@ -73,6 +80,340 @@ final class TranscriptPageTests: XCTestCase {
     private func body(of blocks: [ChatBlock]) throws -> String {
         let encoded = try blocks.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }.joined(separator: ",")
         return body(blocks: "{\"full\":true,\"total\":\(blocks.count),\"blocks\":[\(encoded)]}")
+    }
+
+    func testTurnCountsOnlyCompletedTestBundlesAndExcludesSkips() async throws {
+        let page = try await loadPage()
+        let output = """
+        Test Suite 'All tests' started at 11:10.
+        Test Suite 'Child' passed at 11:11.
+            Executed 5 tests, with 0 failures
+        Test Suite 'All tests' passed at 11:12.
+            Executed 8 tests, with 2 tests skipped and 0 failures
+        Test Suite 'All tests' started at 11:13.
+        Test Suite 'All tests' passed at 11:14.
+            Executed 3 tests, with 0 failures
+        """
+        for (sample, expected) in [
+            (output, "✓ 9 tests passed"),
+            (output + "\nTest Suite 'All tests' started at 11:15.", ""),
+            (output.replacingOccurrences(of: "0 failures", with: "1 failure"), "Tests failed")
+        ] {
+            let input = try body(of: [
+                .init(id: 0, kind: .user, text: "Test"),
+                .init(id: 1, kind: .tools, text: "", tools: [
+                    .init(id: "1", name: "Bash", detail: "swift test", result: "", output: sample)
+                ]),
+                .init(id: 2, kind: .assistant, text: "100 tests passed")
+            ])
+            let badge = await page.run("""
+                omux.setTheme({cards:true,readingMode:'review'}); omux.render(\(input));
+                document.querySelector('.test-pass, .test-fail')?.textContent || ''
+                """)
+            XCTAssertEqual(badge, expected)
+        }
+    }
+
+    func testDeclinedEditShowsTheReasonInsteadOfAChange() async throws {
+        let page = try await loadPage()
+        let input = try body(of: [
+            .init(id: 0, kind: .user, text: "Try an edit"),
+            .init(id: 1, kind: .tools, text: "", tools: [
+                .init(id: "1", name: "edit", detail: "Write", result: "Failed", output: "Cancelled by user",
+                      isError: true, old: "a", new: "b", path: "test.txt")
+            ])
+        ])
+        await page.render(input)
+        let reason = await page.run("document.querySelector('.output.error')?.textContent")
+        XCTAssertEqual(reason, "Cancelled by user")
+        let diffCounts = await page.count(".add, .del")
+        XCTAssertEqual(diffCounts, 0)
+    }
+
+    func testDelegatedToolsAndRevealingFoldedSearchResults() async throws {
+        let page = try await loadPage()
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              const agents = [{id:'c',description:'Review files',activity:'Running',finished:false},
+                              {id:'g',gemini:true,description:'researcher',activity:'Completed',finished:true}];
+              const blocks = [
+                {id:0,kind:'user',text:'First'},
+                {id:1,kind:'tools',tools:[{id:'tool1',name:'Agent',detail:'Review files'}]},
+                {id:2,kind:'assistant',text:'Match'},
+                {id:3,kind:'user',text:'Second'},
+                {id:4,kind:'tools',tools:[{id:'g',name:'think',detail:'Delegating'}]},
+                {id:5,kind:'user',text:'Third'}];
+              omux.render({session:'one',agents,blocks:{full:true,total:blocks.length,blocks}});
+              const heads = document.querySelectorAll('.turn-head');
+              if (!heads[0].querySelector('[data-agent="c"]') || !heads[1].querySelector('[data-agent="g"]') ||
+                  heads[2].querySelector('[data-agent]')) return 'agent on wrong turn';
+              if (!heads[0].classList.contains('turn-folded')) return 'not folded';
+              if (omux.reveal(2,'old') || omux.reveal(42,'one')) return 'stale';
+              if (!omux.reveal(2,'one') || heads[0].classList.contains('turn-folded')) return 'still folded';
+              heads[1].querySelector('[data-agent="g"]').click();
+              return 'ok';
+            })()
+            """)
+        XCTAssertEqual(result, "ok")
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(page.messages.last?["id"] as? String, "g")
+    }
+
+    func testPromptControlsAndAgentLinksInANarrowPane() async throws {
+        let page = try await loadPage()
+        page.view.setFrameSize(NSSize(width: 293, height: 540))
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              const agents = [{codex:true, id:'child', description:'<b>Review</b>', activity:'Running', finished:false}];
+              const blocks = [{id:0,kind:'user',text:'A multiline prompt to fit the pane',time:123456789,agentIDs:['child']},
+                              {id:1,kind:'assistant',text:'One\\n\\nTwo'}, {id:2,kind:'user',text:'Another'}];
+              omux.render({session:'my-tab',agents,blocks:{full:true,total:3,blocks}});
+              const head = document.querySelector('.turn-head');
+              const chip = head.querySelector('.turn-agents button');
+              const bar = head.querySelector('.actions');
+              const rect = bar.getBoundingClientRect();
+              const bounds = head.getBoundingClientRect();
+              if (rect.top < bounds.top || rect.right > bounds.right || rect.left < head.querySelector('.bubble').getBoundingClientRect().right) return 'overlap';
+              if (head.querySelector('.turn-agents b') || document.querySelectorAll('[data-agent]').length !== 1) return 'agent';
+              if (parseFloat(getComputedStyle(document.querySelector('.body p')).marginBottom) > 5) return 'gap';
+              chip.click();
+              for (const act of ['quote','resend','copy','reuse']) {
+                const button = bar.querySelector('[data-act=' + act + ']');
+                if (!button.getAttribute('aria-label')) return 'label';
+                button.click();
+              }
+              if (!bar.querySelector('.copied svg') || head.classList.contains('turn-folded')) return 'clicked';
+              omux.render({session:'my-tab',agents:[{...agents[0],finished:true,activity:'Completed'}],blocks:null});
+              return head.querySelector('.turn-agents .agent-state').textContent;
+            })()
+            """)
+        XCTAssertEqual(result, "Completed ↗")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(page.messages.compactMap { $0["type"] as? String }, ["agent", "quote", "send", "copy", "reuse"])
+        XCTAssertEqual(page.messages.first?["id"] as? String, "child")
+        XCTAssertEqual(page.messages.first?["session"] as? String, "my-tab")
+    }
+
+    func testCardStaysOpenFromSendThroughRecordAndFirstReply() async throws {
+        let page = try await loadPage()
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              const previous = {state:'done',workedFor:'10s',live:'Previous answer'};
+              const prompt = {id:2,kind:'user',text:'Try again',rev:0,pending:'sent',time:Date.now()};
+              const update = (status, changes, total=3) => omux.render({session:'thread',status,summary:{turns:2},
+                blocks:changes ? {full:false,blocks:changes,total} : null});
+              omux.render({session:'thread',status:previous,summary:{turns:1},blocks:{full:true,total:2,blocks:[
+                {id:0,kind:'user',text:'Check this',rev:0},{id:1,kind:'assistant',text:'Previous answer',rev:0}
+              ]}});
+              update(previous,[prompt]);
+              const head=document.querySelector('[data-id="2"]'), body=head.nextElementSibling;
+              const dots=body?.querySelector('.dots'), button=head.querySelector('[data-act=copy]');
+              if (!dots || !body.offsetHeight || body.textContent.includes('Previous answer')) return 'stale status';
+              const height=body.offsetHeight, top=head.offsetTop;
+              const stable=()=>head.isConnected && button.isConnected && head.nextElementSibling===body &&
+                head.offsetTop===top && body.offsetHeight===height && dots.isConnected && !head.classList.contains('turn-end');
+              update(null);
+              if (!stable()) return 'idle before record';
+              update(null,[{...prompt,pending:undefined,time:undefined,rev:1}]);
+              if (!stable() || head.querySelector('.time')) return 'record';
+              const working={state:'working',since:Date.now()};
+              update(working);
+              if (!stable() || !body.textContent.includes('Thinking')) return 'working';
+              update(null);
+              if (!stable()) return 'idle gap';
+              update(working);
+              if (!stable()) return 'resumed';
+              update(working,[{id:3,kind:'assistant',text:'New answer',rev:0}],4);
+              if (!head.isConnected || !dots.isConnected || !head.nextElementSibling.textContent.includes('New answer')) return 'first reply';
+              update({state:'done'});
+              return document.querySelector('.status')?.innerText;
+            })()
+            """)
+        XCTAssertEqual(result, "Done")
+    }
+
+    func testFirstPromptKeepsPositionDuringStartupAndYieldsToRealStatus() async throws {
+        let page = try await loadPage()
+        page.view.frame.size.width = 293
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              omux.render({session:'first',blocks:{full:true,total:0,blocks:[]},notice:'Start'});
+              const prompt={id:0,kind:'user',text:'Explore the project',rev:0,pending:'sent'};
+              const update=(status,block,summary)=>omux.render({session:'first',status,summary,
+                blocks:block ? {full:false,total:1,blocks:[block]} : null});
+              update(null,prompt);
+              const head=document.querySelector('.turn-head'), row=head.nextElementSibling;
+              if (!row || !row.offsetHeight) return 'title only';
+              const height=row.offsetHeight, top=head.offsetTop;
+              update({state:'working',detail:'Connecting to Codex…'});
+              if (row.offsetHeight!==height) return 'connection';
+              update(null);
+              update(null,{...prompt,pending:undefined,rev:1},{turns:1});
+              if (!head.isConnected || !row.isConnected || row.offsetHeight!==height || head.offsetTop!==top) return 'jump';
+              for (const state of ['blocked','error','stopped','done']) {
+                update({state:'working'},null,{turns:1});
+                update({state,detail:'Attention'},null,{turns:1});
+                if (!document.querySelector('.status.'+state) || document.querySelector('.status.working')) return state;
+              }
+              return 'ok';
+            })()
+            """)
+        XCTAssertEqual(result, "ok")
+    }
+
+    func testCardOpeningDoesNotFollowQueuedPromptsOrOtherSessions() async throws {
+        let page = try await loadPage()
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'focus'});
+              const prompt={id:0,kind:'user',text:'Check this',rev:0,pending:'sent'};
+              const render=(session,block,status,full)=>omux.render({session,status,blocks:{full,total:1,blocks:[block]}});
+              render('a',prompt,null,true);
+              render('a',{...prompt,pending:undefined,rev:1},null,false);
+              if (!document.querySelector('.status.working')) return 'no opening';
+              render('b',{...prompt,pending:undefined},null,true);
+              if (document.querySelector('.status')) return 'leaked';
+              render('b',{...prompt,rev:1,pending:'queued'},null,false);
+              if (document.querySelector('.status') || !document.querySelector('.pending.queued')) return 'queue';
+              render('b',{...prompt,rev:2},null,false);
+              render('b',{...prompt,rev:3,pending:'removed'},null,false);
+              if (document.querySelector('.status,.turn-head')) return 'removed';
+              omux.setTheme({cards:false});
+              render('c',prompt,null,true);
+              if (document.querySelector('.status')) return 'plain';
+              omux.setTheme({cards:true,readingMode:'review'});
+              render('c',{...prompt,pending:undefined,rev:1},{state:'working'},false);
+              omux.render({session:'c',status:null,blocks:null});
+              window.openingRow = document.querySelector('.status.working');
+              return String(!!window.openingRow);
+            })()
+            """)
+        XCTAssertEqual(result, "true")
+        try await Task.sleep(for: .milliseconds(550))
+        let remaining = await page.count(".status")
+        XCTAssertEqual(remaining, 1)
+        let resumed = await page.run("""
+            (() => {
+              const row = window.openingRow, height = row.offsetHeight;
+              if (!row.isConnected || row.innerText.trim() !== 'Sent') return 'missing receipt';
+              omux.render({session:'c',status:{state:'working'},blocks:null});
+              return String(row.isConnected && row.offsetHeight === height && row.innerText.includes('Thinking'));
+            })()
+            """)
+        XCTAssertEqual(resumed, "true")
+    }
+
+    func testStreamingKeepsTheLiveBodyAndSessionOpenBuildsOnlyTheExistingTail() async throws {
+        let page = try await loadPage()
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              const blocks = Array.from({length:128}, (_,id) => ({id,rev:0,kind:id%2 ? 'assistant' : 'user',text:'Message '+id}));
+              const status = {state:'working',live:'Checking'};
+              omux.render({session:'a',blocks:{full:true,total:128,blocks},status});
+              if (document.querySelectorAll('[data-id]').length !== 60 || document.querySelector('[data-id]').dataset.id !== '68') return 'tail changed';
+              const reply = document.querySelector('[data-id="127"] .body');
+              const live = document.querySelector('.live');
+              const next = {...blocks[127], rev:1, text:'Message 127\\n\\nSecond paragraph'};
+              omux.render({session:'a',blocks:{full:false,total:128,blocks:[next]},status:{...status,live:'Checking\\n\\nStill working'}});
+              if (!reply.isConnected || !live.isConnected || !reply.textContent.includes('Second') || !live.textContent.includes('Still')) return 'stream reset';
+              omux.render({session:'b',blocks:{full:true,total:1,blocks:[blocks[0]]}});
+              return String(!live.isConnected && !reply.isConnected && document.querySelectorAll('[data-id]').length === 1);
+            })()
+            """)
+        XCTAssertEqual(result, "true")
+        try await Task.sleep(for: .milliseconds(180))
+        let count = await page.count("[data-id]")
+        XCTAssertEqual(count, 1)
+    }
+
+    func testLargeConversationAgentUpdatesAndDeepLink() async throws {
+        let page = try await loadPage()
+        let start = ContinuousClock.now
+        let first = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              const log = Array.from({length:600}, (_,id) => ({
+                id, kind:id%2 ? 'assistant' : 'user', text:'Message ' + id,
+                agentIDs:id%50 ? [] : ['agent-'+id]
+              }));
+              window.childrenForTest = log.filter(b=>b.agentIDs.length).map(b=>({
+                id:b.agentIDs[0], description:'Inspector '+b.id, codex:true, activity:'Working', finished:false
+              }));
+              omux.render({session:'long',agents:window.childrenForTest,blocks:{full:true,total:log.length,blocks:log}});
+              return String(document.querySelectorAll('.turn-head').length);
+            })()
+            """)
+        XCTAssertEqual(first, "30")
+        var count = 0
+        for _ in 0..<100 {
+            count = await page.count(".turn-head")
+            if count == 300 { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertEqual(count, 300)
+        let built = ContinuousClock.now - start
+        let result = await page.run("""
+            (() => {
+              const agents = window.childrenForTest;
+              if (!omux.reveal(1,'long')) return 'could not reveal first reply';
+              const first = document.querySelector('.assistant[data-id="1"]');
+              const samples = [];
+              for (let i=1; i<=40; i++) {
+                const start = performance.now();
+                const blocks = [{id:599,kind:'assistant',rev:i,text:'Growing reply '.repeat(i)}];
+                omux.render({session:'long',agents,blocks:{full:false,total:600,blocks}});
+                void document.body.offsetHeight;
+                samples.push(performance.now()-start);
+              }
+              samples.sort((a,b)=>a-b);
+              if (!first?.getClientRects().length) return 'lost first reply';
+              if (document.querySelectorAll('.turn-agents button').length !== 12) return 'duplicate chips';
+              return 'medianMs='+samples[19]+' p95Ms='+samples[37];
+            })()
+            """)
+        XCTAssertTrue(result.hasPrefix("medianMs="), result)
+        if ProcessInfo.processInfo.environment["OMUX_PROFILE"] != nil {
+            print("PROFILE WebKit 600 messages 12 agents loaded=\(built) 40 render and layout updates \(result)")
+        }
+    }
+
+    func testReviewFocusAndCardActions() async throws {
+        let page = try await loadPage()
+        let input = try body(of: [
+            .init(id: 0, kind: .user, text: "Do this"),
+            .init(id: 1, kind: .tools, text: "", tools: [
+                .init(id: "1", name: "Edit", detail: "main", result: "OK", old: "a", new: "b", path: "main.swift"),
+                .init(id: "2", name: "Bash", detail: "swift test", result: "OK", output: "Executed 17 tests, with 0 failures")
+            ]),
+            .init(id: 2, kind: .assistant, text: "Changed it")
+        ])
+        let start = await page.run("""
+            omux.setTheme({cards:true,readingMode:'review'}); omux.render(\(input));
+            document.querySelector('.test-pass').textContent
+            """)
+        XCTAssertEqual(start, "✓ 17 tests passed")
+        let initially = await page.count(".tools.steps-hidden")
+        XCTAssertEqual(initially, 1)
+        let result = await page.run("""
+            document.querySelector('[data-steps]').click();
+            document.querySelector('.reuse-turn').click();
+            document.querySelector('.turn-files').click();
+            document.querySelector('.save-reply').click();
+            omux.setTheme({cards:true,readingMode:'focus'});
+            String(document.body.classList.contains('focus-mode') && !document.querySelector('.steps-hidden'))
+            """)
+        XCTAssertEqual(result, "true")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(page.messages.compactMap { $0["type"] as? String }, ["reuse", "reviewTurn", "saveReply"])
+        XCTAssertEqual(page.messages.compactMap { $0["id"] as? Int }, [0,0,2])
+        XCTAssertTrue(page.messages.allSatisfy { $0["session"] as? String == object(input)["session"] as? String })
+        let plain = await page.run("omux.setTheme({cards:false});String(!document.querySelector('.turn-foot') && getComputedStyle(document.querySelector('.reuse-turn')).display === 'none')")
+        XCTAssertEqual(plain, "true")
     }
 
     /// Everything on the page that acts on a click, or could be made to cover it.

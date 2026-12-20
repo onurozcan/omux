@@ -2,7 +2,7 @@ import Foundation
 
 // The transcript as data: blocks of a conversation, as the page draws them.
 
-public struct Todo: Equatable, Encodable {
+public struct Todo: Equatable, Encodable, Sendable {
     public var text: String
     /// pending, in_progress or completed, as Claude Code writes them.
     public var status: String
@@ -13,8 +13,8 @@ public struct Todo: Equatable, Encodable {
 }
 
 /// One block of the transcript: a prompt, a reply, thinking, a run of tool calls, a todo list, a note, or an overview.
-public struct ChatBlock: Identifiable, Equatable, Encodable {
-    public enum Kind: String, Equatable, Encodable { case user, assistant, thinking, tools, todos, note, info, summary }
+public struct ChatBlock: Identifiable, Equatable, Encodable, Sendable {
+    public enum Kind: String, Equatable, Encodable, Sendable { case user, assistant, thinking, tools, todos, note, info, summary }
 
     /// Where a prompt sent from the compose box stands until the agent's own record of it
     /// arrives. The record ends it: the block becomes that record, with no state.
@@ -42,6 +42,8 @@ public struct ChatBlock: Identifiable, Equatable, Encodable {
     public var text: String
     public var time: Date?
     public var tools: [ToolRow] = []
+    /// Child threads announced during this prompt. These are metadata, not extra messages.
+    public var agentIDs: [String] = []
     public var todos: [Todo] = []
     /// Images pasted into a prompt, as data URLs.
     public var images: [String] = []
@@ -60,7 +62,7 @@ public struct ChatBlock: Identifiable, Equatable, Encodable {
     /// Bumped whenever the block changes after it was first shown; the page redraws by it.
     public var rev = 0
 
-    private enum CodingKeys: String, CodingKey { case id, kind, text, time, tools, todos, images, model, tokensIn, tokensOut, claude, info, rev, pending }
+    private enum CodingKeys: String, CodingKey { case id, kind, text, time, tools, agentIDs, todos, images, model, tokensIn, tokensOut, claude, info, rev, pending }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -70,6 +72,7 @@ public struct ChatBlock: Identifiable, Equatable, Encodable {
         try c.encode(rev, forKey: .rev)
         try c.encodeIfPresent(time.map { Int($0.timeIntervalSince1970 * 1000) }, forKey: .time)
         if kind == .tools { try c.encode(tools, forKey: .tools); try c.encode(claude, forKey: .claude) }
+        if !agentIDs.isEmpty { try c.encode(agentIDs, forKey: .agentIDs) }
         if kind == .todos { try c.encode(todos, forKey: .todos) }
         if !images.isEmpty { try c.encode(images, forKey: .images) }
         try c.encodeIfPresent(info, forKey: .info)
@@ -84,7 +87,7 @@ public struct ChatBlock: Identifiable, Equatable, Encodable {
     }
 }
 
-public struct ToolRow: Identifiable, Equatable, Encodable {
+public struct ToolRow: Identifiable, Equatable, Encodable, Sendable {
     public let id: String
     public var name: String
     /// What the call was about, without the tool name: "src/app.tsx", "npm test".

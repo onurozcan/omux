@@ -6,47 +6,64 @@ import SwiftUI
 
 // MARK: - Model
 
-/// A lazily expanded folder tree node. Identity is the path so expansion survives refreshes.
+/// A folder tree node as it was last read. Identity is the path so expansion survives refreshes.
 final class FileNode: Identifiable {
     static let skipped: Set<String> = ["node_modules", ".git", ".build", "DerivedData", "__pycache__", ".venv", "venv"]
+    /// The entries listed of one folder; the rest of a larger one is left out.
+    static let most = 500
 
     let url: URL
     let isDirectory: Bool
+    /// A folder's entries: nil for a file, and for a folder that was not open when the tree was read.
+    let children: [FileNode]?
     var id: String { url.path }
     var name: String { url.lastPathComponent }
-    private var cached: [FileNode]?
 
-    init(url: URL, isDirectory: Bool) {
+    init(url: URL, isDirectory: Bool, children: [FileNode]? = nil) {
         self.url = url
         self.isDirectory = isDirectory
+        self.children = children
     }
 
-    var children: [FileNode]? {
-        guard isDirectory else { return nil }
-        if cached == nil { cached = load() }
-        return cached
+    /// Reads a folder and every folder shown open under it. It touches the disk, so it is called
+    /// off the main thread: read while the panel was drawn, a folder waiting on a permission
+    /// prompt, a slow volume or a very long listing held the whole window still.
+    static func read(_ url: URL, expanded: Set<String>, byDate: Bool) -> FileNode {
+        FileNode(url: url, isDirectory: true, children: entries(of: url, expanded: expanded, byDate: byDate))
     }
 
-    func invalidate() {
-        cached?.forEach { $0.invalidate() }
-        cached = nil
-    }
-
-    private func load() -> [FileNode] {
+    private static func entries(of url: URL, expanded: Set<String>, byDate: Bool) -> [FileNode] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey]
         guard let items = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return [] }
-        let byDate = UserDefaults.standard.bool(forKey: Prefs.filesByDate)
-        let nodes = items.compactMap { item -> (FileNode, Date)? in
-            guard !Self.skipped.contains(item.lastPathComponent),
+        let listed = items.compactMap { item -> (url: URL, isDirectory: Bool, date: Date)? in
+            guard !skipped.contains(item.lastPathComponent),
                   let values = try? item.resourceValues(forKeys: Set(keys)) else { return nil }
-            return (FileNode(url: item, isDirectory: values.isDirectory ?? false), values.contentModificationDate ?? .distantPast)
+            return (item, values.isDirectory ?? false, values.contentModificationDate ?? .distantPast)
         }
-        let sorted = nodes.sorted { a, b in
-            if a.0.isDirectory != b.0.isDirectory { return a.0.isDirectory }
-            return byDate ? a.1 > b.1 : a.0.name.localizedStandardCompare(b.0.name) == .orderedAscending
+        let sorted = listed.sorted { a, b in
+            if a.isDirectory != b.isDirectory { return a.isDirectory }
+            return byDate ? a.date > b.date : a.url.lastPathComponent.localizedStandardCompare(b.url.lastPathComponent) == .orderedAscending
         }
-        return sorted.prefix(500).map(\.0)
+        return sorted.prefix(most).map { entry in
+            let open = entry.isDirectory && expanded.contains(entry.url.path)
+            return FileNode(url: entry.url, isDirectory: entry.isDirectory, children: open ? entries(of: entry.url, expanded: expanded, byDate: byDate) : nil)
+        }
     }
+}
+
+/// The file tree's reads: one at a time for a folder, and the answer of an earlier folder dropped.
+/// A class in the panel's state, so keeping count redraws nothing.
+final class TreeReads {
+    /// Goes up when the panel turns to another folder: a read that started before is not shown.
+    var folder = 0
+    var busy = false
+    /// The folder changed while it was being read, or while the tree was out of view.
+    var stale = false
+    /// The folders that were open when the last read began: one opened since has yet to be read.
+    var expanded: Set<String> = []
+    /// Files is the tab in view. Kept here because the folder's watcher holds the panel as it
+    /// was when the folder was opened, and would go by what was in view then.
+    var visible = true
 }
 
 /// FSEvents on a folder tree, coalesced to one callback per second.
@@ -94,7 +111,9 @@ struct FilePanel: View {
     private var listsMentions: Bool { visible && !browserCollapsed }
     @State private var rootNode: FileNode?
     @State private var watcher: FolderWatcher?
-    @State private var version = 0
+    @State private var reads = TreeReads()
+    /// The folder has not answered for a moment: said under its name, in place of an empty tree.
+    @State private var waiting = false
     @State private var selected: String?
     /// The row the highlight is on: "m:" and a path for a mentioned file, "t:" and one for the tree.
     @State private var cursor: String?
@@ -112,7 +131,13 @@ struct FilePanel: View {
                 VSplitView {
                     Group {
                         if let url = previewURL {
-                            FilePreview(url: url) { previewURL = nil; selected = nil; cursor = nil }
+                            VStack(spacing: 0) {
+                                FilePreview(url: url) { previewURL = nil; selected = nil; cursor = nil }
+                                if Persistence.workspaceEnabled, let target = store.promptTarget {
+                                    AddContextButton(target: target, title: "Add file to prompt",
+                                                     context: PromptContext(id: "file:" + url.path, label: url.lastPathComponent, body: "File: " + url.path))
+                                }
+                            }
                         } else {
                             EmptyState(icon: "doc.text.magnifyingglass", title: "No file open", detail: "Show the folder below and pick a file.")
                         }
@@ -134,6 +159,12 @@ struct FilePanel: View {
         .onChange(of: listsMentions) { _, shown in if shown { store.scanMentionedPaths() } }
         .onReceive(Timer.publish(every: 4, on: .main, in: .common).autoconnect()) { _ in if listsMentions { store.scanMentionedPaths() } }
         .onChange(of: byDate) { _, _ in refresh() }
+        // A folder opened is read. One closed only stops being shown, and drops out of the next read.
+        .onChange(of: expanded) { _, open in if !open.isSubset(of: reads.expanded) { refresh() } }
+        .onChange(of: visible) { _, shown in
+            reads.visible = shown
+            if shown, reads.stale { refresh() }
+        }
         .onChange(of: selected) { _, path in
             guard let path else { return }
             var isDir: ObjCBool = false
@@ -205,6 +236,9 @@ struct FilePanel: View {
                             }
                         }
                         Section(root.lastPathComponent) {
+                            if rootNode == nil, waiting {
+                                Text("Reading the folder…").font(.system(size: 11)).foregroundStyle(.tertiary)
+                            }
                             ForEach(treeRows, id: \.node.id) { row in
                                 let node = row.node
                                 SoftRow(selected: isCursor("t:" + node.id, path: node.id)) { pick("t:" + node.id, path: node.id, node: node) } content: {
@@ -317,18 +351,48 @@ struct FilePanel: View {
     }
 
     private func load() {
-        rootNode = FileNode(url: root, isDirectory: true)
+        rootNode = nil
+        waiting = false
         selected = nil
         cursor = nil
         expanded = []
         previewURL = nil
-        version += 1
+        // Whatever is still being read belongs to the folder before: this one starts its own.
+        reads.folder += 1
+        reads.visible = visible
         watcher = FolderWatcher(path: root.path) { refresh() }
+        // Read once even behind another tab, so the tree is there when Files is turned to.
+        read(expanded: [])
     }
 
+    /// Reads the tree again after a change. What is on screen stays until the new listing is
+    /// in; a change that comes meanwhile, or behind another tab, is read when its turn comes.
     private func refresh() {
-        rootNode?.invalidate()
-        version += 1
+        guard reads.visible, !reads.busy else { reads.stale = true; return }
+        read(expanded: expanded)
+    }
+
+    /// The reading itself, off the main thread.
+    private func read(expanded: Set<String>) {
+        reads.busy = true
+        reads.stale = false
+        reads.expanded = expanded
+        let folder = reads.folder, root = root, byDate = byDate
+        if rootNode == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if folder == reads.folder, rootNode == nil { waiting = true }
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let node = FileNode.read(root, expanded: expanded, byDate: byDate)
+            DispatchQueue.main.async {
+                guard folder == reads.folder else { return }
+                reads.busy = false
+                rootNode = node
+                waiting = false
+                if reads.stale { refresh() }
+            }
+        }
     }
 }
 
@@ -397,7 +461,7 @@ struct FilePreview: View {
             }
             .panelHeader()
 
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            content(editingMarkdown: editingMarkdown).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: url) { _, _ in editingMarkdown = false }
     }
@@ -423,7 +487,7 @@ struct FilePreview: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    func content(editingMarkdown: Bool) -> some View {
         let ext = url.pathExtension.lowercased()
         if isMarkdown, isSmall, !editingMarkdown {
             MarkdownView(text: (try? String(contentsOf: url, encoding: .utf8)) ?? "", wrapCode: wrapLines)

@@ -13,7 +13,31 @@ final class ProfileTests: XCTestCase {
         let url = URL(fileURLWithPath: path)
         let start = ContinuousClock.now
         let model = SessionTranscript(tab: TabItem(name: "profile"), provider: .claude, claudeFile: { url }, codexThread: { nil })
-        while !model.loaded { try await Task.sleep(for: .milliseconds(2)) }
-        print("PROFILE total until loaded=\(ContinuousClock.now - start)")
+        var interval = Duration.zero, previous = start
+        while !model.loaded && ContinuousClock.now - start < .seconds(30) {
+            try await Task.sleep(for: .milliseconds(2))
+            let now = ContinuousClock.now
+            interval = max(interval, now - previous)
+            previous = now
+        }
+        XCTAssertTrue(model.loaded)
+        print("PROFILE total until loaded=\(ContinuousClock.now - start) blocks=\(model.blocks.count) longestMainActorInterval=\(interval)")
+    }
+}
+
+extension ProfileTests {
+    /// Opt in explicitly. Report timings and totals only, never paths or messages.
+    func testLocalHistorySearch() async throws {
+        guard ProcessInfo.processInfo.environment["OMUX_SEARCH_PROFILE"] == "1" else { throw XCTSkip("set OMUX_SEARCH_PROFILE=1") }
+        let service = ConversationIndex()
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let initial = usage.ru_maxrss
+        for query in [UUID().uuidString, UUID().uuidString, "project", "test"] {
+            let start = ContinuousClock.now
+            let progress = try await service.search(query)
+            getrusage(RUSAGE_SELF, &usage)
+            print("PROFILE search files=\(progress.checked) hits=\(progress.results.count) skipped=\(progress.skipped) time=\(ContinuousClock.now - start) peakGrowthMiB=\((usage.ru_maxrss - initial) >> 20)")
+        }
     }
 }

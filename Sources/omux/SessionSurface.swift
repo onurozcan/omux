@@ -155,6 +155,7 @@ enum SessionViewMode {
     /// Every session, shells included; the compose box turns a shell into an agent session on the first message.
     static func showsTranscript(_ tabID: UUID, store: Store) -> Bool {
         guard store.tab(tabID) != nil else { return false }
+        if store.composerSessions.contains(tabID) || store.usesGemini(tabID) { return true }
         if let own = store.group(containing: tabID)?.sessionView, !own.isEmpty { return own == "transcript" }
         return UserDefaults.standard.string(forKey: Prefs.sessionView) == "transcript"
     }
@@ -177,6 +178,7 @@ struct SessionSurface<Terminal: View>: View {
     /// The same decision as SessionViewMode, read through the view's own setting so it follows changes.
     private var mode: Bool {
         guard store.tab(tabID) != nil else { return false }
+        if store.composerSessions.contains(tabID) || store.usesGemini(tabID) { return true }
         if let own = store.group(containing: tabID)?.sessionView, !own.isEmpty { return own == "transcript" }
         return sessionView == "transcript"
     }
@@ -203,7 +205,7 @@ struct SessionSurface<Terminal: View>: View {
             }
             // The one session the window shows goes back with the eye in the header; a pane has
             // no header of its own showing while its terminal is up, so it keeps this button.
-            if peeking, slot != "single" {
+            if peeking, slot != "single", !Persistence.workspaceEnabled {
                 Button { peek.hide(tabID) } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "text.bubble").imageScale(.small)

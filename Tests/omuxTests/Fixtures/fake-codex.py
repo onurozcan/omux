@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for `codex app-server`, for testing the tunnel to one on another machine.
+"""A stand-in for `codex app-server`, for testing local and tunneled connections.
 It answers /readyz, accepts a WebSocket only with the token whose SHA-256 it was given, and
 replies to JSON-RPC requests. No model, no conversations."""
 import base64, hashlib, json, socket, struct, sys, threading
@@ -25,8 +25,10 @@ def send_text(conn, text):
     head = bytes([0x81])
     if len(body) < 126:
         head += bytes([len(body)])
-    else:
+    elif len(body) <= 65535:
         head += bytes([126]) + struct.pack(">H", len(body))
+    else:
+        head += bytes([127]) + struct.pack(">Q", len(body))
     conn.sendall(head + body)
 
 def serve(conn):
@@ -65,6 +67,23 @@ def serve(conn):
             result = {}
             if method == "thread/start":
                 result = {"thread": {"id": "fake-thread-1", "cwd": message["params"].get("cwd")}}
+            elif method == "thread/items/list":
+                params = message["params"]
+                image = {"id": "art", "type": "imageGeneration", "status": "completed"}
+                if params.get("deferImages") and params["threadId"] == "legacy":
+                    send_text(conn, json.dumps({"id": message["id"], "error": {"code": -32602, "message": "unknown field deferImages"}}))
+                    continue
+                if params.get("deferImages"):
+                    image["fileId"] = "file-art"
+                else:
+                    image["result"] = "A" * 3288854
+                items = [{"id": "message", "type": "agentMessage", "text": "Ready"}, image]
+                if params.get("sortDirection") != "desc":
+                    items.reverse()
+                result = {"data": [{"item": item} for item in items[:params["limit"]]]}
+            elif method == "test/liveImage":
+                item = {"type": "imageGeneration", "id": "live", "result": "A" * (4 * 1024 * 1024)}
+                send_text(conn, json.dumps({"method": "item/completed", "params": {"item": item}}))
             elif method == "initialize":
                 result = {"userAgent": "fake-codex"}
             send_text(conn, json.dumps({"id": message["id"], "result": result}))

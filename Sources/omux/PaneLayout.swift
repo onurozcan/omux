@@ -11,6 +11,21 @@ indirect enum PaneLayout: Equatable {
 
     static let maxPanes = 6
 
+    func tracks(_ direction: Axis) -> Int {
+        guard case .split(let axis, _, let first, let second) = self else { return 1 }
+        let a = first.tracks(direction), b = second.tracks(direction)
+        return direction == axis ? a + b : max(a, b)
+    }
+
+    /// Constrain the rendered divider, leaving the user's saved proportion intact
+    /// when the inspector opens or a window moves to a narrower display.
+    func dividerPosition(total: CGFloat) -> CGFloat {
+        guard case .split(let axis, let fraction, let first, let second) = self else { return total }
+        let a = CGFloat(first.tracks(axis)), b = CGFloat(second.tracks(axis))
+        let floor = min(axis == .horizontal ? 205 : 115, total / (a + b))
+        return min(max(total * fraction, floor * a), total - floor * b).rounded()
+    }
+
     /// The sessions in the layout, left to right and top to bottom.
     var ids: [UUID] {
         switch self {

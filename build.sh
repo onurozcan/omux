@@ -3,6 +3,8 @@
 #   ./build.sh            builds and installs /Applications/omux.app, signed for development.
 #   ./build.sh --beta     builds and installs "omux Beta" instead: a separate app with its own
 #                         preferences and workspace, so you can try a branch next to the release build.
+#   ./build.sh --beta-main  stages build/beta-main/omux.app with automatic updates off on the regular
+#                           workspace. Install manually when ready to replace the main app.
 #   ./build.sh --dist     builds a distributable release: signed with the Developer ID certificate,
 #                         hardened runtime, notarized and stapled; produces build/omux-<version>.dmg
 #                         and build/omux-<version>.zip. Doesn't install anything.
@@ -18,20 +20,41 @@ cd "$(dirname "$0")"
 NAME=omux
 BUNDLE_ID=net.pf1.omux
 MODE=install
+BETA_MAIN=0
 NOTARIZE=1
 NOTARY_PROFILE=${NOTARY_PROFILE:-omux-notary}
 for arg in "$@"; do
   case "$arg" in
     --beta) NAME="omux Beta"; BUNDLE_ID=net.pf1.omux.beta ;;
+    --beta-main) BETA_MAIN=1 ;;
     --dist) MODE=dist ;;
     --no-notarize) NOTARIZE=0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+if (( BETA_MAIN )) && [[ "$MODE" != install || "$NAME" != omux ]]; then
+  echo "--beta-main is a local build and cannot be combined with --dist or --beta" >&2
+  exit 2
+fi
+
+# A local build may carry just one helper. Check both release archives before rebuilding
+# the app. The hash belongs to the executable inside the archive.
+if [[ "$MODE" == dist ]]; then
+  for arch in aarch64 x86_64; do
+    helper="build/host/omux-host-linux-$arch"
+    if [[ ! -s "$helper.tar.xz" || ! -s "$helper.sha256" ]] ||
+       ! actual=$(/usr/bin/tar -xOf "$helper.tar.xz" "${helper:t}" | shasum -a 256 | cut -d' ' -f1) ||
+       [[ "$actual" != "$(<"$helper.sha256")" ]]; then
+      echo "Missing or invalid Linux $arch helper. Run scripts/fetch-host.sh for this commit." >&2
+      exit 1
+    fi
+  done
+fi
 
 swift build -c release 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | tail -20
 
 APP="build/$NAME.app"
+if (( BETA_MAIN )); then APP="build/beta-main/$NAME.app"; fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/omux "$APP/Contents/MacOS/omux"
@@ -41,6 +64,10 @@ cp .build/release/omux-cli "$APP/Contents/Resources/bin/omux"
 cp Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" -c "Set :CFBundleName $NAME" \
   -c "Set :NSServices:0:NSMenuItem:default Open in $NAME" -c "Set :NSServices:0:NSPortName $NAME" "$APP/Contents/Info.plist"
+if (( BETA_MAIN )); then
+  # Keep the local trial off the automatic release schedule without changing saved preferences.
+  /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$APP/Contents/Info.plist"
+fi
 cp Resources/omux.icns "$APP/Contents/Resources/"
 # The Transcript tab's page: markdown and syntax highlighting rendered by WebKit, from local files only.
 if command -v node >/dev/null; then node --check Resources/transcript/transcript.js; fi
@@ -53,10 +80,6 @@ HOST_BUILDS=(build/host/omux-host-linux-*.tar.xz)
 if (( ${#HOST_BUILDS} )); then
   mkdir -p "$APP/Contents/Resources/host"
   cp build/host/omux-host-linux-*.tar.xz build/host/omux-host-linux-*.sha256 "$APP/Contents/Resources/host/"
-elif [[ "$MODE" == dist ]]; then
-  echo "No host builds in build/host: a release without them can't set up other machines." >&2
-  echo "Run scripts/fetch-host.sh (GitHub's builds for this commit) first." >&2
-  exit 1
 fi
 for bundle in .build/release/*.bundle; do
   [ -e "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"
@@ -93,6 +116,10 @@ if [[ "$MODE" == "install" ]]; then
   sign_sparkle "${IDENTITY:--}"
   codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/omux" 2>&1 | without "replacing existing signature"
   codesign --force --sign "${IDENTITY:--}" "$APP" 2>&1 | without "replacing existing signature"
+  if (( BETA_MAIN )); then
+    echo "Staged $APP for the main profile with automatic updates off"
+    exit 0
+  fi
   # Install to /Applications so Finder's "Open in omux" service and Dock stay registered.
   rm -rf "/Applications/$NAME.app"
   cp -R "$APP" "/Applications/$NAME.app"

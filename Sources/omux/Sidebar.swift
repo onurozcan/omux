@@ -40,15 +40,24 @@ struct Sidebar: View {
     /// Which project the list shows and whether the strip is open; shared with the strip's
     /// other home, at the window's edge when this list is closed.
     @ObservedObject private var railState = RailState.shared
+    @ObservedObject private var home = HomeState.shared
+    @ObservedObject private var workspace = WorkspaceSettings.shared
+    @AppStorage("railShowNames") private var projectNames = false
+    private var names: Bool { Persistence.workspaceEnabled && projectNames }
 
     private var rail: Bool { layout == "rail" }
     private var shownGroup: TabGroup? {
-        store.groups.first { $0.id == railState.shownGroupID } ?? store.selectedGroup ?? store.groups.first
+        railState.shownGroup(in: store.groups, selected: store.selectedGroup)
     }
 
     /// The shown project's rows with its header first, as `moveRows` expects; the list leaves the header out.
     private var railRows: [SidebarRow] {
         guard var group = shownGroup else { return [] }
+        if Persistence.workspaceEnabled {
+            let layout = workspace.layout
+            if layout.collapsed.contains("Sessions") { return [] }
+            group.tabs.removeAll { layout.archived.contains($0.id) || layout.pinned.contains($0.id) }
+        }
         group.isCollapsed = false
         return groupRows(group)
     }
@@ -82,7 +91,9 @@ struct Sidebar: View {
             // Most recently used first, so the shell you'll want is at the top of the stack.
             let idle = group.tabs.filter { isIdleShell($0) }
                 .sorted { (store.runtime[$0.id]?.lastActivity ?? .distantPast) > (store.runtime[$1.id]?.lastActivity ?? .distantPast) }
-            guard idle.count >= 2 else { return [.group(group)] + group.tabs.map { .tab($0, groupID: group.id) } }
+            guard idle.count >= (Persistence.workspaceEnabled && rail ? 5 : 2) else {
+                return [.group(group)] + group.tabs.map { .tab($0, groupID: group.id) }
+            }
             let expanded = expandedShells.contains(group.id) || idle.contains { $0.id == store.selectedTabID }
             var rows: [SidebarRow] = [.group(group)]
             var stacked = false
@@ -114,34 +125,40 @@ struct Sidebar: View {
         let all = rail ? railRows : rows
         let skipped = rail ? min(1, all.count) : 0
         let shown = Array(all.dropFirst(skipped))
-        // The strip keeps its place; opened under the pointer, it lies over the list.
-        return HStack(spacing: 0) {
-            if rail { Color.clear.frame(width: ProjectRail.width) }
-            listColumn(all: all, skipped: skipped, shown: shown)
-                .padding(.bottom, Glass.gap)
-                .padding(.leading, Glass.gap)
-                // Under the open strip the list takes nothing: not a click, not a hover.
-                .allowsHitTesting(!(rail && railState.open))
-                .environment(\.hoverBlocked, rail && railState.open)
-        }
-        .overlay(alignment: .leading) {
-            if rail {
-                ZStack(alignment: .leading) {
-                    if railState.open {
-                        // Whatever misses the strip lands here, not on a row behind it.
-                        Color.black.opacity(0.001).onTapGesture { railState.open = false }
-                    }
-                    // A click goes to the project, on the session last on show in it.
-                    ProjectRail(shownID: shownGroup?.id, theme: theme, open: $railState.open) { group in railState.show(group, in: store) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        return VStack(spacing: 0) {
+            if Persistence.workspaceEnabled {
+                HStack { Spacer(); SidebarControls() }
+                    .padding(.trailing, 13).workspaceHeader(WorkspaceStyle.navigation)
             }
+            HStack(spacing: 0) {
+                if Persistence.workspaceEnabled {
+                    Color.clear.frame(width: names && rail ? WorkspaceRail.namedWidth : WorkspaceStyle.railWidth)
+                } else if rail { Color.clear.frame(width: ProjectRail.width) }
+                listColumn(all: all, skipped: skipped, shown: shown)
+                    .padding(.bottom, Persistence.workspaceEnabled ? 0 : Glass.gap)
+                    .padding(.leading, Persistence.workspaceEnabled ? 0 : Glass.gap)
+                    .allowsHitTesting(!railState.open)
+                    .environment(\.hoverBlocked, railState.open)
+            }
+            .overlay(alignment: .leading) {
+                if rail || Persistence.workspaceEnabled {
+                    ZStack(alignment: .leading) {
+                        if railState.open { Color.black.opacity(0.001).onTapGesture { railState.open = false } }
+                        if Persistence.workspaceEnabled { WorkspaceRail() }
+                        else {
+                            ProjectRail(shownID: shownGroup?.id, theme: theme, open: $railState.open) { group in
+                                railState.show(group, in: store)
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                }
+            }
+            if Persistence.workspaceEnabled { WorkspaceFooter(theme: theme) }
         }
-        .onChange(of: store.selectedTabID) { _, _ in
-            // The list follows the selection to its project, wherever it was made.
-            railState.noteSelection(in: store)
+        .background {
+            if Persistence.workspaceEnabled { WorkspaceStyle.navigation }
+            else { Glass.backdrop(theme) }
         }
-        .background(Glass.backdrop(theme))
         .contextMenu {
             // Empty-space menu; rows and project headers override it with their own.
             Button("New Project") { store.newGroup() }
@@ -163,42 +180,50 @@ struct Sidebar: View {
             }
             return true
         }
-        .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 420)
     }
 
     @ViewBuilder
     private func listColumn(all: [SidebarRow], skipped: Int, shown: [SidebarRow]) -> some View {
         VStack(spacing: 0) {
-            // Traffic lights occupy the top-left; actions sit on the right.
-            HStack(spacing: 2) {
-                Spacer()
-                Button { if let group = shownGroup, rail { store.newTab(in: group.id) } else { store.newTab() } } label: { Image(systemName: "plus") }
-                    .help("New session in current project (⌘T)")
-                if !rail {
-                    Button { store.openFolderPanel() } label: { Image(systemName: "folder.badge.plus") }
-                        .help("Open folder as a project (⌘O)")
-                    Button { store.showRecentSessions = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .help("Open recent conversation (⇧⌘O)")
-                    UpdateAvailableButton()
-                    SettingsLink { Image(systemName: "gearshape") }
-                        .help("Settings (⌘,)")
+            if !Persistence.workspaceEnabled {
+                // Traffic lights occupy the top-left; actions sit on the right.
+                HStack(spacing: 2) {
+                    Spacer()
+                    Button { if let group = shownGroup, rail { store.newTab(in: group.id) } else { store.newTab() } } label: { Image(systemName: "plus") }
+                        .help("New session in current project (⌘T)")
+                    if !rail {
+                        Button { store.openFolderPanel() } label: { Image(systemName: "folder.badge.plus") }
+                            .help("Open folder as a project (⌘O)")
+                        Button { store.showRecentSessions = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                            .help("Open recent conversation (⇧⌘O)")
+                        UpdateAvailableButton()
+                        SettingsLink { Image(systemName: "gearshape") }
+                            .help("Settings (⌘,)")
+                    }
                 }
+                .buttonStyle(IconButtonStyle(size: 24))
+                .foregroundStyle(.secondary)
+                .padding(.trailing, 8)
+                .frame(height: 28)
+                .actsAsTitleBar()
+                // The list grows into the title bar's safe area when it touches it, which would put it
+                // over the buttons and take their clicks. A 1pt gap keeps it below them.
+                Spacer(minLength: 0).frame(height: 1)
             }
-            .buttonStyle(IconButtonStyle(size: 24))
-            .foregroundStyle(.secondary)
-            .padding(.trailing, 8)
-            .frame(height: 28)
-            .actsAsTitleBar()
-            // The list grows into the title bar's safe area when it touches it, which would put it
-            // over the buttons and take their clicks. A 1pt gap keeps it below them.
-            Spacer(minLength: 0).frame(height: 1)
             // The card starts under the window's buttons, which lie over this column's corner.
             VStack(spacing: 0) {
-            if rail, let group = shownGroup { RailProjectTitle(group: group) }
+            if !Persistence.workspaceEnabled, rail, let group = shownGroup {
+                RailProjectTitle(group: group)
+            }
 
             // No selection binding: the system's selection is a solid bar. Rows select themselves
             // on a click and draw their own highlight.
             List {
+                if Persistence.workspaceEnabled {
+                    WorkspaceNavigation(group: shownGroup, rail: rail)
+                        .listRowInsets(EdgeInsets(top: 3, leading: 9, bottom: 2, trailing: 9))
+                        .listRowSeparator(.hidden)
+                }
                 ForEach(shown) { row in
                     switch row {
                     case .group(let group):
@@ -206,13 +231,13 @@ struct Sidebar: View {
                             .selectionDisabled()
                             .listRowSeparator(.hidden)
                     case .tab(let tab, let groupID):
-                        SoftRow(selected: store.selectedTabID == tab.id) { store.selectedTabID = tab.id } content: { TabRow(tab: tab).padding(.leading, rail ? 2 : 8) }
+                        SoftRow(selected: store.selectedTabID == tab.id && !home.shown) { store.selectedTabID = tab.id } content: { TabRow(tab: tab).padding(.leading, rail ? 2 : 8) }
                             .contextMenu { TabMenu(tab: tab, groupID: groupID) }
                             // Dragged onto a terminal's edge, the session is shown there in a pane.
                             // (itemProvider keeps the List's own drag, so reordering and clicks still work.)
                             .itemProvider { NSItemProvider(object: tab.id.uuidString as NSString) }
                     case .nested(let tab, let groupID):
-                        SoftRow(selected: store.selectedTabID == tab.id) { store.selectedTabID = tab.id } content: {
+                        SoftRow(selected: store.selectedTabID == tab.id && !home.shown) { store.selectedTabID = tab.id } content: {
                             TabRow(tab: tab)
                                 .padding(.leading, 20)
                                 .overlay(alignment: .leading) {
@@ -247,19 +272,36 @@ struct Sidebar: View {
                     }
                 }
                 .onMove { from, to in store.moveRows(all, from: IndexSet(from.map { $0 + skipped }), to: to + skipped) }
+                if Persistence.workspaceEnabled, rail, let group = shownGroup {
+                    WorkspaceSessionLinks(group: group, archive: true)
+                        .listRowSeparator(.hidden)
+                }
             }
-            .listStyle(.sidebar)
+            .sidebarListStyle()
             .scrollContentBackground(.hidden)
 
-            // On a rail the limits are on the rail itself.
-            if !rail {
+            if !rail && !Persistence.workspaceEnabled {
                 Hairline()
                 UsageView()
             }
             }
-            .background(LinearGradient(colors: [.white.opacity(0.07), .white.opacity(0.025)], startPoint: .top, endPoint: .bottom))
-            .glassCard()
+            .sidebarSurface()
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder func sidebarSurface() -> some View {
+        if Persistence.workspaceEnabled { background(WorkspaceStyle.navigation) }
+        else {
+            background(LinearGradient(colors: [.white.opacity(0.07), .white.opacity(0.025)], startPoint: .top, endPoint: .bottom))
+                .glassCard()
+        }
+    }
+
+    @ViewBuilder func sidebarListStyle() -> some View {
+        if Persistence.workspaceEnabled { listStyle(.plain).environment(\.defaultMinListRowHeight, 32) }
+        else { listStyle(.sidebar) }
     }
 }
 
@@ -307,7 +349,7 @@ final class TranscriptDates {
 
 struct TabRow: View {
     @EnvironmentObject var store: Store
-    @ObservedObject private var monitor = AgentMonitor.shared
+    @ObservedObject private var monitor = BackgroundAgents.shared
     @ObservedObject private var pulls = PullRequestMonitor.shared
     @ObservedObject private var diffStats = DiffStatMonitor.shared
     let tab: TabItem
@@ -316,13 +358,13 @@ struct TabRow: View {
     /// Under the pointer, and nothing lying over the row.
     private var hovering: Bool { pointerOver && !hoverBlocked }
     @AppStorage(Prefs.showFolderPath) private var showFolderPath = true
-    @AppStorage(Prefs.sidebarDensity) private var density = "comfortable"
+    @AppStorage(Prefs.sidebarDensity) private var density = Persistence.workspaceEnabled ? "compact" : "comfortable"
     private var compact: Bool { density == "compact" }
 
     /// "2 agents" while subagents run; the selected session lists them instead.
     private var agentCount: String? {
         guard store.selectedTabID != tab.id else { return nil }
-        let running = (monitor.agents[tab.id] ?? []).filter { !$0.finished }.count
+        let running = monitor.list(tab.id, store.transcriptProvider(of: tab)).filter { !$0.finished }.count
         return running > 0 ? "\(running) agent\(running == 1 ? "" : "s")" : nil
     }
 
@@ -342,7 +384,13 @@ struct TabRow: View {
                     .buttonStyle(IconButtonStyle(size: 16))
                     .help("Close session")
                 } else {
-                    StatusDot(color: rt.statusColor ?? tab.color.color ?? Color.secondary.opacity(0.35), pulsing: rt.statusState == .working, size: 8)
+                    if Persistence.workspaceEnabled {
+                        Image(systemName: rt.needsDecision ? "exclamationmark.circle" : rt.statusState == .working ? "waveform" : "checkmark.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(rt.needsDecision ? WorkspaceStyle.amber : rt.statusState == .working ? WorkspaceStyle.mint : tab.color.color ?? WorkspaceStyle.muted)
+                    } else {
+                        StatusDot(color: rt.statusColor ?? tab.color.color ?? Color.secondary.opacity(0.35), pulsing: rt.statusState == .working, size: 8)
+                    }
                 }
             }
             .frame(width: 10, height: 18)
@@ -352,6 +400,8 @@ struct TabRow: View {
                 } else {
                     HStack(spacing: 5) {
                         Text(tab.name).lineLimit(1).frame(minHeight: 18)
+                            .foregroundStyle(Persistence.workspaceEnabled ? WorkspaceStyle.text : Color.primary)
+                            .fontWeight(Persistence.workspaceEnabled && store.selectedTabID == tab.id ? .medium : .regular)
                         if store.layout(near: tab.id)?.contains(tab.id) == true {
                             // On the project's canvas.
                             Image(systemName: "square.grid.2x2").imageScale(.small).foregroundStyle(.tertiary)
@@ -392,10 +442,10 @@ struct TabRow: View {
                         .help("The pull request was merged. Close this session and delete its worktree and branch.")
                         .padding(.top, 3)
                 }
-                if store.provider(of: tab) == .codex {
-                    CodexAgents(tabID: tab.id)
-                } else {
+                if store.transcriptProvider(of: tab) == .claude {
                     AgentRows(tabID: tab.id, selected: store.selectedTabID == tab.id)
+                } else {
+                    SessionAgents(tabID: tab.id, activeOnly: true).padding(.leading, 2)
                 }
             }
             Spacer(minLength: 4)
@@ -545,6 +595,9 @@ struct TabMenu: View {
     let groupID: UUID
 
     var body: some View {
+        if Persistence.workspaceEnabled {
+            SessionOrganization(tab: tab)
+        }
         Button("Rename") { store.renamingID = tab.id }
         Button("Edit Session…") { store.editingTabID = tab.id }
         if store.splitIDs.contains(tab.id) {
@@ -603,9 +656,12 @@ struct TabMenu: View {
 
 struct GroupMenu: View {
     @EnvironmentObject var store: Store
+    @AppStorage(Prefs.sidebarLayout) private var layout = "rail"
     let group: TabGroup
 
     var body: some View {
+        let workspace = Persistence.workspaceEnabled && layout == "rail"
+        let movable = workspace ? WorkspaceSettings.shared.layout.arranged(store.groups).filter { $0.pinned == group.pinned } : store.groups
         Button("New Session") { store.newTab(in: group.id) }
         Button("New Session in Worktree…") { store.newWorktreeGroupID = group.id }
         Button("New Shell") { store.newTab(in: group.id, command: "") }
@@ -619,10 +675,10 @@ struct GroupMenu: View {
             Button("Pin to Top") { store.pin(group.id, true) }
         }
         Button("Move Up") { store.moveGroup(group.id, by: -1) }
-            .disabled(store.groups.first?.id == group.id)
+            .disabled(movable.first?.id == group.id)
         Button("Move Down") { store.moveGroup(group.id, by: 1) }
-            .disabled(store.groups.last?.id == group.id)
-        if group.pinned {
+            .disabled(movable.last?.id == group.id)
+        if group.pinned || workspace {
             // Pinned projects never fold into the idle stack.
         } else if group.forcedIdle {
             Button("Move to Active") { store.wake(group.id) }

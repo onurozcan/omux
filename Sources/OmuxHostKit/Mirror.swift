@@ -108,7 +108,9 @@ public enum Mirror {
         case .data(let path, let offset, let data):
             let file = try url(path)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
+            if !FileManager.default.fileExists(atPath: file.path) {
+                try Data().write(to: file, options: .withoutOverwriting)
+            }
             let handle = try FileHandle(forWritingTo: file)
             defer { try? handle.close() }
             // At its offset, whatever the copy held there: sent twice, a piece lands once.

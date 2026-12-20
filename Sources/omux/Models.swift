@@ -42,6 +42,8 @@ struct TabItem: Identifiable, Codable, Hashable {
     var claudeSessionID = UUID()
     /// Assigned by Codex, never guessed from the working directory or latest chat.
     var codexThreadID: String?
+    /// The CLI assigns this ID when a Gemini conversation begins.
+    var geminiSessionID: UUID?
     /// Set when the session runs in its own git worktree; `directory` is the worktree.
     var worktree: Worktree?
     /// The name follows the title Claude Code gives the conversation until the session is renamed.
@@ -70,6 +72,7 @@ struct TabItem: Identifiable, Codable, Hashable {
         color = (try? c.decodeIfPresent(TabColor.self, forKey: .color)) ?? .none
         claudeSessionID = try c.decodeIfPresent(UUID.self, forKey: .claudeSessionID) ?? UUID()
         codexThreadID = try c.decodeIfPresent(String.self, forKey: .codexThreadID)
+        geminiSessionID = try? c.decodeIfPresent(UUID.self, forKey: .geminiSessionID)
         worktree = try c.decodeIfPresent(Worktree.self, forKey: .worktree)
         autoName = try c.decodeIfPresent(Bool.self, forKey: .autoName) ?? Self.isDefaultName(name)
         model = try c.decodeIfPresent(String.self, forKey: .model)
@@ -259,14 +262,17 @@ enum Persistence {
             return dir
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        // A beta build (./build.sh --beta) keeps its own workspace next to the release one.
-        let dir = base.appendingPathComponent(Persistence.isBeta ? "omux-beta" : "omux", isDirectory: true)
+        let dir = base.appendingPathComponent(profileDirectoryName, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
 
-    /// Built with `./build.sh --beta`: a separate app, preferences and workspace.
-    static let isBeta = Bundle.main.bundleIdentifier?.hasSuffix(".beta") == true
+    /// Only the side-by-side app has a separate workspace and preferences.
+    static let usesBetaProfile = Bundle.main.bundleIdentifier?.hasSuffix(".beta") == true
+    static let profileDirectoryName = usesBetaProfile ? "omux-beta" : "omux"
+
+    /// Both app profiles use the workspace. Keep the previous layout available to diagnostic builds.
+    static let workspaceEnabled = Bundle.main.object(forInfoDictionaryKey: "OmuxWorkspaceEnabled") as? Bool ?? true
 
     static func workspaceURL(in dir: URL) -> URL { dir.appendingPathComponent("workspace.json") }
     static func backupURL(in dir: URL) -> URL { dir.appendingPathComponent("workspace.json.bak") }

@@ -3,7 +3,7 @@ import Combine
 import OmuxHostKit
 import SwiftUI
 
-extension UUID: Identifiable {
+extension UUID: @retroactive Identifiable {
     public var id: UUID { self }
 }
 
@@ -35,10 +35,17 @@ final class Store: ObservableObject {
     static let shared = Store()
 
     @Published var groups: [TabGroup]
+    /// Sessions explicitly opened in the workspace composer, without changing the project's default view.
+    @Published var composerSessions = Set<UUID>()
+    private(set) var gemini: [UUID: GeminiSession] = [:]
     @Published var selectedTabID: UUID? {
         didSet {
             // Deferred: this fires inside the List's selection update.
             guard let id = selectedTabID else { return }
+            if Persistence.workspaceEnabled, HomeState.shared.shown, oldValue == id {
+                RailState.shared.noteSelection(in: self)
+                showStats = false
+            }
             // Going to a session leaves Home, also when it is the session that was selected already.
             if HomeState.shared.shown { HomeState.shared.shown = false }
             if let maximized = maximizedID, maximized != id { maximizedID = nil }
@@ -75,6 +82,8 @@ final class Store: ObservableObject {
     @Published var editingTabID: UUID?
     @Published var editingGroupID: UUID?
     @Published var showQuickSwitcher = false
+    @Published var showConversationSearch = false
+    @Published var conversationJump: ConversationJump?
     @Published var showRecentSessions = false
     /// The statistics page is in place of the session.
     @Published var showStats = false
@@ -91,9 +100,11 @@ final class Store: ObservableObject {
     /// The project a "New Session in Worktree" sheet is open for.
     @Published var newWorktreeGroupID: UUID?
     var newWorktreeProvider: SessionProvider?
+    var newWorktreeDraft: WorkspaceSessionDraft?
     /// The subagent whose transcript the files panel shows.
     @Published var openAgent: AgentRef?
     @Published var openCodexAgent: CodexAgentRef?
+    @Published var openGeminiAgent: (tabID: UUID, id: String)?
     /// A git action in progress per session ("Pushing…"), shown in the Changes tab.
     @Published var gitActivity: [UUID: String] = [:]
     /// One web view per session, kept while the session lives.
@@ -120,6 +131,8 @@ final class Store: ObservableObject {
     private var pendingCommands: [UUID: UUID] = [:]
     /// A worktree setup command to run before a new Codex session's TUI starts.
     private var codexSetup: [UUID: String] = [:]
+    /// Shells ▶ turned into Codex sessions, which go on from the folder's latest conversation.
+    private var codexContinues: Set<UUID> = []
     /// Tabs whose Codex was started again after it updated itself and quit; cleared once its
     /// TUI is up, so a launch that keeps failing isn't retried forever.
     private var codexRelaunched: Set<UUID> = []
@@ -237,7 +250,7 @@ final class Store: ObservableObject {
     /// set up for. A stopped Claude Code session sits in a plain shell, but it is still a Claude
     /// Code session: its history shows, and a message starts it again.
     func transcriptProvider(of tab: TabItem) -> SessionProvider {
-        if let live = runtime[tab.id]?.provider, live == .claude || live == .codex { return live }
+        if let live = runtime[tab.id]?.provider, live.isAgent { return live }
         return group(containing: tab.id).map { tab.resolvedProvider(in: $0) } ?? .shell
     }
 
@@ -487,6 +500,7 @@ final class Store: ObservableObject {
         if let enc = inherited["__CF_USER_TEXT_ENCODING"] { env["__CF_USER_TEXT_ENCODING"] = enc }
         env.merge(cliEnvironment(for: tab.id, path: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")) { $1 }
         if let codexHome = inherited["CODEX_HOME"] { env["CODEX_HOME"] = codexHome }
+        if let geminiHome = inherited["GEMINI_CLI_HOME"] { env["GEMINI_CLI_HOME"] = geminiHome }
         let provider = tab.resolvedProvider(in: group)
         if provider == .codex {
             env["OMUX_CODEX_TOKEN"] = CodexManager.shared.connection(for: tab.id).token
@@ -520,7 +534,16 @@ final class Store: ObservableObject {
             return
         }
 
-        if provider == .codex, command == nil {
+        if provider == .gemini && Persistence.workspaceEnabled {
+            // Setup runs in the visible shell with OMUX_REPO. The separate ACP
+            // process must wait for that shell to report success.
+            if let command, !command.isEmpty {
+                let token = UUID()
+                pendingCommands[tab.id] = token
+                applyStatus(.working, kind: "setup", message: "Setting up the worktree…", children: [], for: tab.id)
+                view.send(txt: Self.geminiSetup(command, token: token) + "\n")
+            } else if selectedTabID == tab.id { prepareGemini(tab.id) }
+        } else if provider == .codex, command == nil {
             startCodex(view, tab: tab, cwd: dir)
         } else if let command = command ?? startupCommand(tab: tab, group: group), !command.isEmpty {
             let token = UUID()
@@ -588,10 +611,98 @@ final class Store: ObservableObject {
         return "\(resume) || \(fresh)"
     }
 
+    func usesGemini(_ id: UUID) -> Bool {
+        guard Persistence.workspaceEnabled, let tab = tab(id), let group = group(containing: id), !group.isRemote else { return false }
+        return tab.resolvedProvider(in: group) == .gemini
+    }
+
+    func releaseIdleGemini(_ id: UUID) -> Bool {
+        guard let session = gemini[id], !session.working, !session.changing, !session.connecting,
+              !isWatching(id) else { return false }
+        gemini.removeValue(forKey: id)?.close()
+        update(id) { $0.agentConnected = false }
+        return true
+    }
+
+    /// Connect only a visible tab. Restoring a workspace must not start a CLI for
+    /// every dormant conversation, or run the provider in a missing project's place.
+    func prepareGemini(_ id: UUID) {
+        guard usesGemini(id), pendingCommands[id] == nil, runtime[id]?.statusKind != "setup", runtime[id]?.exited != true,
+              let tab = tab(id), let group = group(containing: id) else { return }
+        if let existing = gemini[id] {
+            Task { await existing.connect() }
+            return
+        }
+        let folder = configurationFolder(id)
+        guard SessionProvider.gemini.startsAutomatically(in: folder),
+              FileManager.default.fileExists(atPath: folder) else {
+            applyStatus(.error, kind: nil, message: "Choose an existing project folder for Gemini.", children: [], for: id)
+            return
+        }
+        let model = TranscriptModels.shared.model(for: tab, provider: .gemini,
+            claudeFile: { [weak self] in self?.claudeTranscriptURL(for: id) },
+            claudeFolder: { [weak self] in self?.claudeProjectFolderURL(for: id) },
+            codexThread: { [weak self] in self?.tab(id)?.codexThreadID })
+        let preferred = tab.model ?? (group.provider == .gemini ? group.model : nil)
+        let session = GeminiSession(folder: folder, sessionID: tab.geminiSessionID, model: preferred, transcript: model)
+        session.sharedServers = { [weak self] in
+            guard let project = self?.group(containing: id) else { return [] }
+            return SharedMCP.shared.granted(to: .gemini, in: project)
+        }
+        session.onStatus = { [weak self, weak session] state, text in
+            guard let self, let session, self.gemini[id] === session else { return }
+            self.update(id) {
+                $0.provider = .gemini; $0.agentConnected = session.ready; $0.busy = session.working
+            }
+            self.applyStatus(state, kind: state == .blocked ? "permission" : nil, message: text, children: [], for: id)
+        }
+        session.onConversation = { [weak self] conversation, prompt in
+            self?.updateTab(id) {
+                $0.geminiSessionID = conversation
+                if $0.autoName { $0.name = String(prompt.split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " ").prefix(45)) }
+            }
+        }
+        session.onModel = { [weak self] value in self?.updateTab(id) { $0.model = value } }
+        gemini[id] = session
+        objectWillChange.send()
+        Task { await session.connect() }
+    }
+
+    func openGeminiSession(_ recent: RecentSession) {
+        if let existing = allTabs.first(where: { $0.tab.geminiSessionID == recent.id && usesGemini($0.tab.id) }) {
+            selectedTabID = existing.tab.id
+            return
+        }
+        let project: UUID
+        if let group = groups.first(where: { !$0.isRemote && Self.samePath($0.directory, recent.cwd) }) { project = group.id }
+        else {
+            var group = TabGroup(name: (recent.cwd as NSString).lastPathComponent, directory: recent.cwd)
+            group.provider = .gemini; group.command = "gemini"
+            groups.append(group)
+            project = group.id
+        }
+        var tab = TabItem(name: recent.tabName, command: "gemini")
+        tab.provider = .gemini; tab.geminiSessionID = recent.id
+        addSession(tab, to: project)
+    }
+
+    /// Keep interactive sign-in in Gemini CLI, away from transcript storage.
+    func openGeminiCLI(for id: UUID) {
+        guard usesGemini(id), let group = group(containing: id) else { return }
+        var tab = TabItem(name: "Gemini CLI", directory: configurationFolder(id), command: "")
+        tab.provider = .shell
+        addSession(tab, to: group.id, setup: "gemini")
+        TerminalPeek.shared.show(tab.id, store: self)
+    }
+
     private func startCodex(_ view: TermView, tab: TabItem, cwd: String) {
         guard codexStarts[tab.id] == nil else { return }
         let host = group(containing: tab.id).flatMap { $0.isRemote ? $0.host : nil }
         update(tab.id) { $0.busy = true; $0.statusState = .working; $0.statusDetail = "Connecting to Codex…" }
+        // As for Claude Code: ▶ in a shell continues what the folder has, and so does any session
+        // without a conversation when Settings say so. One that another session holds stays with it.
+        let continues = codexContinues.remove(tab.id) != nil || UserDefaults.standard.string(forKey: Prefs.startWithoutHistory) == "continue"
+        let taken = Set(groups.flatMap(\.tabs).filter { $0.id != tab.id }.compactMap(\.codexThreadID))
         codexStarts[tab.id] = Task { [weak self, weak view] in
             defer {
                 if let self, let view, self.terminals[tab.id] === view { self.codexStarts[tab.id] = nil }
@@ -601,10 +712,13 @@ final class Store: ObservableObject {
                 var cwd = cwd
                 // Codex wants the folder's real path: on another machine, "~" is worked out there.
                 if let host, let resolved = try? await RemoteMachines.folders(on: host, in: cwd).get().path { cwd = resolved }
-                let launch = try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID, cwd: cwd, name: tab.name, model: choice.model, effort: choice.effort, host: host)
+                let shared = Persistence.workspaceEnabled && host == nil ? self?.group(containing: tab.id).map { SharedMCP.shared.granted(to: .codex, in: $0) } : nil
+                let launch = try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID, cwd: cwd, name: tab.name, model: choice.model, effort: choice.effort, host: host,
+                                                                           continuing: continues, taken: taken, sharedServers: shared ?? [])
                 try Task.checkCancellation()
                 guard let self, let view, self.terminals[tab.id] === view else { return }
                 self.updateTab(tab.id) { $0.codexThreadID = launch.threadID }
+                CodexManager.shared.refreshTranscript(tab.id)
                 self.save()
                 self.update(tab.id) { $0.agentConnected = true; $0.agentConnectedAt = Date(); $0.busy = false }
                 let setup = self.codexSetup.removeValue(forKey: tab.id)
@@ -617,7 +731,9 @@ final class Store: ObservableObject {
         }
     }
 
-    private func closeCodex(_ id: UUID) {
+    private func closeAgent(_ id: UUID) {
+        pendingCommands[id] = nil
+        gemini.removeValue(forKey: id)?.close()
         codexStarts.removeValue(forKey: id)?.cancel()
         CodexManager.shared.close(id)
     }
@@ -634,6 +750,7 @@ final class Store: ObservableObject {
     /// Interrupts whatever runs in the shell, like Ctrl-C. Sent twice because Claude Code
     /// asks for a second Ctrl-C to exit. The shell itself stays at its prompt.
     func stop(_ id: UUID) {
+        if let session = gemini[id] { session.cancel(); return }
         if runtime[id]?.provider == .codex {
             if codexStarts[id] != nil { kill(id); return }
             Task {
@@ -650,7 +767,7 @@ final class Store: ObservableObject {
 
     /// Force-kills the session's whole process tree; the tab shows as exited.
     func kill(_ id: UUID) {
-        closeCodex(id)
+        closeAgent(id)
         guard let view = terminals[id] else { return }
         killTree(view)
         update(id) { $0.exited = true; $0.statusState = nil; $0.busy = false; $0.agentConnected = false }
@@ -684,6 +801,9 @@ final class Store: ObservableObject {
     /// false when the session isn't running, so nothing was typed.
     @discardableResult
     func sendText(_ text: String, to id: UUID, submit: Bool) -> Bool {
+        if usesGemini(id), !TerminalPeek.shared.tabs.contains(id) {
+            return submit && gemini[id]?.send(text) == true
+        }
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return false }
         view.paste(text)
         if submit {
@@ -730,6 +850,7 @@ final class Store: ObservableObject {
 
     /// Raw keys to the program in the session, such as an arrow key or Return.
     func sendKeys(_ keys: String, to id: UUID) {
+        if usesGemini(id), keys == "\u{1b}", !TerminalPeek.shared.tabs.contains(id) { gemini[id]?.cancel(); return }
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return }
         view.send(txt: keys)
     }
@@ -743,7 +864,13 @@ final class Store: ObservableObject {
     /// (Return would take the highlighted row, e.g. "allow all edits during this session"),
     /// Escape is its "No, and tell Claude what to do differently".
     /// For Codex, `codexApproval` is the request the buttons showed.
-    func answerPermission(_ id: UUID, allow: Bool, codexApproval: CodexApproval? = nil) {
+    func answerPermission(_ id: UUID, allow: Bool, codexApproval: CodexApproval? = nil, geminiApproval: UUID? = nil) {
+        if usesGemini(id) {
+            guard let session = gemini[id], let token = geminiApproval, let request = session.approvals.first, token == request.id else { return }
+            let choice = request.options.first { $0.kind == (allow ? "allow_once" : "reject_once") }
+            if !allow || choice != nil { session.answer(token, option: choice?.id) }
+            return
+        }
         if runtime[id]?.provider == .codex {
             guard let codexApproval else { return }
             Task {
@@ -767,15 +894,92 @@ final class Store: ObservableObject {
         return "y"
     }
 
+    /// Keep the latest measurement even on Home and Statistics. A shortcut can leave
+    /// either screen and open Notes before the window has laid out the session again.
+    var panelFits = true
+    private var panelCrowded: Bool { !panelFits && !HomeState.shared.shown && !showStats }
+
+    private func returnToSession() {
+        if Persistence.workspaceEnabled, HomeState.shared.shown { RailState.shared.noteSelection(in: self) }
+        HomeState.shared.shown = false
+        showStats = false
+    }
+
     /// Shows the right panel on the given tab.
     func showPanel(_ tab: PanelTab) {
-        UserDefaults.standard.set(true, forKey: Prefs.showFiles)
+        if Persistence.workspaceEnabled || tab == .notes { returnToSession() }
+        if Persistence.workspaceEnabled {
+            let inspector = SessionInspector.shared
+            if tab == .changes { inspector.turn = nil }
+            inspector.show(tab)
+        }
         UserDefaults.standard.set(tab.rawValue, forKey: Prefs.panelTab)
+        showPanel()
+    }
+
+    /// Shows the right panel. In a window with no room for it the session list closes, which
+    /// makes the room: asked for by name, the panel is not left out of sight.
+    func showPanel() {
+        if Persistence.workspaceEnabled { SessionInspector.shared.show() }
+        else { UserDefaults.standard.set(true, forKey: Prefs.showFiles) }
+        if panelCrowded { UserDefaults.standard.set(false, forKey: Prefs.showSidebar) }
+    }
+
+    /// The header's button and ⌥⌘F: closes the panel when it is on screen, shows it otherwise.
+    /// Switched on but left out of a narrow window counts as not shown.
+    func togglePanel() {
+        if Persistence.workspaceEnabled {
+            let inspector = SessionInspector.shared
+            let open = inspector.layout.shown(transcript: promptTarget != nil, terminalDefault: UserDefaults.standard.bool(forKey: Prefs.showFiles))
+            if open, !panelCrowded, !HomeState.shared.shown, !showStats { inspector.hide() }
+            else {
+                returnToSession()
+                showPanel()
+            }
+            return
+        }
+        if UserDefaults.standard.bool(forKey: Prefs.showFiles), !panelCrowded {
+            UserDefaults.standard.set(false, forKey: Prefs.showFiles)
+        } else {
+            showPanel()
+        }
+    }
+
+    private func selectAgentSession(_ tabID: UUID) -> Bool {
+        guard let group = group(containing: tabID) else { return false }
+        openGeminiAgent = nil
+        if selectedTabID != tabID || HomeState.shared.shown { selectedTabID = tabID }
+        if Persistence.workspaceEnabled {
+            RailState.shared.noteSelection(in: self)
+            SessionInspector.shared.select(group.id)
+        }
+        return true
     }
 
     func openAgentTranscript(_ agent: SubAgent, in tabID: UUID) {
+        guard selectAgentSession(tabID) else { return }
         openCodexAgent = nil
         openAgent = AgentRef(tabID: tabID, agent: agent)
+        showPanel(.agents)
+    }
+
+    func openAgentTranscript(_ agent: BackgroundAgent, in tabID: UUID) {
+        switch agent {
+        case .claude(let child): openAgentTranscript(child, in: tabID)
+        case .codex(let child): openAgentTranscript(child, in: tabID)
+        case .gemini(let child):
+            guard selectAgentSession(tabID) else { return }
+            openAgent = nil
+            openCodexAgent = nil
+            openGeminiAgent = (tabID, child.id)
+            showPanel(.agents)
+        }
+    }
+
+    func openAgentTranscript(_ agent: CodexAgent, in tabID: UUID) {
+        guard selectAgentSession(tabID) else { return }
+        openAgent = nil
+        openCodexAgent = CodexAgentRef(tabID: tabID, agent: agent)
         showPanel(.agents)
     }
 
@@ -829,6 +1033,7 @@ final class Store: ObservableObject {
 
     /// Re-checks whether the shell has a child process (claude, a build, …).
     func refreshBusy(_ id: UUID) {
+        if usesGemini(id) { return }
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return }
         // A remote session's shell isn't a process here: its agent says so itself when it runs.
         if group(containing: id)?.isRemote == true {
@@ -938,8 +1143,18 @@ final class Store: ObservableObject {
     nonisolated static func showsComposer(_ lines: [String]) -> Bool {
         lines.contains { line in
             let text = line.drop { $0 == " " || $0 == "\u{a0}" }
-            return text.hasPrefix("❯") || text.hasPrefix("›")
+            return (text.hasPrefix("❯") || text.hasPrefix("›")) && !isChoice(text)
         }
+    }
+
+    /// A numbered choice with the cursor on it, "› 1. Try new model": a question Codex asks
+    /// before its input box is there. Text typed at it is lost, and its Return answers.
+    nonisolated static func showsChoice(_ lines: [String]) -> Bool {
+        lines.contains { isChoice($0.drop { $0 == " " || $0 == "\u{a0}" }) }
+    }
+
+    private nonisolated static func isChoice(_ text: Substring) -> Bool {
+        text.range(of: #"^[›❯][ \u{a0}]*\d+\. "#, options: .regularExpression) != nil
     }
 
     private static func hasChildProcess(of pid: pid_t) -> Bool {
@@ -1114,6 +1329,11 @@ final class Store: ObservableObject {
         // Claude Code updates itself in place: a start is a good moment to learn its new models.
         ClaudeModels.shared.refresh()
         guard let loc = location(of: id), pendingCommands[id] == nil else { return }
+        if usesGemini(id) {
+            if runtime[id]?.provider != .gemini || runtime[id]?.exited != false { restart(id) }
+            prepareGemini(id)
+            return
+        }
         // ▶ in a plain shell turns it into an agent session, the one chosen in Settings.
         if groups[loc.group].tabs[loc.tab].resolvedProvider(in: groups[loc.group]) == .shell {
             let agent: SessionProvider = UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? .codex : .claude
@@ -1121,7 +1341,8 @@ final class Store: ObservableObject {
             groups[loc.group].tabs[loc.tab].command = agent.command
             // A folder that already has conversations goes on from its latest one, not from
             // nothing: the project's history outlives the sessions that were closed. One that
-            // another session holds stays with it.
+            // another session holds stays with it. Codex's are looked up as it starts.
+            if agent == .codex { codexContinues.insert(id) }
             if agent == .claude, let folder = runtime[id]?.cwd ?? directory(of: groups[loc.group].tabs[loc.tab]) {
                 let taken = Set(groups.flatMap(\.tabs).filter { $0.id != id }.map(\.claudeSessionID))
                 if let latest = Self.latestClaudeConversation(in: folder, taken: taken) {
@@ -1176,6 +1397,7 @@ final class Store: ObservableObject {
         let raw = (tab.command ?? group.command ?? "").trimmingCharacters(in: .whitespaces)
         if tab.resolvedProvider(in: group) == .shell { return nil }
         guard !raw.isEmpty else { return nil }
+        if Persistence.workspaceEnabled && !group.isRemote && tab.resolvedProvider(in: group) == .gemini { return nil }
         guard tab.resolvedProvider(in: group) == .claude else { return raw }
         let session = tab.claudeSessionID.uuidString.lowercased()
         let exists = Self.claudeSessionExists(session)
@@ -1190,6 +1412,13 @@ final class Store: ObservableObject {
             command += " --effort \(effort)"
         }
         if tab.skipsPermissions(in: group) { command += " --dangerously-skip-permissions" }
+        if Persistence.workspaceEnabled, !group.isRemote, !raw.contains("--strict-mcp-config") {
+            do {
+                if let argument = try SharedMCP.shared.claudeArgument(tab: tab.id, group: group) { command += " " + argument }
+            } catch {
+                Notices.shared.post("Shared MCP unavailable", detail: error.localizedDescription, isError: true)
+            }
+        }
         return Self.bypassIfEnabled(command)
     }
 
@@ -1333,6 +1562,15 @@ final class Store: ObservableObject {
 
     private func handle(_ event: TermEvent, for id: UUID) {
         switch event {
+        case .setupFinished(let token, let success):
+            guard pendingCommands[id] == token, usesGemini(id) else { return }
+            pendingCommands[id] = nil
+            guard success else {
+                applyStatus(.error, kind: "setup", message: "Worktree setup failed. Check the terminal before restarting Gemini.", children: [], for: id)
+                return
+            }
+            applyStatus(.idle, kind: nil, message: nil, children: [], for: id)
+            if selectedTabID == id { prepareGemini(id) }
         case .bell:
             if !isWatching(id) { update(id) { $0.needsAttention = true } }
         case .title(let raw):
@@ -1356,12 +1594,14 @@ final class Store: ObservableObject {
             // The shell is at its prompt again: whatever ran in it is gone.
             refreshBusy(id)
         case .exited:
+            if usesGemini(id) { closeAgent(id) }
             update(id) { $0.exited = true; $0.statusState = nil; $0.statusKind = nil; $0.statusChildren = []; $0.busy = false }
         case .openPath(let path):
             preview(path)
         case .openLink(let url):
             openLink(url, in: id)
         case .status(let state, let kind, let message, let children):
+            if usesGemini(id) { return }
             // Codex also emits terminal OSC status. Its protocol is authoritative, particularly
             // for approval IDs; mixing both can revive stale buttons. Its first idle does say
             // that the TUI has drawn its prompt and takes input.
@@ -1553,18 +1793,20 @@ final class Store: ObservableObject {
     /// The new session's id, or nil when nothing was created right away (worktree sheet, cancelled folder).
     @discardableResult
     func newTab(in groupID: UUID? = nil, command: String? = nil) -> UUID? {
-        guard let gi = groups.firstIndex(where: { $0.id == (groupID ?? selectedGroup?.id) }) ?? groups.indices.first else {
+        let target = groupID ?? (Persistence.workspaceEnabled && HomeState.shared.shown ? workspaceGroup?.id : selectedGroup?.id)
+        guard let gi = groups.firstIndex(where: { $0.id == target }) ?? groups.indices.first else {
             newGroup()
             return nil
         }
         if command != "", groups[gi].useWorktrees {
+            newWorktreeDraft = nil
             newWorktreeProvider = command.map { SessionProvider.infer(command: $0) }
             newWorktreeGroupID = groups[gi].id
             return nil
         }
         let tab = TabItem(name: "Session \(groups[gi].tabs.count + 1)", command: command)
         // An agent needs a project folder; ask for it now rather than opening the shell and waiting.
-        if [.claude, .codex].contains(tab.resolvedProvider(in: groups[gi])), !askFolderIfMissing(groupIndex: gi) { return nil }
+        if tab.resolvedProvider(in: groups[gi]).isAgent, !askFolderIfMissing(groupIndex: gi) { return nil }
         groups[gi].tabs.append(tab)
         groups[gi].isCollapsed = false
         makeTerminal(tab: tab, group: groups[gi])
@@ -1591,6 +1833,12 @@ final class Store: ObservableObject {
         if select { selectedTabID = tab.id }
     }
 
+    nonisolated static func geminiSetup(_ setup: String, token: UUID) -> String {
+        let ok = "printf '\\033]7502;\(token):ok\\007'"
+        let failed = "printf '\\033]7502;\(token):failed\\007'"
+        return afterSetup(setup, ok) + " || " + failed
+    }
+
     /// `command` after `setup`, only if it succeeds. A trailing ";" or "&" can't stand in
     /// front of "&&", and "&" already ends the setup by putting it in the background.
     nonisolated static func afterSetup(_ setup: String, _ command: String?) -> String {
@@ -1603,7 +1851,11 @@ final class Store: ObservableObject {
     }
 
     func closeTab(_ id: UUID) {
-        closeCodex(id)
+        PaneCompose.shared.terminalDrafts[id] = nil
+        if Persistence.workspaceEnabled { SharedMCP.shared.clearLaunchFile(id) }
+        closeAgent(id)
+        if composerSessions.contains(id) { composerSessions.remove(id) }
+        ComposeDrafts.pendingSection[id] = nil
         guard let loc = location(of: id) else { return }
         // Closed here, a remote session is closed there: without this it would run on unseen.
         if let host = groups[loc.group].host, groups[loc.group].isRemote {
@@ -1625,9 +1877,12 @@ final class Store: ObservableObject {
         for key in cliChildren.keys { cliChildren[key]?.remove(id) }
         Notifier.shared.clear(tabID: id)
         Changes.shared.forgetViewed(tab: id)
+        PromptShelf.shared.clear(id)
         browsers.removeValue(forKey: id)?.close()
         if openAgent?.tabID == id { openAgent = nil }
         if openCodexAgent?.tabID == id { openCodexAgent = nil }
+        if openGeminiAgent?.tabID == id { openGeminiAgent = nil }
+        BackgroundAgents.shared.forgetGemini(id)
         groups[loc.group].tabs.remove(at: loc.tab)
         if selectedTabID == id {
             let siblings = groups[loc.group].tabs
@@ -1640,7 +1895,7 @@ final class Store: ObservableObject {
     /// conversation on the session, so coming back to one resumes where it left off; the hand-off
     /// the compose box sends carries what happened meanwhile.
     func switchProvider(_ id: UUID, to provider: SessionProvider, model: String?) {
-        guard location(of: id) != nil, provider == .claude || provider == .codex else { return }
+        guard location(of: id) != nil, provider.isAgent, provider != .gemini || (Persistence.workspaceEnabled && group(containing: id)?.isRemote == false) else { return }
         updateTab(id) {
             $0.provider = provider
             $0.command = provider.command
@@ -1655,13 +1910,14 @@ final class Store: ObservableObject {
         guard let tab = tab(id) else { return false }
         switch provider {
         case .codex: return tab.codexThreadID != nil
+        case .gemini: return tab.geminiSessionID != nil
         case .claude: return Self.claudeSessionExists(tab.claudeSessionID.uuidString.lowercased())
         default: return false
         }
     }
 
     func restart(_ id: UUID) {
-        closeCodex(id)
+        closeAgent(id)
         guard let loc = location(of: id) else { return }
         if let view = terminals.removeValue(forKey: id) {
             killTree(view)
@@ -1805,6 +2061,10 @@ final class Store: ObservableObject {
 
     /// Drops `groupID` at the position of `targetID`.
     func moveGroup(_ groupID: UUID, onto targetID: UUID) {
+        if Persistence.workspaceEnabled {
+            WorkspaceSettings.shared.layout.move(groupID, onto: targetID, groups: groups)
+            return
+        }
         guard groupID != targetID,
               let from = groups.firstIndex(where: { $0.id == groupID }),
               let to = groups.firstIndex(where: { $0.id == targetID }) else { return }
@@ -1851,6 +2111,12 @@ final class Store: ObservableObject {
     }
 
     func moveGroup(_ groupID: UUID, by offset: Int) {
+        if Persistence.workspaceEnabled, UserDefaults.standard.string(forKey: Prefs.sidebarLayout) != "list" {
+            let ordered = WorkspaceSettings.shared.layout.arranged(groups)
+            guard let from = ordered.firstIndex(where: { $0.id == groupID }), ordered.indices.contains(from + offset) else { return }
+            moveGroup(groupID, onto: ordered[from + offset].id)
+            return
+        }
         guard let from = groups.firstIndex(where: { $0.id == groupID }) else { return }
         let to = from + offset
         guard groups.indices.contains(to) else { return }
@@ -1895,6 +2161,8 @@ final class Store: ObservableObject {
         CommandServer.shared.stop()
         save()
         codexStarts.values.forEach { $0.cancel() }
+        for session in gemini.values { session.close() }
+        gemini.removeAll()
         CodexManager.shared.shutdown()
         terminals.values.forEach(killTree)
     }

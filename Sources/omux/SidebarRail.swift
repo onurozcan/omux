@@ -87,7 +87,7 @@ struct ProjectRail: View {
                                 .foregroundStyle(.tertiary)
                                 .frame(width: 30, height: 30)
                                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.primary.opacity(0.14), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-                            if open { Text("Open a folder…").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 0) }
+                            if open { Text("Open folder…").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 0) }
                         }
                         .contentShape(Rectangle())
                     }
@@ -144,8 +144,6 @@ struct ProjectRail: View {
         // A click on the strip's own empty space stays here and doesn't reach the list under it.
         .onTapGesture {}
         .onHover { over in
-            // A good second's rest opens it: a click on a tile is the quick way, and the names
-            // are for when you stop to look.
             hover += 1
             let turn = hover
             if over {
@@ -235,7 +233,7 @@ private struct ProjectMark: View {
         if let picture = ProjectIcons.image(named: group.icon) {
             Image(nsImage: picture).resizable().scaledToFill().clipShape(shape)
         } else {
-            Text(Self.initials(group.name)).font(.system(size: 11, weight: .bold)).foregroundStyle(hue)
+            Text(ProjectIcons.initials(group.name)).font(.system(size: 11, weight: .bold)).foregroundStyle(hue)
         }
     }
 
@@ -252,12 +250,6 @@ private struct ProjectMark: View {
         return hues[Int(sum % UInt32(hues.count))]
     }
 
-    /// "acme-web" → "AW", "infra" → "IN", "My Project" → "MP".
-    static func initials(_ name: String) -> String {
-        let words = name.split { !$0.isLetter && !$0.isNumber }.filter { !$0.isEmpty }
-        let letters = words.count >= 2 ? words.prefix(2).compactMap(\.first).map(String.init).joined() : String(name.filter { $0.isLetter || $0.isNumber }.prefix(2))
-        return letters.isEmpty ? "·" : letters.uppercased()
-    }
 
     /// "1 waiting · 1 failed", or the number of sessions when nothing is going on.
     static func doing(sessions: Int, waiting: Int, failed: Int, working: Int) -> String {
@@ -332,10 +324,18 @@ final class RailState: ObservableObject {
     /// launches, so coming back to a project comes back to where you were in it.
     private var last: [String: String] = UserDefaults.standard.dictionary(forKey: RailState.lastKey) as? [String: String] ?? [:]
 
+    /// Project-level views follow the rail even when the project has no session to select.
+    func shownGroup(in groups: [TabGroup], selected: @autoclosure () -> TabGroup?) -> TabGroup? {
+        groups.first { $0.id == shownGroupID } ?? selected() ?? groups.first
+    }
+
     /// The selection moved: its project is the one on show, and it is that project's last session.
     func noteSelection(in store: Store) {
         guard let tab = store.selectedTabID, let group = store.selectedGroup else { return }
-        shownGroupID = group.id
+        if shownGroupID != group.id { shownGroupID = group.id }
+        if Persistence.workspaceEnabled, WorkspaceSettings.shared.layout.recent.first != tab {
+            WorkspaceSettings.shared.layout.visit(tab)
+        }
         guard last[group.id.uuidString] != tab.uuidString else { return }
         last[group.id.uuidString] = tab.uuidString
         UserDefaults.standard.set(last, forKey: Self.lastKey)
@@ -406,11 +406,19 @@ struct StandaloneRail: View {
                 // Whatever misses the strip lands here, not on the session behind it.
                 Color.black.opacity(0.001).onTapGesture { state.open = false }
             }
-            ProjectRail(shownID: state.shownGroupID ?? store.selectedGroup?.id, theme: theme, open: $state.open) { group in
-                state.show(group, in: store)
-                state.open = false
-                // A project with no sessions has nothing to put in the tabs: its list opens.
-                if group.tabs.isEmpty { reveal() }
+            if Persistence.workspaceEnabled {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.workspaceHeader(WorkspaceStyle.navigation).frame(width: WorkspaceStyle.railWidth)
+                    WorkspaceRail()
+                    WorkspaceFooter(theme: theme, compact: true).frame(width: WorkspaceStyle.railWidth)
+                }.frame(width: WorkspaceStyle.railWidth, alignment: .leading)
+            } else {
+                let shown = state.shownGroup(in: store.groups, selected: store.selectedGroup)
+                ProjectRail(shownID: shown?.id, theme: theme, open: $state.open) { group in
+                    state.show(group, in: store)
+                    state.open = false
+                    if group.tabs.isEmpty { reveal() }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

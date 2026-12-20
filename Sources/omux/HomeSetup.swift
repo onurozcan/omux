@@ -53,37 +53,46 @@ struct HomeSetupCard: View {
         return text.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(text) || $0.detail.localizedCaseInsensitiveContains(text) }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(sections) { section in
-                    let chosen = section.kind == self.section?.kind
-                    Button { kind = section.kind } label: {
-                        HStack(spacing: 5) {
-                            Text(section.title).font(.system(size: 11.5, weight: chosen ? .semibold : .regular))
-                            Text("\(section.items.count)").font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8).frame(height: 22)
-                        .background(.primary.opacity(chosen ? 0.12 : 0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .contentShape(Rectangle())
+    private var categories: some View {
+        HStack(spacing: 4) {
+            ForEach(sections) { section in
+                let chosen = section.kind == self.section?.kind
+                Button { kind = section.kind } label: {
+                    HStack(spacing: 5) {
+                        Text(section.title).font(.system(size: 11.5, weight: chosen ? .semibold : .regular))
+                        Text("\(section.items.count)").font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).frame(height: 22)
+                    .background(.primary.opacity(chosen ? 0.12 : 0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 6)
+            if !(setup.codex ?? []).isEmpty {
+                ForEach([false, true], id: \.self) { isCodex in
+                    Button { codex = isCodex } label: {
+                        ProviderLogo(provider: isCodex ? .codex : .claude, size: 12)
+                            .foregroundStyle(showsCodex == isCodex ? .primary : .tertiary)
+                            .frame(width: 24, height: 22)
+                            .background(.primary.opacity(showsCodex == isCodex ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                }
-                Spacer(minLength: 6)
-                if !(setup.codex ?? []).isEmpty {
-                    ForEach([false, true], id: \.self) { isCodex in
-                        Button { codex = isCodex } label: {
-                            ProviderLogo(provider: isCodex ? .codex : .claude, size: 12)
-                                .foregroundStyle(showsCodex == isCodex ? .primary : .tertiary)
-                                .frame(width: 24, height: 22)
-                                .background(.primary.opacity(showsCodex == isCodex ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(isCodex ? "What Codex has" : "What Claude Code has")
-                    }
+                    .help(isCodex ? "What Codex has" : "What Claude Code has")
                 }
             }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if Persistence.workspaceEnabled {
+                ViewThatFits(in: .horizontal) {
+                    categories
+                    ScrollView(.horizontal, showsIndicators: false) { categories.fixedSize() }
+                }
+            } else { categories }
             if (section?.items.count ?? 0) > 8 {
                 TextField("Filter", text: $query).textFieldStyle(.plain).font(.system(size: 11.5))
                     .padding(.horizontal, 8).frame(height: 24)

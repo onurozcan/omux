@@ -66,6 +66,20 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(m.blocks.filter { $0.kind == .user }.map(\.text), ["first", "second, never confirmed"])
     }
 
+    func testHistoryBatchMatchesQueuedPromptsOnceAndDiscardsOnlyExpiredOnes() {
+        let model = SessionTranscript(tab: TabItem(name: "history"), provider: .claude, claudeFile: { nil }, codexThread: { nil })
+        model.ingest([
+            object(#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T19:20:00Z","content":"stale"}"#),
+            object(#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T19:46:54Z","content":"same"}"#),
+            object(#"{"type":"user","timestamp":"2026-11-13T19:46:55Z","message":{"role":"user","content":"same"}}"#),
+            object(#"{"type":"user","timestamp":"2026-11-13T19:46:56Z","message":{"role":"user","content":"same"}}"#),
+            object(#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-13T19:46:57Z","content":"last"}"#)
+        ])
+        let prompts = model.blocks.filter { $0.kind == .user }
+        XCTAssertEqual(prompts.map(\.text), ["stale", "same", "same", "last"])
+        XCTAssertEqual(prompts.map(\.pending), [.removed, nil, nil, .queued])
+    }
+
     private func claude() -> SessionTranscript {
         SessionTranscript(tab: TabItem(name: "t"), provider: .claude, claudeFile: { nil }, codexThread: { nil })
     }
@@ -246,6 +260,21 @@ final class TranscriptTests: XCTestCase {
         return file
     }
 
+    func testClaudeReadsTheReplyAfterALargeInlineImage() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let data = String(repeating: "A", count: 3_288_856)
+        let image = #"{"type":"image","source":{"type":"base64","media_type":"image/png","data":"\#(data)"}}"#
+        let prompt = #"{"type":"user","message":{"role":"user","content":[\#(image),{"type":"text","text":"Describe this"}]}}"#
+        let reply = #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Ready"}]}}"#
+        try "\(prompt)\n\(reply)\n".write(to: path, atomically: true, encoding: .utf8)
+        let model = SessionTranscript(tabID: UUID(), provider: .claude, claudeFile: { path }, codexThread: { nil })
+        model.resume()
+        defer { model.pause() }
+        for _ in 0..<200 where !model.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.blocks.map(\.text), ["Describe this", "Ready"])
+    }
+
     func testImagePathsInPromptsBecomeThumbnails() throws {
         let file = try pngFile()
         let m = model()
@@ -308,6 +337,8 @@ final class TranscriptTests: XCTestCase {
         var handler: ((CodexTranscriptEvent) -> Void)?
         /// How many times the transcript has read the thread.
         var reads = 0
+        var connected = true
+        func isConnected(_ tabID: UUID) -> Bool { connected }
         func listen(_ tabID: UUID, _ handler: ((CodexTranscriptEvent) -> Void)?) { self.handler = handler }
         func transcriptItems(threadID: String, tabID: UUID) async throws -> [[String: Any]] { reads += 1; return items }
     }
@@ -321,6 +352,78 @@ final class TranscriptTests: XCTestCase {
         let reads = codex.reads
         codex.handler?(event)
         for _ in 0..<300 where codex.reads == reads { try await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    func testCodexChildRemainsWithTheOriginalPromptWithoutAddingMessages() async throws {
+        let codex = FakeCodex()
+        codex.items = [
+            codexItem("userMessage", "Check the project"),
+            ["type": "subAgentActivity", "agentThreadId": "worker", "kind": "started"],
+            ["type": "collabAgentToolCall", "receiverThreadIds": ["worker", "reviewer"]],
+            codexItem("agentMessage", "Checking"),
+            codexItem("userMessage", "Continue"),
+            ["type": "subAgentActivity", "agentThreadId": "worker", "kind": "completed"]
+        ]
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        for _ in 0..<300 where !m.loaded { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.blocks.map(\.text), ["Check the project", "Checking", "Continue"])
+        XCTAssertEqual(m.blocks.map(\.agentIDs), [["worker", "reviewer"], [], []])
+    }
+
+    func testCodexRefreshKeepsManagementCardsAndPendingDrafts() async throws {
+        let codex = FakeCodex()
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        for _ in 0..<300 where !m.loaded { try await Task.sleep(nanoseconds: 10_000_000) }
+        var overview = AgentConfig.Overview(title: "Skills", summary: "Local", rows: [], command: "/skills", kind: "skills")
+        let id = m.show(overview)
+        let settled = m.version
+        try await read(codex)
+        XCTAssertEqual(m.version, settled)
+        XCTAssertEqual(m.blocks.first?.info, overview)
+        m.echo("Review", queued: false)
+        m.note("Settings updated")
+        let another = m.show(overview)
+        try await read(codex)
+        XCTAssertEqual(m.blocks.map(\.kind), [.info, .user, .note, .info])
+        XCTAssertTrue(m.blocks.contains(where: \.isWaiting))
+        overview.summary = "Updated"
+        m.update(info: id, with: overview)
+        codex.items = [codexItem("userMessage", "Review"), codexItem("agentMessage", "Done")]
+        try await read(codex, .turn(completed: true))
+        XCTAssertEqual(m.blocks.map(\.kind), [.info, .user, .note, .info, .assistant])
+        XCTAssertEqual(m.blocks.map(\.id), [0, 1, 2, 3, 4])
+        XCTAssertEqual(m.blocks.first?.info?.summary, "Updated")
+        XCTAssertEqual(m.blocks.last(where: { $0.kind == .info })?.id, another)
+        XCTAssertFalse(m.blocks.contains(where: \.isWaiting))
+    }
+
+    /// A stopped Codex session shows its last conversation, and a prompt sent into it stays in
+    /// view until the thread lists it: the earlier prompts in the first read aren't it.
+    func testAStoppedCodexSessionShowsItsConversationAndKeepsTheNewPrompt() async throws {
+        let codex = FakeCodex()
+        codex.connected = false
+        codex.items = [codexItem("userMessage", "one"), codexItem("agentMessage", "1"), codexItem("userMessage", "two"), codexItem("agentMessage", "2")]
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        m.echo("three", queued: false)
+        for _ in 0..<300 where m.blocks.count < 5 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.blocks.map(\.text), ["one", "1", "two", "2", "three"])
+        XCTAssertNotNil(m.blocks.last?.pending)
+
+        codex.connected = true
+        codex.items.append(codexItem("userMessage", "three"))
+        try await read(codex)
+        for _ in 0..<300 where m.blocks.last?.pending != nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.blocks.map(\.text), ["one", "1", "two", "2", "three"])
+    }
+
+    /// The first read of a thread can already list the prompt just sent.
+    func testAPromptInTheFirstCodexReadShowsOnce() async throws {
+        let codex = FakeCodex()
+        codex.items = [codexItem("userMessage", "one"), codexItem("agentMessage", "1"), codexItem("userMessage", "two")]
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        m.echo("two", queued: false)
+        for _ in 0..<300 where m.blocks.count < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.blocks.map(\.text), ["one", "1", "two"])
     }
 
     /// A Codex read rebuilds every block from the thread's items, and a rebuilt block starts at

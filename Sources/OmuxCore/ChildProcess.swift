@@ -17,7 +17,7 @@ public enum ChildProcess {
     /// Runs `process`, set up but for its output, and waits. Past `timeout` seconds it is
     /// terminated, killed if it ignores that, and the result is a failure saying so.
     /// `mergingErrors` sends standard error into `out`, interleaved as printed.
-    public static func run(_ process: Process, timeout: TimeInterval? = nil, mergingErrors: Bool = false) -> Output {
+    public static func run(_ process: Process, timeout: TimeInterval? = nil, mergingErrors: Bool = false, onChunk: (@Sendable (Data) -> Void)? = nil) -> Output {
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = mergingErrors ? outPipe : errPipe
@@ -27,7 +27,7 @@ public enum ChildProcess {
         // Both pipes are read while it runs: a full pipe would otherwise block it for good
         // (a chatty commit hook fills 64 KB fast).
         let reading = DispatchGroup()
-        let readers = [Reader(outPipe, group: reading)] + (mergingErrors ? [] : [Reader(errPipe, group: reading)])
+        let readers = [Reader(outPipe, group: reading, onChunk: onChunk)] + (mergingErrors ? [] : [Reader(errPipe, group: reading, onChunk: onChunk)])
         let timedOut = exited.wait(timeout: timeout.map { .now() + $0 } ?? .distantFuture) == .timedOut
         if timedOut {
             if process.isRunning { process.terminate() }
@@ -53,7 +53,7 @@ public enum ChildProcess {
         private var collected = Data()
         private let source: DispatchSourceRead
 
-        init(_ pipe: Pipe, group: DispatchGroup) {
+        init(_ pipe: Pipe, group: DispatchGroup, onChunk: (@Sendable (Data) -> Void)?) {
             let fd = pipe.fileHandleForReading.fileDescriptor
             source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .utility))
             group.enter()
@@ -62,6 +62,7 @@ public enum ChildProcess {
                 let n = read(fd, &buffer, buffer.count)
                 if n > 0 {
                     lock.withLock { collected.append(buffer, count: n) }
+                    onChunk?(Data(buffer.prefix(n)))
                 } else if n == 0 || (errno != EINTR && errno != EAGAIN) {
                     source.cancel()
                 }

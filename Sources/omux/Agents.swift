@@ -301,8 +301,7 @@ struct AgentDot: View {
     }
 }
 
-/// Indented rows under a session in the sidebar: every agent of the selected session,
-/// and agents that need you in any session.
+/// Keep running children visible when another session is selected.
 struct AgentRows: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var monitor = AgentMonitor.shared
@@ -312,7 +311,7 @@ struct AgentRows: View {
 
     var body: some View {
         let all = monitor.agents[tabID] ?? []
-        let visible = selected ? all : all.filter(\.blocked)
+        let visible = selected ? all : all.filter { !$0.finished }
         if !visible.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(showAll ? visible : Array(visible.prefix(3))) { agent in

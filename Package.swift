@@ -39,7 +39,8 @@ targets += [
         // build.sh embeds Sparkle.framework in the app bundle; the binary finds it there.
         linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     ),
-    .testTarget(name: "omuxTests", dependencies: ["omux", "OmuxCore"]),
+    // Tests launch the fixture directly from disk using #filePath.
+    .testTarget(name: "omuxTests", dependencies: ["omux", "OmuxCore"], exclude: ["Fixtures"]),
 ]
 #endif
 

@@ -52,7 +52,7 @@ struct StatsView: View {
             }
             .clipped()
         }
-        .background(Color(nsColor: theme.background))
+        .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.background))
         .onAppear { model.reload() }
         .onExitCommand { store.showStats = false }
         .sheet(isPresented: $sharing) { ShareReportSheet(model: model) }
@@ -108,9 +108,9 @@ struct StatsView: View {
         .font(.system(size: 11))
         .padding(.horizontal, 8)
         .padding(.leading, showSidebar ? 0 : sidebarLayout == "rail" ? 68 - ProjectRail.width : 68)
-        .frame(height: 28)
+        .frame(height: Persistence.workspaceEnabled ? WorkspaceStyle.headerHeight : 28)
         .actsAsTitleBar()
-        .background(Color(nsColor: theme.chrome))
+        .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.chrome))
         .overlay(alignment: .bottom) { Hairline() }
     }
 

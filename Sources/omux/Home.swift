@@ -20,6 +20,20 @@ final class HomeState: ObservableObject {
     static let shared = HomeState()
     /// Home is on show in place of the session.
     @Published var shown = false
+    @Published var page = WorkspacePage.workspace
+    @Published var workflow: [UUID: UUID] = [:]
+    @Published var step: UUID?
+    @Published var editingLayout = false
+    // Keep the decoded layout in memory throughout drags and window resizes.
+    @Published var layout = UserDefaults.standard.data(forKey: "homeLayout.v1").map(HomeLayout.load) ?? .workspace {
+        didSet {
+            if let data = try? JSONEncoder().encode(layout) { UserDefaults.standard.set(data, forKey: "homeLayout.v1") }
+        }
+    }
+    @Published var briefing = false
+    // Keep unsent text per project without publishing each keystroke through the window.
+    var drafts: [UUID: String] = [:]
+    var draftProviders: [UUID: SessionProvider] = [:]
     @Published private(set) var todos: [HomeTodo] = HomeState.load() {
         didSet { if let data = try? JSONEncoder().encode(todos) { UserDefaults.standard.set(data, forKey: Self.key) } }
     }
@@ -80,12 +94,12 @@ final class HomeState: ObservableObject {
 
     /// Reads the week's conversations again, at most once a minute.
     func refreshStats(store: Store) {
+        if let statsRead, Date().timeIntervalSince(statsRead) < 60 { return }
+        statsRead = Date()
         Task.detached(priority: .utility) {
             let setup = HomeSetup.read()
             await MainActor.run { self.setup = setup }
         }
-        if let statsRead, Date().timeIntervalSince(statsRead) < 60 { return }
-        statsRead = Date()
         let folders = store.groups.compactMap { group in
             group.directory.map { (name: group.name, path: (($0 as NSString).expandingTildeInPath as NSString).standardizingPath) }
         }
@@ -391,9 +405,76 @@ struct HomeView: View {
         sessions.filter { $0.rt.statusState == .working }
     }
 
+    @ViewBuilder var body: some View {
+        if Persistence.workspaceEnabled { dashboard } else { originalHome }
+    }
+
+    private var dashboard: some View {
+        GeometryReader { geometry in
+            let inset = WorkspaceStyle.gutter(geometry.size.width)
+            let width = max(230, min(WorkspaceStyle.maxWidth, geometry.size.width) - inset * 2)
+            ScrollView {
+                VStack(alignment: .leading, spacing: min(34, inset * 0.72)) {
+                    WorkspaceHero(project: nil, width: width, inset: inset)
+                    if let notice = home.notice {
+                        Text(notice).font(.callout).foregroundStyle(Palette.needs)
+                    }
+                    HomeBoard(width: width, editing: $home.editingLayout, layout: $home.layout) { card in
+                        dashboardCard(card)
+                    }
+                }
+                .frame(width: width, alignment: .leading)
+                .padding(.bottom, 22)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background(WorkspaceStyle.background)
+    }
+
+    @ViewBuilder private func dashboardCard(_ card: HomeWidget) -> some View {
+        Group {
+            switch card {
+            case .waiting: WorkspaceActivity(section: .inbox)
+            case .working: WorkspaceActivity(section: .agents)
+            case .todos: todo
+            case .workflows: HomeWorkflows()
+            case .pulls: pullRequests
+            case .projects: projectsTile
+            case .week: weekTile
+            case .limits: limits
+            case .models: modelsTile
+            case .tools:
+                if home.setup != nil { tools }
+                else {
+                    HomeCard(title: card.title, icon: card.icon, count: 0, tint: .secondary) {
+                        HomeEmpty(text: "Loading tools…")
+                    }
+                }
+            case .today:
+                HomeCard(title: card.title, icon: card.icon, count: 0, tint: Palette.working) {
+                    HStack(spacing: 14) {
+                        metric("Prompts", value: home.stats.map { String($0.today.prompts) })
+                        Hairline(vertical: true).frame(height: 38)
+                        metric("Tokens written", value: home.stats.map { HomeStats.compact($0.today.tokens) })
+                    }
+                }
+            }
+        }.onAppear {
+            // Conversation statistics can involve thousands of files. Wait for a visible widget.
+            if [.tools, .today, .week, .models, .projects].contains(card) { home.refreshStats(store: store) }
+        }
+    }
+
+    private func metric(_ name: String, value: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value ?? "–").font(.system(size: 26, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// A bento box: tiles of different widths on a grid of four columns, two on a narrow window
     /// and one in a sliver, each row as tall as its tallest tile.
-    var body: some View {
+    private var originalHome: some View {
         GeometryReader { geo in
             let inner = max(min(geo.size.width, 1296) - 56, 240)
             let columns = inner >= 880 ? 4 : inner >= 520 ? 2 : 1
@@ -464,7 +545,7 @@ struct HomeView: View {
     private var needsYou: some View {
         HomeCard(title: "Needs you", icon: "bell", count: waiting.count, tint: Palette.needs) {
             if waiting.isEmpty {
-                HomeEmpty(text: "No session is waiting. A permission, a question or a finished turn shows here.")
+                HomeEmpty(text: Persistence.workspaceEnabled ? "All caught up. No sessions need a response." : "No session is waiting. A permission, a question or a finished turn shows here.")
             } else {
                 // Past six sessions the list scrolls in its tile, so one busy morning doesn't push the rest off the page.
                 ScrollView {
@@ -474,6 +555,7 @@ struct HomeView: View {
                         }
                     }
                 }
+                .frame(height: Persistence.workspaceEnabled ? min(300, CGFloat(waiting.count) * 52) : nil)
                 .frame(maxHeight: 300)
                 .scrollBounceBehavior(.basedOnSize)
             }
@@ -535,8 +617,12 @@ struct HomeView: View {
     }
 
     private var weekTile: some View {
-        HomeCard(title: "This week", icon: "chart.bar", count: 0, tint: .secondary) {
+        HomeCard(title: Persistence.workspaceEnabled ? "Tokens written · Last 7 days" : "This week", icon: "chart.bar", count: 0, tint: .secondary) {
             if let stats = home.stats {
+                if Persistence.workspaceEnabled {
+                    Text("\(stats.weekPrompts) prompts · \(HomeStats.compact(stats.weekTokens)) tokens")
+                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                }
                 let top = max(stats.days.map(\.tokens).max() ?? 0, 1)
                 HStack(alignment: .bottom, spacing: 8) {
                     ForEach(stats.days) { day in
@@ -791,17 +877,19 @@ struct HomeCard<Content: View>: View {
             .padding(.bottom, 4)
             content()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(Persistence.workspaceEnabled ? 14 : 16)
+        .frame(maxWidth: .infinity, maxHeight: Persistence.workspaceEnabled ? nil : .infinity, alignment: .topLeading)
         .bentoTile()
     }
 }
 
 extension View {
     /// A tile's surface: a faint fill, lighter at its top, inside a hairline.
-    func bentoTile(tint: Color? = nil) -> some View {
+    @ViewBuilder func bentoTile(tint: Color? = nil) -> some View {
+        if Persistence.workspaceEnabled { workspacePanel() }
+        else {
         let shape = RoundedRectangle(cornerRadius: Bento.radius, style: .continuous)
-        return background {
+        background {
             ZStack {
                 shape.fill(.primary.opacity(0.045))
                 if let tint { shape.fill(LinearGradient(colors: [tint.opacity(0.2), tint.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing)) }
@@ -809,6 +897,7 @@ extension View {
             }
         }
         .overlay(shape.strokeBorder((tint ?? .primary).opacity(tint == nil ? 0.09 : 0.22)))
+        }
     }
 }
 
@@ -857,3 +946,51 @@ private struct HomeEmpty: View {
     }
 }
 
+
+private struct HomeWorkflows: View {
+    @EnvironmentObject private var store: Store
+    @ObservedObject private var hub = FlowHub.shared
+    var body: some View {
+        HomeCard(title: "Workflows", icon: "point.3.connected.trianglepath.dotted", count: hub.flows.count, tint: Palette.agent) {
+            if hub.flows.isEmpty {
+                Button("Create a workflow") { store.browse(.workflows) }.buttonStyle(PromptButtonStyle())
+            }
+            ForEach(hub.flows.suffix(4).reversed()) { flow in
+                Button {
+                    if let group = store.groups.first(where: { $0.id == flow.project }) {
+                        store.browse(.canvas, in: group, flow: flow.id)
+                    } else { hub.selected = flow.id; hub.show() }
+                } label: {
+                    VStack(spacing: 7) {
+                        HStack {
+                            Text(flow.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            Spacer()
+                            Text(status(flow)).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
+                        }
+                        HStack(spacing: 2) {
+                            ForEach(flow.steps) { step in
+                                Capsule().fill(step.phase.color.opacity(step.phase == .backlog ? 0.35 : 0.85))
+                                    .frame(height: 4).help(step.name + " · " + step.phase.rawValue)
+                            }
+                        }
+                    }.padding(.vertical, 5).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+    private func status(_ flow: Flow) -> String {
+        for phase in [FlowPhase.failed, .review, .running, .queued, .backlog, .done] {
+            let n = flow.steps.filter { $0.phase == phase }.count
+            if n > 0 {
+                switch phase {
+                case .backlog: return "\(n) in backlog"
+                case .review: return "\(n) in review"
+                case .failed: return "\(n) failed"
+                default: return "\(n) " + phase.rawValue.lowercased()
+                }
+            }
+        }
+        return "No tasks"
+    }
+}

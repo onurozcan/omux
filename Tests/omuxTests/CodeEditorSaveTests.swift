@@ -34,7 +34,6 @@ final class CodeEditorSaveTests: XCTestCase {
         let coordinator = CodeEditorView.Coordinator(document: document) { _ in }
         let recorder = Recorder(coordinator)
         let config = WKWebViewConfiguration()
-        config.processPool = OmuxWebKit.pool
         config.userContentController.add(recorder, name: "omux")
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
         view.navigationDelegate = coordinator

@@ -149,8 +149,14 @@ public final class SessionHost: @unchecked Sendable {
             session.process = try PtyProcess(
                 executable: executable, arguments: Array(command.dropFirst()), environment: environment, directory: directory,
                 size: .init(columns: request.columns, rows: request.rows),
-                onOutput: { [weak self] data in self?.queue.async { self?.printed(data, by: id) } },
-                onExit: { [weak self] code in self?.queue.async { self?.ended(id, code: code) } })
+                onOutput: { [weak self, id] data in
+                    guard let self else { return }
+                    queue.async { self.printed(data, by: id) }
+                },
+                onExit: { [weak self, id] code in
+                    guard let self else { return }
+                    queue.async { self.ended(id, code: code) }
+                })
         } catch {
             return .failed(reason: "Couldn't start \(command[0]): \(error)")
         }

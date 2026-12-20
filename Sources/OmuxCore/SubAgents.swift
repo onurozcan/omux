@@ -34,7 +34,7 @@ public struct SubAgent: Identifiable, Equatable {
 /// The file work behind AgentMonitor. Used only on the monitor's queue.
 /// Only ever used on AgentMonitor's serial queue.
 public final class AgentScanner: @unchecked Sendable {
-    public struct Session {
+    public struct Session: Sendable {
         public let tab: UUID
         public let session: String
         public let active: Bool

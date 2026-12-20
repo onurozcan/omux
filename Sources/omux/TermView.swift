@@ -8,6 +8,8 @@ enum TermEvent {
     case title(String)
     case directory(String?)
     case exited
+    /// OSC 7502 acknowledges one worktree setup in this specific shell.
+    case setupFinished(UUID, success: Bool)
     /// OSC 7501: the root record's state, kind and message, plus every other record.
     case status(TabRuntime.StatusState?, kind: String?, message: String?, children: [TabRuntime.StatusChild])
     /// ⌘-click on a file path in the output.
@@ -88,6 +90,13 @@ final class TermView: LocalProcessTerminalView {
         registerForDraggedTypes([.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
         // Observed, not handled, so SwiftTerm keeps drawing OSC 9;4 progress itself.
         oscObservation = observeOscEvents { [weak self] event in
+            if event.code == 7502 {
+                let parts = String(decoding: event.payload, as: UTF8.self).split(separator: ":")
+                guard parts.count == 2, let token = UUID(uuidString: String(parts[0])) else { return }
+                let success = parts[1] == "ok"
+                Task { @MainActor in self?.emit(.setupFinished(token, success: success)) }
+                return
+            }
             guard let note = Self.notification(code: event.code, payload: event.payload) else { return }
             Task { @MainActor in self?.emit(.notification(title: note.title, body: note.body)) }
         }

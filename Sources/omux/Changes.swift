@@ -49,6 +49,7 @@ final class Changes: ObservableObject {
     @Published private(set) var baseName = "HEAD"
     /// Review notes per session, until they're sent.
     @Published var notes: [UUID: [DiffNote]] = [:]
+    @Published var workflowFindings: [UUID: [String: String]] = [:]
     /// Files marked as viewed per session, by path, with `ViewedMarks.signature` at the time.
     /// Kept across relaunches, and only for files still listed.
     @Published private(set) var viewed: [UUID: [String: String]] = Changes.loadViewed()
@@ -85,11 +86,11 @@ final class Changes: ObservableObject {
     }
 
     private func detectRepo(_ dir: String) {
-        Task.detached {
+        Task.detached { [weak self] in
             let inRepo = Git.topLevel(dir) != nil
             let gitDir = inRepo ? Git.gitDirectory(dir) : nil
-            await MainActor.run {
-                guard self.dir == dir, inRepo, !self.isRepo else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.dir == dir, inRepo, !self.isRepo else { return }
                 self.isRepo = true
                 // A folder on another machine tells nothing when it changes: look every few
                 // seconds while its session is the one in view.
@@ -310,6 +311,7 @@ struct ChangesPanel: View {
     @State private var selected: String?
     @FocusState private var listFocused: Bool
     @State private var lines: [DiffLine] = []
+    @State private var request = UUID()
     @State private var editing: Int?
     @State private var draft = ""
 
@@ -365,10 +367,14 @@ struct ChangesPanel: View {
     }
 
     private func reload() {
-        guard let file else { lines = []; return }
+        let token = UUID()
+        request = token
+        let tab = changes.tabID
+        lines = []
+        guard let file else { return }
         Task {
             let result = await changes.diff(for: file)
-            if file.path == selected { lines = result }
+            if request == token, file.path == selected, changes.tabID == tab { lines = result }
         }
     }
 
@@ -397,13 +403,33 @@ struct ChangesPanel: View {
                         if let note = notes.first(where: { $0.path == selected && $0.lineIndex == line.index }), editing != line.index {
                             noteBubble(note, line: line)
                         }
+                        if Persistence.workspaceEnabled, let id = store.selectedTabID, let selected, let number = line.newNumber,
+                           let finding = changes.workflowFindings[id]?["\(selected):\(number)"] {
+                            Label(finding, systemImage: "sparkles").font(.callout).textSelection(.enabled)
+                                .padding(8).background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        }
                         if editing == line.index { editor(line) }
                     }
                 }
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if Persistence.workspaceEnabled, let target = store.promptTarget, changes.tabID == target,
+               let path = file?.path, !lines.isEmpty {
+                AddContextButton(target: target, title: "Add diff to prompt", context: .diff(path: path, patch: Self.patch(lines)))
+            }
         }
+    }
+
+    static func patch(_ lines: [DiffLine]) -> String {
+        lines.map { line in
+            switch line.kind {
+            case .added: return "+" + line.text
+            case .removed: return "-" + line.text
+            case .context: return " " + line.text
+            case .hunk, .info: return line.text
+            }
+        }.joined(separator: "\n")
     }
 
     private var wholeFileNew: Bool { file?.status == .added || file?.status == .untracked }

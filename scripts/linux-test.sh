@@ -14,11 +14,14 @@ if ! docker info >/dev/null 2>&1; then
   colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --mount-type virtiofs >/dev/null
 fi
 
-# The image CI uses, and a build folder of its own beside the Mac's .build.
-run() { docker run --rm ${TTY:+-it} -v "$PWD":/src -w /src swift:6.2 "$@"; }
-# On Linux the package has no dependencies, so SwiftPM there deletes Package.resolved, which
-# the Mac build needs as it is. Put it back whatever happens.
-trap 'git checkout -q -- Package.resolved 2>/dev/null || true' EXIT
+# Linux SwiftPM removes Package.resolved. Only mount the source inputs and a separate cache
+# so the Mac's lockfile, including any local edits, stays untouched.
+run() {
+  mkdir -p .build-linux
+  docker run --rm ${TTY:+-it} -w /src \
+    -v "$PWD/Package.swift:/src/Package.swift:ro" -v "$PWD/Sources:/src/Sources:ro" -v "$PWD/Tests:/src/Tests:ro" \
+    -v "$PWD/.build-linux:/src/.build-linux" swift:6.2 "$@"
+}
 case "${1:-test}" in
   build) run swift build --scratch-path .build-linux ;;
   shell) TTY=1 run bash ;;

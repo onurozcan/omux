@@ -1,19 +1,25 @@
 import SwiftUI
 
-struct CodexAgents: View {
+struct SessionAgents: View {
     @EnvironmentObject var store: Store
-    @ObservedObject private var manager = CodexManager.shared
+    @ObservedObject private var manager = BackgroundAgents.shared
     let tabID: UUID
     var compact = false
+    var activeOnly = false
     @State private var open = false
 
-    private var agents: [CodexAgent] { manager.agents[tabID] ?? [] }
+    private var agents: [BackgroundAgent] {
+        let agents = manager.forSession(tabID, in: store)
+        let running = agents.filter { !$0.finished }
+        return activeOnly ? running : running + agents.reversed().filter(\.finished)
+    }
 
     var body: some View {
         if !agents.isEmpty {
             if compact {
+                let count = agents.filter { !$0.finished }.count
                 Button { open.toggle() } label: {
-                    Label("\(agents.filter { !$0.finished }.count) agents", systemImage: "person.2")
+                    Label(count == 1 ? "1 agent" : "\(count) agents", systemImage: "person.2")
                 }
                 .popover(isPresented: $open) { rows.padding(10).frame(width: 320) }
             } else { rows }
@@ -24,20 +30,20 @@ struct CodexAgents: View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(agents) { agent in
                 Button {
-                    store.openAgent = nil
-                    store.openCodexAgent = CodexAgentRef(tabID: tabID, agent: agent)
-                    store.showPanel(.agents)
+                    store.openAgentTranscript(agent, in: tabID)
                     open = false
                 } label: {
                     HStack(spacing: 5) {
-                        Circle().fill(agent.finished ? Palette.done : Palette.working).frame(width: 6, height: 6)
+                        StatusDot(color: agent.blocked ? Palette.needs : agent.failed ? Palette.error :
+                            agent.finished ? .secondary : Palette.working, pulsing: !agent.finished, size: 6)
                         Text(agent.name).lineLimit(1)
                         Spacer(minLength: 2)
-                        Text(agent.state).foregroundStyle(.secondary)
+                        Text(agent.label).foregroundStyle(.secondary).fixedSize()
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(agent.name + " · " + agent.label)
             }
         }
         .font(.caption)

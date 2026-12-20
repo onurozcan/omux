@@ -186,27 +186,26 @@ final class CodexConnection {
             var request = URLRequest(url: URL(string: endpoint)!)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             let socket = URLSession.shared.webSocketTask(with: request)
+            // Live events and older app-servers can still inline several base64
+            // images in one message. Foundation otherwise closes at 1 MiB.
+            socket.maximumMessageSize = 32 * 1024 * 1024
             self.socket = socket
             socket.resume()
             reader = Task { [weak self] in
                 do {
                     while !Task.isCancelled {
-                        let message = try await socket.receive()
+                        let object = try await Self.readMessage(from: socket)
                         guard let self, self.socket === socket else { return }
-                        let data: Data
-                        switch message {
-                        case .data(let value): data = value
-                        case .string(let value): data = Data(value.utf8)
-                        @unknown default: continue
-                        }
-                        self.receive(data)
+                        if let object { self.receive(object) }
                     }
                 } catch {
                     guard let self, self.socket === socket else { return }
                     self.close(notify: true)
                 }
             }
-            _ = try await self.request("initialize", params: ["clientInfo": ["name": "omux", "title": "omux", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"]])
+            _ = try await self.request("initialize", params: ["clientInfo": ["name": "omux", "title": "omux", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"],
+                                                                // Required for deferred images and the composer's thread settings.
+                                                                "capabilities": ["experimentalApi": true]])
             try await send(["method": "initialized"])
             isReady = true
         } catch {
@@ -233,6 +232,23 @@ final class CodexConnection {
         }
     }
 
+    /// The transcript shows text and tool activity. Ask for references to images so
+    /// opening a thread does not transfer the same image bytes on every refresh.
+    func transcriptItems(threadID: String) async throws -> [[String: Any]] {
+        let page: [String: Any] = ["threadId": threadID, "limit": 100, "sortDirection": "desc"]
+        let result: [String: Any]
+        do {
+            var params = page
+            params["deferImages"] = true
+            result = try await request("thread/items/list", params: params)
+        } catch CodexError.server(let message) where message.contains("deferImages") {
+            // Some CLI versions reject the optional flag instead of ignoring it.
+            result = try await request("thread/items/list", params: page)
+        }
+        let entries = result["data"] as? [[String: Any]] ?? []
+        return entries.compactMap { $0["item"] as? [String: Any] }.reversed()
+    }
+
     func respond(to id: CodexRequestID, result: [String: Any]) async throws {
         try await send(["id": id.value, "result": result])
     }
@@ -243,8 +259,19 @@ final class CodexConnection {
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
-    private func receive(_ data: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    /// Decode off the main actor. The single reader awaits each reply in order.
+    @concurrent
+    private static func readMessage(from socket: URLSessionWebSocketTask) async throws -> sending [String: Any]? {
+        let data: Data
+        switch try await socket.receive() {
+        case .data(let value): data = value
+        case .string(let value): data = Data(value.utf8)
+        @unknown default: return nil
+        }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private func receive(_ object: [String: Any]) {
         if object["method"] == nil, let id = object["id"] as? Int {
             if let error = object["error"] as? [String: Any] {
                 finish(id, result: .failure(CodexError.server(error["message"] as? String ?? "Codex request failed")))
