@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Changelog – omux</title>
-  <meta name="description" content="What changed in each release of omux, the native agentic development platform for the Mac.">
+  <meta name="description" content="Updates to omux, a native Mac workspace for Claude Code, Codex and Gemini.">
   <link rel="canonical" href="https://omux.app/changelog">
   <meta name="theme-color" content="#0F0F0F">
   <meta name="color-scheme" content="dark">
@@ -21,14 +21,14 @@
   <meta property="og:url" content="https://omux.app/changelog">
   <meta property="og:title" content="omux changelog">
   <meta property="og:description" content="What changed in each omux release.">
-  <meta property="og:image" content="https://omux.app/omux-social.jpg?v=2">
+  <meta property="og:image" content="https://omux.app/omux-social.jpg?v=3">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
+  <meta property="og:image:alt" content="omux — Many agents. One workspace. Three stacked terminal windows glow in mint, blue and violet.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://omux.app/omux-social.jpg?v=2">
-  <meta name="twitter:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
+  <meta name="twitter:image" content="https://omux.app/omux-social.jpg?v=3">
+  <meta name="twitter:image:alt" content="omux — Many agents. One workspace. Three stacked terminal windows glow in mint, blue and violet.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css?v=8">
@@ -55,11 +55,40 @@
     <h1>Changelog</h1>
     <p class="lede muted">What changed in each release, newest first. Versions follow <a href="https://semver.org">semantic versioning</a>; the source is <a href="https://github.com/onurozcan/omux/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <div class="timeline">
+<article class="release" id="v0.13.0">
+  <div class="release-rail"><span class="node"></span></div>
+  <div class="release-meta">
+    <h2><a href="#v0.13.0">0.13.0</a></h2>
+    <span class="badge badge-latest">Latest</span>
+    <p><time datetime="2026-12-20">December 20, 2026</time></p>
+    <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.13.0">Release on GitHub</a></p>
+  </div>
+  <div class="release-body">
+<p class="release-intro">Many agents. One workspace.</p>
+<p class="release-intro">Run Claude Code, Codex and Gemini side by side on your Mac. Visit <strong>Workspace</strong> to start a session, <strong>Inbox</strong> to see what needs your attention, or <strong>Agents</strong> to follow background work.</p>
+<ul class="entries">
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Project workspaces.</strong> Rearrange widgets, pin projects and keep the rail visible with the sidebar closed. Open a project’s Board, Canvas, Notes or Workflows from the same place.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Workflows and templates.</strong> Connect tasks on Canvas, drag cards on the Board and add approval steps. Start with a feature team, marketing campaign or short drama. New plans stay in Backlog until you queue them.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Gemini CLI for local projects.</strong> Choose a model, answer tool requests and reopen Gemini conversations. Install and sign in to the CLI first.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Shared MCP.</strong> Choose which local projects and agents can use each server in Settings. Restart affected sessions to apply changes.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Session navigation.</strong> Hold Control and press Tab to switch sessions. Press ⇧⌘F to search local conversation text. Split panes show which session will receive your next message.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Project notes.</strong> Start typing to create <code>notes-omux.md</code> in the project folder. Turn selected notes into a task or plan.</div></li>
+<li class="entry"><span class="chip chip-added">Added</span><div class="entry-text"><strong>Codex controls.</strong> Change effort, permissions and plan mode from the composer. Resume the latest conversation in a folder directly from a shell.</div></li>
+<li class="entry"><span class="chip chip-improved">Improved</span><div class="entry-text">Prompt cards expand more smoothly as responses arrive. Review a diff beside its conversation or switch to Focus for reading.</div></li>
+<li class="entry"><span class="chip chip-improved">Improved</span><div class="entry-text">Track child agents from a session, a prompt card or the Agents view. The settings search helps you find provider controls.</div></li>
+<li class="entry"><span class="chip chip-improved">Improved</span><div class="entry-text">The sidebar, inspector and composer adapt to narrow windows. Files load in the background, and the theme previews fit their tiles.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text">Large images in Codex history and live responses could disconnect the transcript. Gemini also handles large image updates while continuing to receive events.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text">Codex preserves the conversation when it starts a short-lived helper thread. Stopped sessions show their last conversation, and the first message waits for startup questions to be answered.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text">Linux session hosts for Intel and ARM now go through a reconnect and output replay check before packaging.</div></li>
+<li class="entry"><span class="chip chip-installation">Installation</span><div class="entry-text">Download the DMG for an Apple Silicon Mac running macOS 14 or later. Open it and drag omux to Applications. The ZIP contains the same app.</div></li>
+<li class="entry"><span class="chip chip-installation">Installation</span><div class="entry-text">Upgrading keeps the regular omux workspace. The separate omux Beta profile stays independent.</div></li>
+</ul>
+  </div>
+</article>
 <article class="release" id="v0.12.7">
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.7">0.12.7</a></h2>
-    <span class="badge badge-latest">Latest</span>
     <p><time datetime="2026-11-29">November 29, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.7">Release on GitHub</a></p>
   </div>
@@ -90,7 +119,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.6">0.12.6</a></h2>
-    
     <p><time datetime="2026-11-22">November 22, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.6">Release on GitHub</a></p>
   </div>
@@ -104,7 +132,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.5">0.12.5</a></h2>
-    
     <p><time datetime="2026-11-21">November 21, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.5">Release on GitHub</a></p>
   </div>
@@ -130,7 +157,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.4">0.12.4</a></h2>
-    
     <p><time datetime="2026-11-19">November 19, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.4">Release on GitHub</a></p>
   </div>
@@ -149,7 +175,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.3">0.12.3</a></h2>
-    
     <p><time datetime="2026-11-18">November 18, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.3">Release on GitHub</a></p>
   </div>
@@ -171,7 +196,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.2">0.12.2</a></h2>
-    
     <p><time datetime="2026-11-16">November 16, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.2">Release on GitHub</a></p>
   </div>
@@ -188,7 +212,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.1">0.12.1</a></h2>
-    
     <p><time datetime="2026-11-16">November 16, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.1">Release on GitHub</a></p>
   </div>
@@ -205,7 +228,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.12.0">0.12.0</a></h2>
-    
     <p><time datetime="2026-11-16">November 16, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.12.0">Release on GitHub</a></p>
   </div>
@@ -247,7 +269,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.11.2">0.11.2</a></h2>
-    
     <p><time datetime="2026-11-13">November 13, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.11.2">Release on GitHub</a></p>
   </div>
@@ -270,7 +291,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.11.1">0.11.1</a></h2>
-    
     <p><time datetime="2026-11-11">November 11, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.11.1">Release on GitHub</a></p>
   </div>
@@ -287,7 +307,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.11.0">0.11.0</a></h2>
-    
     <p><time datetime="2026-11-09">November 9, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.11.0">Release on GitHub</a></p>
   </div>
@@ -305,7 +324,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.10.1">0.10.1</a></h2>
-    
     <p><time datetime="2026-11-07">November 7, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.10.1">Release on GitHub</a></p>
   </div>
@@ -327,7 +345,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.10.0">0.10.0</a></h2>
-    
     <p><time datetime="2026-11-06">November 6, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.10.0">Release on GitHub</a></p>
   </div>
@@ -368,7 +385,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.9.1">0.9.1</a></h2>
-    
     <p><time datetime="2026-11-01">November 1, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.9.1">Release on GitHub</a></p>
   </div>
@@ -384,7 +400,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.9.0">0.9.0</a></h2>
-    
     <p><time datetime="2026-11-01">November 1, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.9.0">Release on GitHub</a></p>
   </div>
@@ -403,7 +418,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.8.0">0.8.0</a></h2>
-    
     <p><time datetime="2026-10-31">October 31, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.8.0">Release on GitHub</a></p>
   </div>
@@ -435,7 +449,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.7.0">0.7.0</a></h2>
-    
     <p><time datetime="2026-10-30">October 30, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.7.0">Release on GitHub</a></p>
   </div>
@@ -463,7 +476,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.6.1">0.6.1</a></h2>
-    
     <p><time datetime="2026-10-30">October 30, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.6.1">Release on GitHub</a></p>
   </div>
@@ -480,7 +492,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.6.0">0.6.0</a></h2>
-    
     <p><time datetime="2026-10-30">October 30, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.6.0">Release on GitHub</a></p>
   </div>
@@ -494,7 +505,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.5.1">0.5.1</a></h2>
-    
     <p><time datetime="2026-10-30">October 30, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.5.1">Release on GitHub</a></p>
   </div>
@@ -508,7 +518,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.5.0">0.5.0</a></h2>
-    
     <p><time datetime="2026-10-30">October 30, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.5.0">Release on GitHub</a></p>
   </div>
@@ -526,7 +535,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.4.0">0.4.0</a></h2>
-    
     <p><time datetime="2026-10-30">October 30, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.4.0">Release on GitHub</a></p>
   </div>
@@ -545,7 +553,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.3.0">0.3.0</a></h2>
-    
     <p><time datetime="2026-10-29">October 29, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.3.0">Release on GitHub</a></p>
   </div>
@@ -563,7 +570,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.2.0">0.2.0</a></h2>
-    
     <p><time datetime="2026-10-28">October 28, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.2.0">Release on GitHub</a></p>
   </div>
@@ -583,7 +589,6 @@
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.1.0">0.1.0</a></h2>
-    
     <p><time datetime="2026-10-27">October 27, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.1.0">Release on GitHub</a></p>
   </div>

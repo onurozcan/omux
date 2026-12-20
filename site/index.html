@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>omux — A native Mac terminal for Claude Code and Codex</title>
-  <meta name="description" content="Run Claude Code and Codex side by side on your Mac. Switch projects, approve commands, and review diffs in one free, open-source terminal for macOS.">
+  <title>omux — A Mac workspace for Claude Code, Codex and Gemini</title>
+  <meta name="description" content="Run Claude Code, Codex and Gemini side by side. Connect tasks, approve commands and review changes in a free, open-source workspace for macOS.">
   <link rel="canonical" href="https://omux.app/">
   <meta name="theme-color" content="#090b0e">
   <meta name="color-scheme" content="dark">
@@ -25,22 +25,22 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="omux">
   <meta property="og:url" content="https://omux.app/">
-  <meta property="og:title" content="omux — A native Mac terminal for Claude Code and Codex">
-  <meta property="og:description" content="Run Claude Code and Codex side by side, each on its own branch. See live status, answer approvals, and review changes in one window.">
-  <meta property="og:image" content="https://omux.app/omux-social.jpg?v=2">
+  <meta property="og:title" content="omux — A Mac workspace for Claude Code, Codex and Gemini">
+  <meta property="og:description" content="Run Claude Code, Codex and Gemini side by side on your Mac. Connect tasks, review diffs and approve the next step in one window.">
+  <meta property="og:image" content="https://omux.app/omux-social.jpg?v=3">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
+  <meta property="og:image:alt" content="omux — Many agents. One workspace. Three stacked terminal windows glow in mint, blue and violet.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="omux — A native Mac terminal for Claude Code and Codex">
-  <meta name="twitter:description" content="Run Claude Code and Codex side by side. Follow progress, approve commands, and review changes in a native Mac terminal.">
-  <meta name="twitter:image" content="https://omux.app/omux-social.jpg?v=2">
-  <meta name="twitter:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
+  <meta name="twitter:title" content="omux — A Mac workspace for Claude Code, Codex and Gemini">
+  <meta name="twitter:description" content="Run Claude Code, Codex and Gemini side by side. Plan workflows, approve commands and review changes on your Mac.">
+  <meta name="twitter:image" content="https://omux.app/omux-social.jpg?v=3">
+  <meta name="twitter:image:alt" content="omux — Many agents. One workspace. Three stacked terminal windows glow in mint, blue and violet.">
 
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="home.css?v=3">
+  <link rel="stylesheet" href="home.css?v=4">
   <link rel="stylesheet" href="demo.css?v=1">
   <noscript>
     <style>
@@ -50,7 +50,7 @@
     </style>
   </noscript>
   <script defer src="home.js?v=3"></script>
-  <script defer src="demo.js?v=2"></script>
+  <script defer src="demo.js?v=3"></script>
   <script defer src="main.js?v=2"></script>
 
   <script type="application/ld+json">
@@ -63,7 +63,7 @@
     "url": "https://omux.app/",
     "downloadUrl": "https://github.com/onurozcan/omux/releases/latest",
     "license": "https://github.com/onurozcan/omux/blob/main/LICENSE",
-    "description": "A native macOS terminal for running many Claude Code and Codex sessions side by side.",
+    "description": "A native Mac workspace for Claude Code, Codex and Gemini.",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
   }
   </script>
@@ -122,7 +122,7 @@
       </a>
       <nav id="navigation" aria-label="Primary">
         <a href="#approvals">Features</a>
-        <a href="#beta">Beta preview</a>
+        <a href="#workflows">Workflows</a>
         <a href="#install">Install</a>
         <a href="changelog">Changelog</a>
       </nav>
@@ -137,8 +137,8 @@
   <main id="main">
     <section class="hero" aria-labelledby="headline">
       <div class="wrap hero-text">
-        <h1 id="headline">Many agents. <span>One terminal.</span></h1>
-        <p>Run Claude Code and Codex side by side in a native Mac app. See which sessions need you, approve commands, and review every change.</p>
+        <h1 id="headline">Many agents. <span>One workspace.</span></h1>
+        <p>Run Claude Code, Codex and Gemini side by side on your Mac. Plan workflows, answer approvals and review changes in one place.</p>
         <div class="actions">
           <a class="button primary" href="https://github.com/onurozcan/omux/releases/latest" data-download><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a>
           <a class="button secondary" href="#tour">Explore the demo<svg class="to-tour" aria-hidden="true"><use href="#arrow"/></svg></a>
@@ -185,7 +185,7 @@
           </div>
           <div class="sr" role="status" id="demo-status"></div>
           <figcaption>
-            <span id="demo-info"><svg aria-hidden="true"><use href="#cursor"/></svg><strong>Interactive demo</strong> · Sample data and beta features</span>
+            <span id="demo-info"><svg aria-hidden="true"><use href="#cursor"/></svg><strong>Interactive demo</strong> · Sample project</span>
             <div class="demo-links">
               <button data-action="approval">Try an approval</button>
               <button data-page="canvas">Explore the canvas</button>
@@ -246,7 +246,7 @@
     <section class="wrap section" id="features" aria-labelledby="features-heading">
       <div class="tour-grid">
         <div>
-          <div class="eyebrow">Inside omux · Beta</div>
+          <div class="eyebrow">Inside omux</div>
           <h2 id="features-heading">Follow the work, <br>session by session.</h2>
           <div class="tour-options">
             <button aria-pressed="true" data-shot="rail">
@@ -350,10 +350,10 @@
       </div>
     </section>
 
-    <section id="beta" class="beta section" aria-labelledby="beta-heading">
-      <div class="wrap beta-grid">
+    <section id="workflows" class="beta section" aria-labelledby="beta-heading">
+      <div id="beta" class="wrap beta-grid">
         <div>
-          <div class="eyebrow">Beta preview</div>
+          <div class="eyebrow">Project workflows</div>
           <h2 id="beta-heading">Give agents a plan <br>they can share.</h2>
           <p>Connect tasks on a canvas and follow the same work on a board. Each step can use results from the steps before it.</p>
           <ul>
@@ -361,7 +361,7 @@
             <li><strong>Inbox</strong> puts reviews, failures, and permission requests in one queue.</li>
             <li><strong>Shared MCP</strong> lets you grant tools to Claude Code, Codex, and Gemini by project.</li>
           </ul>
-          <p class="beta-note">These features are in development and aren’t included in the public download.</p>
+          <p class="beta-note">Open Workflows → Templates in a local project. Review your plan in Backlog before you queue any tasks.</p>
         </div>
         <div class="workflow">
           <div class="templates" role="group" aria-label="Preview a workflow template">
@@ -397,12 +397,12 @@
         <h2 id="install-heading">Open your first <br>session.</h2>
         <p>On a Mac with Apple silicon and macOS 14 or later, open the disk image and drag omux to Applications. The app is signed with a Developer ID and notarized by Apple.</p>
         <a class="button primary" href="https://github.com/onurozcan/omux/releases/latest" data-download><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a>
-        <p class="requirements"><span>omux <span data-release-version>0.12.7</span></span><span data-release-size>GitHub Releases</span></p>
+        <p class="requirements"><span>omux <span data-release-version>0.13.0</span></span><span data-release-size>GitHub Releases</span></p>
       </div>
       <div class="faq">
         <details open>
           <summary>What do I need?</summary>
-          <p>Open a folder and start a shell with <kbd>⇧⌘T</kbd>. For agent sessions, install <a href="https://claude.com/claude-code">Claude Code</a> or <a href="https://developers.openai.com/codex/cli">Codex CLI</a> and sign in as usual. Install <a href="https://cli.github.com">GitHub CLI</a> for pull request status.</p>
+          <p>Open a folder and start a shell with <kbd>⇧⌘T</kbd>. For agent sessions, install <a href="https://claude.com/claude-code">Claude Code</a>, <a href="https://developers.openai.com/codex/cli">Codex CLI</a> or <a href="https://github.com/google-gemini/gemini-cli">Gemini CLI</a> and sign in to the agents you use. Install <a href="https://cli.github.com">GitHub CLI</a> for pull request status.</p>
           <p>omux is free and open source. Your existing provider plans and usage limits apply.</p>
         </details>
         <details id="codex">
@@ -412,7 +412,7 @@
         </details>
         <details id="privacy">
           <summary>What data leaves my Mac?</summary>
-          <p>The omux app has no telemetry. Claude Code and Codex connect to their providers according to your settings. omux connects to Codex over authenticated loopback WebSockets with analytics disabled.</p>
+          <p>The omux app has no telemetry. Claude Code, Codex and Gemini connect to their providers according to your settings. omux connects to Codex over authenticated loopback WebSockets with analytics disabled.</p>
           <p>To display usage limits, omux reads Claude Code’s login from the macOS Keychain and sends it to Claude’s usage endpoint. omux never logs or saves the token to disk.</p>
           <p>For pull request status, <code>gh pr view</code> uses GitHub CLI’s own login. omux never reads your GitHub token. omux checks <code>omux.app/appcast.xml</code> for updates about once a day and downloads from GitHub when you accept. See the <a href="https://github.com/onurozcan/omux#privacy">full privacy notes</a>.</p>
           <p>This website uses Google Analytics for visits and download and GitHub clicks. It also requests the latest release from GitHub. The demo runs entirely in your browser.</p>

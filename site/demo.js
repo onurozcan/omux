@@ -311,7 +311,7 @@
 
   function projectScreen() {
     const page = state.page;
-    const header = `<div class="page-heading"><h2>${page === "overview" ? project().name : pages[page][0]}</h2><small>Beta</small></div>`;
+    const header = `<div class="page-heading"><h2>${page === "overview" ? project().name : pages[page][0]}</h2><small>Demo</small></div>`;
     const row = (id, title = samples[id].name) => `<button class="item" data-session="${id}">
       ${logo(samples[id].agent)}<span>${title}<small>${samples[id].agent} · ${samples[id].branch}</small></span>${stamp(id)}${icon("chevron")}</button>`;
     if (page === "inbox") return header + `<h3>Permissions</h3>
@@ -479,7 +479,7 @@
   for (const button of trees) button.addEventListener("click", () => previewBranch(button.dataset.tree));
 
   const examples = document.querySelectorAll("[data-example]");
-  const preview = document.querySelector("#beta .workflow");
+  const preview = document.querySelector("#workflows .workflow");
   function previewWorkflow(id) {
     for (const button of examples) button.setAttribute("aria-pressed", button.dataset.example === id);
     const data = workflows[id];

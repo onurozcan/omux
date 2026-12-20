@@ -6,6 +6,12 @@ Each Codex terminal and omux's management client connect to the same private loc
 
 Codex permits one writing app-server per conversation. A conversation currently running in another app-server must be closed there before opening it in omux; omux reports the failure and keeps the saved ID. Restart waits for its previous server to exit before reopening the conversation.
 
+The message box in the transcript view has the model, the reasoning effort, the permissions (Read only, Ask first, Auto review, Full access) and plan mode. Effort, permissions and plan mode are set on the running conversation with the experimental `thread/settings/update` and count from the next turn. Full access asks first. A combination set in `config.toml` that is none of the four shows as Custom.
+
+A stopped session's conversation is read through a separate app-server, which doesn't hold it, so the session can still be started. On another machine the conversation shows once the session runs.
+
+▶ in a plain shell resumes the folder's latest Codex conversation when Codex is the agent chosen in Settings; one that another session or another Codex has open is left alone.
+
 Codex subagents appear in the sidebar/header. Their preview shows up to 100 recent protocol items. Review notes and browser picks are pasted into the selected session's prompt. Managed sessions use the Codex provider selection; custom wrappers remain terminal commands.
 
 ## Requirements

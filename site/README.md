@@ -13,7 +13,7 @@ This directory contains the static homepage, changelog, comparison pages and app
 
 Open `site/index.html` in a browser or run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site` from the repository root and visit `http://127.0.0.1:8000/`. The homepage resolves local comparison and changelog links to their HTML files. Cloudflare Pages serves the extensionless production URLs.
 
-Check desktop and phone layouts. Open Billing tests in Split, make an approval decision and check Inbox and the shell. Switch projects, edit a note, move a task in Board and confirm its status in Canvas. Check the mobile sidebar, quick switch, keyboard navigation, reset, screenshot viewer and script-free fallback. Keep beta features clearly labeled until they ship. When a release changes the installation requirements, check the static version fallback and the public feature copy against the release notes.
+Check desktop and phone layouts. Open Billing tests in Split, make an approval decision and check Inbox and the shell. Switch projects, edit a note, move a task in Board and confirm its status in Canvas. Check the mobile sidebar, quick switch, keyboard navigation, reset, screenshot viewer and script-free fallback. When a release changes the installation requirements, check the static version fallback and the public feature copy against the release notes.
 
 Below the demo, approve or deny the billing command and check that the same decision appears in the session. Inspect both branches and follow each link to the corresponding diff. Simulate sleep, reconnect and replay the example. Open the release, marketing and short drama templates in both Canvas and Board. The template, tasks and owners should match the preview.
 

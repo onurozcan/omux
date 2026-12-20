@@ -62,7 +62,7 @@ nav a:hover, .mast-git:hover { color: var(--text) }
 .hero { overflow: clip }
 .hero-text { position: relative; z-index: 1; text-align: center; padding: clamp(56px, 5vw, 70px) 0 0 }
 h1, h2 { font-weight: 600; letter-spacing: -.035em; text-wrap: balance; line-height: 1.05 }
-h1 { font-size: clamp(53px, 6.55vw, 88px); letter-spacing: -.038em; word-spacing: .035em }
+h1 { font-size: clamp(48px, 6.1vw, 85px); letter-spacing: -.038em; word-spacing: .035em }
 h1 span {
   display: inline-block; padding-right: .065em; margin-right: -.065em;
   background: linear-gradient(97deg, #84f5d5 4%, #90d7fa 54%, #bca2ff);
@@ -438,7 +438,7 @@ summary:hover { color: var(--mint) }
   }
   .ready #navigation.open { display: flex }
   #navigation a { padding: 10px 0; font-size: 15px }
-  h1 { font-size: clamp(52px, 10.6vw, 70px) }
+  h1 { font-size: clamp(45px, 11.7vw, 70px) }
   h1 span { display: block; width: max-content; max-width: 100%; margin: .03em auto 0 }
   .hero-text > p:first-of-type { max-width: 44ch; margin-top: 17px; text-wrap: pretty }
   .hero-text { padding-top: 48px }
@@ -483,7 +483,7 @@ summary:hover { color: var(--mint) }
 }
 @media (max-width: 389px) {
   :root { --gutter: 15px }
-  h1 { font-size: 13.1vw }
+  h1 { font-size: 11.6vw }
   .hero-text .button { padding-inline: 10px; font-size: 13px }
   .mast-actions { gap: 6px }
   .button.small { padding-inline: 10px }

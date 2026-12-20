@@ -47,7 +47,7 @@ def entries(kind, items):
 
 parts = []
 for i, r in enumerate(releases):
-    badge = '<span class="badge badge-latest">Latest</span>' if i == 0 else ""
+    badge = '    <span class="badge badge-latest">Latest</span>\n' if i == 0 else ""
     date = f'<time datetime="{r["date"]}">{pretty_date(r["date"])}</time>' if r["date"] else ""
     body = ""
     for p_ in r["intro"]:
@@ -61,8 +61,7 @@ for i, r in enumerate(releases):
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v{tag}">{tag}</a></h2>
-    {badge}
-    <p>{date}</p>
+{badge}    <p>{date}</p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v{tag}">Release on GitHub</a></p>
   </div>
   <div class="release-body">
@@ -75,7 +74,7 @@ page = f'''<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Changelog – omux</title>
-  <meta name="description" content="What changed in each release of omux, the native agentic development platform for the Mac.">
+  <meta name="description" content="Updates to omux, a native Mac workspace for Claude Code, Codex and Gemini.">
   <link rel="canonical" href="https://omux.app/changelog">
   <meta name="theme-color" content="#0F0F0F">
   <meta name="color-scheme" content="dark">
@@ -92,14 +91,14 @@ page = f'''<!doctype html>
   <meta property="og:url" content="https://omux.app/changelog">
   <meta property="og:title" content="omux changelog">
   <meta property="og:description" content="What changed in each omux release.">
-  <meta property="og:image" content="https://omux.app/omux-social.jpg?v=2">
+  <meta property="og:image" content="https://omux.app/omux-social.jpg?v=3">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
+  <meta property="og:image:alt" content="omux — Many agents. One workspace. Three stacked terminal windows glow in mint, blue and violet.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://omux.app/omux-social.jpg?v=2">
-  <meta name="twitter:image:alt" content="omux — Many agents. One terminal. Three stacked terminal windows glow in mint, blue and violet.">
+  <meta name="twitter:image" content="https://omux.app/omux-social.jpg?v=3">
+  <meta name="twitter:image:alt" content="omux — Many agents. One workspace. Three stacked terminal windows glow in mint, blue and violet.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css?v=8">
