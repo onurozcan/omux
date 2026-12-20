@@ -26,6 +26,15 @@ Push the release commit to GitHub so the Host builds workflow can build and test
 
 The distribution build checks both helper archives against their checksums. It then creates the GitHub release files, signed with the Developer ID certificate and the hardened runtime, notarized, stapled, and packaged as `build/omux-<version>.dmg` and `.zip`. It also signs the zip for Sparkle and adds the version to `site/appcast.xml`, which goes live with the site. It needs the notarization credentials stored once with `xcrun notarytool store-credentials omux-notary`; `--no-notarize` only signs.
 
+### Terminal installers
+
+After publishing the stable GitHub release, run `python3 scripts/prepare-installers.py` from the repository root. It reads the version in `Info.plist`, checks the GitHub asset digests against any local builds, updates `site/install` and writes the npm package and Homebrew cask under `build/installers/`. The generator never publishes.
+
+1. Compare the release hashes and test the installer with `sh site/install --destination "$(mktemp -d)"`. The app is installed only in that directory.
+2. Copy `build/installers/Casks/omux.rb` into `Casks/omux.rb` in [homebrew-tap](https://github.com/onurozcan/homebrew-tap), review the change and push it.
+3. Review the tarball with `npm publish --dry-run --access public build/installers/oozn-omux-<version>.tgz`, replacing `<version>` with the release number. Publish that tarball without `--dry-run`. Bun and npx use this same package. Confirm both commands report the new version with `--version`.
+4. Commit the updated shell installer alongside the Sparkle feed, deploy the tracked site files and compare `curl -fsSL https://omux.app/install` with `site/install`.
+
 ## Tests
 
 ```sh

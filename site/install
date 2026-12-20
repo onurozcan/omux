@@ -1,0 +1,51 @@
+#!/bin/sh
+# Installs the notarized desktop app. Existing copies are left in place.
+install_omux() (
+    set -eu
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    export PATH
+    version=0.13.1
+    sha256=51b4b07be7cb9047d22691bedbc612c3ace80c8b096a10ddbddb2afdaf8d5134
+    url="https://github.com/onurozcan/omux/releases/download/v$version/omux-$version.zip"
+    fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+    dest=/Applications
+    case "${1-}" in
+        -h|--help) printf '%s\n' "Install omux $version for macOS (Apple silicon)." \
+            "Usage: omux-installer [--destination /absolute/folder]" \
+            "Installs in /Applications by default. Existing apps are left untouched."; exit 0 ;;
+        -v|--version) printf '%s\n' "$version"; exit 0 ;;
+        --destination) [ "$#" -eq 2 ] || fail "Supply a destination folder."; dest=$2 ;;
+        '') [ "$#" -eq 0 ] || fail "Use --help for options." ;;
+        *) fail "Use --help for options." ;;
+    esac
+
+    [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] &&
+        [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 14 ] ||
+        fail "omux requires an Apple Silicon Mac running macOS 14 or later."
+
+    case "$dest" in /*) ;; *) fail "Choose an absolute destination path." ;; esac
+    app="$dest/omux.app"
+    if [ -e "$app" ] || [ -L "$app" ]; then
+        printf '%s\n' "$app already exists. Open omux and choose Help → Check for Updates."
+        exit 0
+    fi
+    [ -d "$dest" ] && [ -w "$dest" ] || fail "Choose a writable folder or use the DMG at https://omux.app."
+    work=$(mktemp -d "$dest/.omux-install.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    printf 'Downloading omux %s…\n' "$version"
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 300 -o "$work/omux.zip" "$url"
+    (cd "$work" && printf '%s  omux.zip\n' "$sha256" | shasum -a 256 -c -) || fail "The download did not match the release."
+    ditto -x -k "$work/omux.zip" "$work"
+    bundle="$work/omux.app"
+    [ -d "$bundle" ] && [ ! -L "$bundle" ] || fail "Missing application."
+    codesign --verify --strict --deep -R='anchor apple generic and identifier "net.pf1.omux" and certificate leaf[subject.OU] = "L3DA4MMSS3"' "$bundle"
+    spctl --assess --type execute "$bundle"
+    [ "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = "$version" ] || fail "Wrong version."
+    mv -n "$bundle" "$dest/"
+    [ ! -e "$bundle" ] || fail "An existing copy was left in place."
+    printf 'Installed omux %s at %s\n' "$version" "$app"
+)
+install_omux "$@"
