@@ -229,7 +229,9 @@ final class TranscriptPageTests: XCTestCase {
               update(working,[{id:3,kind:'assistant',text:'New answer',rev:0}],4);
               if (!head.isConnected || !dots.isConnected || !head.nextElementSibling.textContent.includes('New answer')) return 'first reply';
               update({state:'done'});
-              return document.querySelector('.status')?.innerText;
+              // WebKit may end the rendered line with a newline on macOS 26.
+              const done = document.querySelector('.status.done');
+              return done?.offsetHeight ? done.innerText.trim() : 'missing completion status';
             })()
             """)
         XCTAssertEqual(result, "Done")
