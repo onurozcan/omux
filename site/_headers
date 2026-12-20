@@ -33,4 +33,3 @@
 /install
   Content-Type: text/plain; charset=utf-8
   Cache-Control: no-cache, must-revalidate
-  X-Content-Type-Options: nosniff

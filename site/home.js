@@ -10,6 +10,46 @@
     }
   }
 
+  const methods = find(".installer-methods");
+  const command = find(".installer-line code");
+  const copy = find(".installer-copy");
+  const feedback = find(".installer [role=status]");
+  let resetCopy;
+  function clearCopy() {
+    clearTimeout(resetCopy);
+    copy.classList.remove("copied");
+    copy.querySelector("span").textContent = "Copy";
+    copy.querySelector("use").setAttribute("href", "#copy");
+    feedback.textContent = "";
+  }
+  methods.hidden = copy.hidden = false;
+  for (const method of methods.querySelectorAll("button")) {
+    method.addEventListener("click", () => {
+      clearCopy();
+      select("command", method.dataset.command);
+      command.textContent = method.dataset.command;
+    });
+  }
+  copy.addEventListener("click", async () => {
+    const text = command.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (command.textContent !== text) return;
+      clearCopy();
+      copy.classList.add("copied");
+      copy.querySelector("span").textContent = "Copied";
+      copy.querySelector("use").setAttribute("href", "#check");
+      feedback.textContent = "Command copied.";
+    } catch {
+      if (command.textContent !== text) return;
+      clearCopy();
+      window.getSelection().selectAllChildren(command);
+      copy.querySelector("span").textContent = "⌘C";
+      feedback.textContent = "Command selected. Press Command C to copy.";
+    }
+    resetCopy = setTimeout(clearCopy, 2000);
+  });
+
   // The page keeps working as a static download and feature guide without scripts.
   const nav = find("#navigation");
   const toggle = find(".nav-toggle");

@@ -81,7 +81,18 @@ Details for every row are in [docs/features.md](docs/features.md). Codex session
 
 Download `omux-<version>.dmg` from the [latest release](https://github.com/onurozcan/omux/releases/latest), open it and drag omux to Applications. The app is signed with a Developer ID and notarized, so it opens without a warning.
 
-Or build it yourself, which installs into `/Applications`:
+You can also choose one of these commands in Terminal.
+
+| Method | Command |
+| --- | --- |
+| [Homebrew](https://github.com/onurozcan/homebrew-tap) | `brew install --cask onurozcan/tap/omux` |
+| [Shell installer](site/install) | `curl -fsSL https://omux.app/install \| sh` |
+| [Bun](https://www.npmjs.com/package/@oozn/omux) | `bunx @oozn/omux` |
+| [npm](https://www.npmjs.com/package/@oozn/omux) | `npx @oozn/omux` |
+
+If Homebrew asks for trust, review the [cask](https://github.com/onurozcan/homebrew-tap/blob/main/Casks/omux.rb) and use `brew trust --cask onurozcan/tap/omux` to trust that package. The [shell, Bun and npm installers](docs/install.md) check the downloaded archive and app signature and leave existing copies in place.
+
+To build from source and install into `/Applications`, run
 
 ```sh
 ./build.sh

@@ -11,6 +11,8 @@ This directory contains the static homepage, changelog, comparison pages and app
 
 ## Check the homepage
 
+The terminal installer below the headline shares its [shell script](install) with the npm package. The static URL `/install` serves the script and the homepage link `#install` jumps to the installation guide. Follow the [release instructions](../docs/building.md#terminal-installers) when the app version changes. Check that each Copy button copies only the selected command, without the prompt sign.
+
 Open `site/index.html` in a browser or run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site` from the repository root and visit `http://127.0.0.1:8000/`. The homepage resolves local comparison and changelog links to their HTML files. Cloudflare Pages serves the extensionless production URLs.
 
 Check desktop and phone layouts. Open Billing tests in Split, make an approval decision and check Inbox and the shell. Switch projects, edit a note, move a task in Board and confirm its status in Canvas. Check the mobile sidebar, quick switch, keyboard navigation, reset, screenshot viewer and script-free fallback. When a release changes the installation requirements, check the static version fallback and the public feature copy against the release notes.
