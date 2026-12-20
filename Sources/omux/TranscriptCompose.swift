@@ -107,121 +107,62 @@ struct ComposeBox: View {
     var body: some View { WithRuntime(tabID) { _ in sessionBody } }
 
     /// Drawn again whenever this session's live state changes; see `WithRuntime`.
-    @ViewBuilder private var sessionBody: some View {
-        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let runtime = store.runtime[tabID] ?? TabRuntime()
-        VStack(alignment: .leading, spacing: 0) {
-            queueShelf(runtime)
-            if Persistence.workspaceEnabled, addressed {
-                RecipientChip(tabID: tabID, name: name)
-                    .padding(.horizontal, 12).padding(.top, 8)
-            }
-            if Persistence.workspaceEnabled, let notice {
-                Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    .padding(.horizontal, 14).padding(.top, 8).help(notice)
-            }
-            if !suggestions.isEmpty { suggestionList }
-            if planning {
-                HStack(spacing: 6) {
-                    Label(planTemplate?.name ?? "Plan as workflow", systemImage: "arrow.triangle.branch").lineLimit(1)
-                    Spacer()
-                    Text("Backlog").foregroundStyle(.secondary)
-                    Button { planning = false; templateID = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(IconButtonStyle(size: 20)).help("Send to session instead")
-                }.font(.caption).foregroundStyle(Color.workspaceMint).padding(.horizontal, 13).padding(.top, 7)
-            }
-            if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
-            TextField(placeholder, text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: Persistence.workspaceEnabled ? 14 : 13))
-                .lineSpacing(3)
-                .lineLimit(expanded ? 7...18 : (focusMode ? 1...10 : 2...10))
-                .focused($focused)
-                .focusedValue(\.sendAndAdvance, Persistence.workspaceEnabled && !planning && !empty ? { submit(advance: true) } : nil)
-                .onSubmit(submit)
-                .onKeyPress(.return, phases: .down) { press in
-                    guard press.modifiers == .shift else { return .ignored }
-                    NSApp.sendAction(#selector(NSTextView.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
-                    return .handled
-                }
-                .onKeyPress(.upArrow) { moveUp() }
-                .onKeyPress(.downArrow) { moveDown() }
-                .onKeyPress(.tab) { accept() ? .handled : .ignored }
-                .onKeyPress(.escape) { dismiss() }
-                .padding(.horizontal, 14)
-                .padding(.top, focusMode ? 10 : 12)
-                .padding(.bottom, 8)
-            HStack(spacing: 6) {
-                // All of it where there is room. In a narrower session the hint goes first, then
-                // the words on the effort and mode chips, then the model's: the row was wider
-                // than the session otherwise, cut off at both ends, with the hint in a column.
-                ViewThatFits(in: .horizontal) {
-                    if !Persistence.workspaceEnabled { chips(runtime, hint: true, marks: 0) }
-                    chips(runtime, hint: false, marks: 0)
-                    chips(runtime, hint: false, marks: 1)
-                    chips(runtime, hint: false, marks: 2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if Persistence.workspaceEnabled {
-                    Button { expanded.toggle(); focused = true } label: {
-                        Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    }
-                    .buttonStyle(IconButtonStyle(size: 22))
-                    .foregroundStyle(.secondary)
-                    .help(expanded ? "Collapse prompt" : "Expand prompt for writing")
-                }
-                if isAgent, runtime.statusState == .working {
-                    // Escape interrupts the turn in Claude Code and in Codex.
-                    Button { store.sendKeys("\u{1b}", to: tabID) } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Palette.error)
-                            .frame(width: 26, height: 26)
-                            .background(Palette.error.opacity(0.14), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(".", modifiers: .command)
-                    .help("Interrupt the agent (⌘.)")
-                }
-                Button { dictate() } label: { Image(systemName: "mic") }
-                    .buttonStyle(IconButtonStyle(size: 24))
-                    .foregroundStyle(.secondary)
-                    .help("Dictate into the message")
-                if Persistence.workspaceEnabled, !planning {
-                    Button { submit(advance: true) } label: { Image(systemName: "arrow.up.forward") }
-                        .buttonStyle(IconButtonStyle(size: 24))
-                        .disabled(empty)
-                        .help("Send and go to the next Inbox item (⇧⌘Return)")
-                        .accessibilityLabel("Send and go to next Inbox item")
-                }
-                Button(action: submit) {
-                    Image(systemName: planning ? "arrow.triangle.branch" : "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(empty ? Color.secondary : Persistence.workspaceEnabled ? WorkspaceStyle.onAccent : Color.white)
-                        .frame(width: Persistence.workspaceEnabled ? 30 : 26, height: Persistence.workspaceEnabled ? 30 : 26)
-                        .background(empty ? Color.primary.opacity(0.08) : Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(empty)
-                .keyboardShortcut(.return, modifiers: .command)
-                .help(planning ? "Create editable workflow in Backlog" : "Return to send · Shift-Return for a new line · ⌘Return to send")
-            }
-            .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
-            .padding(.horizontal, 9)
-            .padding(.bottom, 9)
+    private var sessionBody: some View {
+        composerWithDrafts
+        .task(id: "\(provider.rawValue):\(machine ?? ""):\(projectDirectory)") {
+            let agent = provider, path = projectDirectory, local = machine == nil
+            codexSkills = []
+            let index = await Task.detached(priority: .userInitiated) {
+                var index = CommandIndex()
+                index.load(provider: agent, project: path, local: local)
+                return index
+            }.value
+            guard !Task.isCancelled else { return }
+            commands = index
+            if token.hasPrefix("/") { refreshSuggestions() }
         }
-        .background(Persistence.workspaceEnabled ? WorkspaceStyle.paper : Color.primary.opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(dropping ? Color.accent : focused ? (Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent).opacity(0.56) : Persistence.workspaceEnabled ? WorkspaceStyle.stroke : .primary.opacity(0.15), lineWidth: dropping ? 1.5 : 1))
-        .onReceive(shelf.focus) { target in
-            guard tabID == target else { return }
-            draft = ComposeDrafts.text[tabID] ?? draft
+        .task(id: needsCodexSkills) { await loadCodexSkills() }
+        .popover(item: $agentTools) { section in toolsPopover(section) }
+        .task(id: provider == .claude) {
+            // Claude Code's permission mode, read from its status line now and then.
+            guard provider == .claude else { mode = nil; return }
+            while !Task.isCancelled {
+                readMode()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private var needsCodexSkills: Bool {
+        provider == .codex && machine == nil && token.hasPrefix("$")
+    }
+
+    private func loadCodexSkills() async {
+        guard needsCodexSkills else { return }
+        let overview = await HarnessCatalog.load("skills", project: projectDirectory, provider: provider, tab: tabID)
+        guard !Task.isCancelled else { return }
+        let enabled = (overview?.rows ?? []).filter { $0.state != "off" }
+        codexSkills = enabled.compactMap { HarnessCatalog.skillToken($0.name, provider: .codex) }
+        refreshSuggestions()
+    }
+
+    private func toolsPopover(_ section: AgentSection) -> some View {
+        AgentTools(project: projectDirectory, tabID: tabID, provider: provider, section: section) { agent, token in
+            if agent == .codex {
+                draft += (draft.isEmpty ? "" : " ") + token + " "
+            } else {
+                draft = token + " " + draft
+            }
+            focused = true
+        } manage: { agent, overview in
+            guard agent == provider, machine == nil else { return }
+            model.presentTools(overview, project: projectDirectory)
             focused = true
         }
-        .animation(.easeOut(duration: 0.12), value: dropping)
-        // No band of its own behind it: the box stands on the panel it belongs to.
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 12)
+    }
+
+    private var composerWithDrafts: some View {
+        composerBox
         .onPasteCommand(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff]) { providers in take(providers) }
         .onDrop(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff], isTargeted: $dropping) { providers in take(providers); return true }
         .onAppear {
@@ -260,43 +201,137 @@ struct ComposeBox: View {
         }
         .onChange(of: focused) { _, now in if now { onFocus() } }
         .onDisappear { if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }; pasteMonitor = nil }
-        .task(id: "\(provider.rawValue):\(machine ?? ""):\(projectDirectory)") {
-            let agent = provider, path = projectDirectory, local = machine == nil
-            codexSkills = []
-            let index = await Task.detached(priority: .userInitiated) {
-                var index = CommandIndex()
-                index.load(provider: agent, project: path, local: local)
-                return index
-            }.value
-            guard !Task.isCancelled else { return }
-            commands = index
-            if token.hasPrefix("/") { refreshSuggestions() }
-        }
-        .task(id: provider == .codex && machine == nil && token.hasPrefix("$")) {
-            guard provider == .codex, machine == nil, token.hasPrefix("$") else { return }
-            let overview = await HarnessCatalog.load("skills", project: projectDirectory, provider: provider, tab: tabID)
-            guard !Task.isCancelled else { return }
-            codexSkills = (overview?.rows ?? []).filter { $0.state != "off" }.compactMap { HarnessCatalog.skillToken($0.name, provider: .codex) }
-            refreshSuggestions()
-        }
-        .popover(item: $agentTools) { section in
-            AgentTools(project: projectDirectory, tabID: tabID, provider: provider, section: section) { agent, token in
-                draft = agent != .codex ? token + " " + draft : draft + (draft.isEmpty ? "" : " ") + token + " "
-                focused = true
-            } manage: { agent, overview in
-                guard agent == provider, machine == nil else { return }
-                model.presentTools(overview, project: projectDirectory)
-                focused = true
+    }
+
+    private var composerBorder: Color {
+        if dropping { return Color.accent }
+        if focused { return (Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent).opacity(0.56) }
+        return Persistence.workspaceEnabled ? WorkspaceStyle.stroke : Color.primary.opacity(0.15)
+    }
+
+    @ViewBuilder private var composerBox: some View {
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let runtime = store.runtime[tabID] ?? TabRuntime()
+        VStack(alignment: .leading, spacing: 0) {
+            queueShelf(runtime)
+            if Persistence.workspaceEnabled, addressed {
+                RecipientChip(tabID: tabID, name: name)
+                    .padding(.horizontal, 12).padding(.top, 8)
             }
-        }
-        .task(id: provider == .claude) {
-            // Claude Code's permission mode, read from its status line now and then.
-            guard provider == .claude else { mode = nil; return }
-            while !Task.isCancelled {
-                readMode()
-                try? await Task.sleep(for: .seconds(2))
+            if Persistence.workspaceEnabled, let notice {
+                Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .padding(.horizontal, 14).padding(.top, 8).help(notice)
             }
+            if !suggestions.isEmpty { suggestionList }
+            if planning {
+                HStack(spacing: 6) {
+                    Label(planTemplate?.name ?? "Plan as workflow", systemImage: "arrow.triangle.branch").lineLimit(1)
+                    Spacer()
+                    Text("Backlog").foregroundStyle(.secondary)
+                    Button { planning = false; templateID = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(IconButtonStyle(size: 20)).help("Send to session instead")
+                }.font(.caption).foregroundStyle(Color.workspaceMint).padding(.horizontal, 13).padding(.top, 7)
+            }
+            if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
+            promptField(empty: empty)
+            composerControls(runtime, empty: empty)
         }
+        .background(Persistence.workspaceEnabled ? WorkspaceStyle.paper : Color.primary.opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(composerBorder, lineWidth: dropping ? 1.5 : 1))
+        .onReceive(shelf.focus) { target in
+            guard tabID == target else { return }
+            draft = ComposeDrafts.text[tabID] ?? draft
+            focused = true
+        }
+        .animation(.easeOut(duration: 0.12), value: dropping)
+        // No band of its own behind it: the box stands on the panel it belongs to.
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+    }
+
+    private func promptField(empty: Bool) -> some View {
+        TextField(placeholder, text: $draft, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: Persistence.workspaceEnabled ? 14 : 13))
+            .lineSpacing(3)
+            .lineLimit(expanded ? 7...18 : (focusMode ? 1...10 : 2...10))
+            .focused($focused)
+            .focusedValue(\.sendAndAdvance, Persistence.workspaceEnabled && !planning && !empty ? { submit(advance: true) } : nil)
+            .onSubmit(submit)
+            .onKeyPress(.return, phases: .down) { press in
+                guard press.modifiers == .shift else { return .ignored }
+                NSApp.sendAction(#selector(NSTextView.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+                return .handled
+            }
+            .onKeyPress(.upArrow) { moveUp() }
+            .onKeyPress(.downArrow) { moveDown() }
+            .onKeyPress(.tab) { accept() ? .handled : .ignored }
+            .onKeyPress(.escape) { dismiss() }
+            .padding(.horizontal, 14)
+            .padding(.top, focusMode ? 10 : 12)
+            .padding(.bottom, 8)
+    }
+
+    private func composerControls(_ runtime: TabRuntime, empty: Bool) -> some View {
+        HStack(spacing: 6) {
+            // All of it where there is room. In a narrower session the hint goes first, then
+            // the words on the effort and mode chips, then the model's: the row was wider
+            // than the session otherwise, cut off at both ends, with the hint in a column.
+            ViewThatFits(in: .horizontal) {
+                if !Persistence.workspaceEnabled { chips(runtime, hint: true, marks: 0) }
+                chips(runtime, hint: false, marks: 0)
+                chips(runtime, hint: false, marks: 1)
+                chips(runtime, hint: false, marks: 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if Persistence.workspaceEnabled {
+                Button { expanded.toggle(); focused = true } label: {
+                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+                .buttonStyle(IconButtonStyle(size: 22))
+                .foregroundStyle(.secondary)
+                .help(expanded ? "Collapse prompt" : "Expand prompt for writing")
+            }
+            if isAgent, runtime.statusState == .working {
+                // Escape interrupts the turn in Claude Code and in Codex.
+                Button { store.sendKeys("\u{1b}", to: tabID) } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Palette.error)
+                        .frame(width: 26, height: 26)
+                        .background(Palette.error.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(".", modifiers: .command)
+                .help("Interrupt the agent (⌘.)")
+            }
+            Button { dictate() } label: { Image(systemName: "mic") }
+                .buttonStyle(IconButtonStyle(size: 24))
+                .foregroundStyle(.secondary)
+                .help("Dictate into the message")
+            if Persistence.workspaceEnabled, !planning {
+                Button { submit(advance: true) } label: { Image(systemName: "arrow.up.forward") }
+                    .buttonStyle(IconButtonStyle(size: 24))
+                    .disabled(empty)
+                    .help("Send and go to the next Inbox item (⇧⌘Return)")
+                    .accessibilityLabel("Send and go to next Inbox item")
+            }
+            Button(action: submit) {
+                Image(systemName: planning ? "arrow.triangle.branch" : "arrow.up")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(empty ? Color.secondary : Persistence.workspaceEnabled ? WorkspaceStyle.onAccent : Color.white)
+                    .frame(width: Persistence.workspaceEnabled ? 30 : 26, height: Persistence.workspaceEnabled ? 30 : 26)
+                    .background(empty ? Color.primary.opacity(0.08) : Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(empty)
+            .keyboardShortcut(.return, modifiers: .command)
+            .help(planning ? "Create editable workflow in Backlog" : "Return to send · Shift-Return for a new line · ⌘Return to send")
+        }
+        .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
+        .padding(.horizontal, 9)
+        .padding(.bottom, 9)
     }
 
     private var placeholder: String {
