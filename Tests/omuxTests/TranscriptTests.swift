@@ -331,6 +331,31 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(m.blocks[0].images.count, 1)
     }
 
+    func testClaudeStopBeforeOrAfterTheFirstReply() {
+        var rt = TabRuntime(provider: .claude, statusState: .working)
+        XCTAssertNil(rt.reportedKind(nil, for: .idle))
+        rt.statusKind = "interrupting"
+        XCTAssertEqual(rt.reportedKind(nil, for: .working), "interrupting")
+        XCTAssertNil(rt.reportedKind(nil, for: .done))
+        XCTAssertEqual(rt.reportedKind("permission", for: .blocked), "permission")
+        rt.statusKind = rt.reportedKind(nil, for: .idle)
+        rt.statusState = .idle
+        XCTAssertEqual(rt.statusLine(), "Interrupted")
+        XCTAssertEqual(rt.reportedKind(nil, for: .idle), "interrupted")
+        XCTAssertNil(rt.reportedKind(nil, for: .working))
+
+        let m = claude()
+        m.ingest([
+            object(#"{"type":"user","message":{"role":"user","content":"Check"}} "#),
+            object(#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Part of the reply"}]}}"#),
+            object(#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#)
+        ])
+        XCTAssertTrue(m.endsWithInterruption)
+        XCTAssertEqual(m.blocks.map(\.text), ["Check", "Part of the reply", "Interrupted"])
+        m.echo("Next", queued: false)
+        XCTAssertFalse(m.endsWithInterruption)
+    }
+
     /// A Codex thread whose items the test sets.
     private final class FakeCodex: CodexThreads {
         var items: [[String: Any]] = []
@@ -352,6 +377,78 @@ final class TranscriptTests: XCTestCase {
         let reads = codex.reads
         codex.handler?(event)
         for _ in 0..<300 where codex.reads == reads { try await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    /// The app-server lists the last 100 items. The sixth prompt displaces
+    /// the first, and a long turn can push still more prompts out of view.
+    func testCodexPromptIsAcknowledgedAsTheHistoryWindowSlides() async throws {
+        let codex = FakeCodex()
+        func item(_ i: Int, prompt: String? = nil) -> [String: Any] {
+            var row = prompt.map { codexItem("userMessage", $0) } ?? ["type": "reasoning"]
+            row["id"] = "item-\(i)"
+            return row
+        }
+        codex.items = (0..<100).map { item($0, prompt: $0 % 20 == 0 ? "Continue" : nil) }
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        for _ in 0..<300 where !m.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(m.promptCount, 5)
+        m.echo("Continue", queued: false)
+        try await read(codex)
+        XCTAssertEqual(m.blocks.last?.pending, .sent, "A previous identical prompt is not an acknowledgement")
+        codex.items.removeFirst()
+        codex.items.append(item(100, prompt: "Continue"))
+        try await read(codex, .item(id: "item-100", type: "userMessage", completed: true))
+        XCTAssertEqual(m.blocks.filter { $0.kind == .user }.count, 5)
+        XCTAssertFalse(m.blocks.contains(where: \.isWaiting))
+        codex.items.removeFirst(46)
+        codex.items.append(contentsOf: (101...145).map { item($0) })
+        codex.items.append(codexItem("agentMessage", "Partial reply"))
+        try await read(codex, .turn(completed: true))
+        m.pause()
+        m.resume()
+        try await read(codex)
+        XCTAssertEqual(m.blocks.last?.text, "Partial reply")
+        XCTAssertNil(m.takeUnsent(), "A confirmed prompt must never be put back in the composer")
+    }
+
+    func testCodexAcknowledgesImagePromptAfterAllPriorPromptsLeaveThePage() async throws {
+        let file = try pngFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let codex = FakeCodex()
+        var previous = codexItem("userMessage", "Old prompt")
+        previous["id"] = "old"
+        codex.items = [previous]
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        for _ in 0..<300 where !m.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        let prompt = "Explain \"\(file.path)\""
+        m.echo(prompt, queued: false)
+        XCTAssertEqual(m.blocks.last?.text, "Explain")
+        var next = codexItem("userMessage", prompt)
+        next["id"] = "new"
+        codex.items = [next, codexItem("agentMessage", "Partial reply")]
+        try await read(codex, .turn(completed: true))
+        XCTAssertEqual(m.blocks.map(\.text), [prompt, "Partial reply"])
+        XCTAssertNil(m.takeUnsent())
+    }
+
+    func testCodexPageTurnAcknowledgesOnlyThePromptsThatArrived() async throws {
+        let codex = FakeCodex()
+        func prompt(_ id: String) -> [String: Any] {
+            var item = codexItem("userMessage", "Again")
+            item["id"] = id
+            return item
+        }
+        codex.items = [prompt("a"), prompt("b"), prompt("c")]
+        let m = SessionTranscript(tabID: UUID(), provider: .codex, claudeFile: { nil }, codexThread: { "t" }, codex: codex)
+        for _ in 0..<300 where !m.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        m.echo("Again", queued: false)
+        m.echo("Later", queued: true)
+        codex.items = [prompt("c"), prompt("d")]
+        try await read(codex)
+        try await read(codex)
+        XCTAssertEqual(m.blocks.map(\.text), ["Again", "Again", "Later"])
+        XCTAssertEqual(m.blocks.filter(\.isWaiting).map(\.text), ["Later"])
+        XCTAssertEqual(m.blocks.last?.pending, .queuing)
     }
 
     func testCodexChildRemainsWithTheOriginalPromptWithoutAddingMessages() async throws {

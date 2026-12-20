@@ -654,7 +654,8 @@ final class Store: ObservableObject {
             self.update(id) {
                 $0.provider = .gemini; $0.agentConnected = session.ready; $0.busy = session.working
             }
-            self.applyStatus(state, kind: state == .blocked ? "permission" : nil, message: text, children: [], for: id)
+            let kind = state == .blocked ? "permission" : state == .idle && model.endsWithInterruption ? "interrupted" : nil
+            self.applyStatus(state, kind: kind, message: text, children: [], for: id)
         }
         session.onConversation = { [weak self] conversation, prompt in
             self?.updateTab(id) {
@@ -746,11 +747,22 @@ final class Store: ObservableObject {
         view.keepUntilExit()
     }
 
-    /// Stops a session: its whole process tree is killed and the tab shows as stopped.
+    /// Stop the active reply. Escape in a menu or an approval is a different
+    /// action and must not mark the conversation as interrupted.
+    func interruptTurn(_ id: UUID) {
+        guard let rt = runtime[id], !rt.exited, rt.statusState == .working else { return }
+        if let session = gemini[id] { session.cancel(); return }
+        guard let view = terminals[id] else { return }
+        view.interruptGeneration &+= 1
+        if rt.provider == .claude { update(id) { $0.statusKind = "interrupting" } }
+        view.send(txt: "\u{1b}")
+    }
+
     /// Interrupts whatever runs in the shell, like Ctrl-C. Sent twice because Claude Code
     /// asks for a second Ctrl-C to exit. The shell itself stays at its prompt.
     func stop(_ id: UUID) {
         if let session = gemini[id] { session.cancel(); return }
+        terminals[id]?.interruptGeneration &+= 1
         if runtime[id]?.provider == .codex {
             if codexStarts[id] != nil { kill(id); return }
             Task {
@@ -804,11 +816,21 @@ final class Store: ObservableObject {
         if usesGemini(id), !TerminalPeek.shared.tabs.contains(id) {
             return submit && gemini[id]?.send(text) == true
         }
-        guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return false }
+        guard let view = terminals[id], !(runtime[id]?.exited ?? true), !inputDialogOpen(id) else { return false }
+        if submit, runtime[id]?.statusKind == "interrupted" {
+            // Let a new prompt open immediately, before turn/started arrives.
+            update(id) { $0.statusKind = nil }
+        }
         view.paste(text)
         if submit {
+            let generation = view.interruptGeneration
             // A beat later, so the program has taken the paste before Return arrives.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { view.send(txt: "\r"); Timing.mark("return", id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak view] in
+                guard let self, let view, self.terminals[id] === view, view.interruptGeneration == generation,
+                      !self.inputDialogOpen(id) else { return }
+                view.send(txt: "\r")
+                Timing.mark("return", id)
+            }
             // An agent's TUI that was busy and read the paste and the Return together takes the
             // Return as a line break inside the paste, and the prompt sits in its input box; the
             // next prompt would then be typed onto it. If it's still there a moment later, press
@@ -816,13 +838,23 @@ final class Store: ObservableObject {
             if runtime[id]?.provider == .claude || runtime[id]?.provider == .codex {
                 let head = Self.inputHead(of: text)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self, weak view] in
-                    guard let self, let view, self.terminals[id] === view, !(self.runtime[id]?.exited ?? true),
+                    guard let self, let view, self.terminals[id] === view, view.interruptGeneration == generation,
+                          !(self.runtime[id]?.exited ?? true), !self.inputDialogOpen(id),
                           Self.inputHolds(head, in: view.lastLines(12)) else { return }
                     view.send(txt: "\r")
                 }
             }
         }
         return true
+    }
+
+    func inputDialogOpen(_ id: UUID) -> Bool {
+        guard let rt = runtime[id] else { return false }
+        if rt.hasInputDialog { return true }
+        if rt.provider == .codex {
+            return CodexManager.shared.question(for: id)?.blocking == true || CodexManager.shared.approval(for: id) != nil
+        }
+        return rt.provider == .claude && dialogOnScreen(id)
     }
 
     /// The start of a prompt's first line, enough to recognise it on the screen.
@@ -1721,12 +1753,19 @@ final class Store: ObservableObject {
 
     private func applyStatus(_ state: TabRuntime.StatusState?, kind: String?, message: String?, children: [TabRuntime.StatusChild], for id: UUID) {
         let previous = runtime[id]?.statusState
+        let resolved = previous == .blocked && state != .blocked
+        if resolved {
+            Notifier.shared.clear(tabID: id)
+            TranscriptModels.shared.clearAnswer(id)
+        }
         if state != nil { touchProject(of: id, activated: Self.startsTurn(from: previous, to: state), agentWasUp: previous != nil) }
         // Subagent rows follow the session's turns: a child listed or a turn ended is worth a look.
         if previous != state || (runtime[id]?.statusChildren ?? []) != children { AgentMonitor.shared.schedulePoll() }
         update(id) {
             if $0.statusState != state || $0.statusDetail != message { $0.lastActivity = Date() }
-            $0.statusState = state; $0.statusKind = kind; $0.statusDetail = message; $0.statusChildren = children
+            $0.statusKind = $0.reportedKind(kind, for: state)
+            $0.statusState = state; $0.statusDetail = message; $0.statusChildren = children
+            if resolved { $0.needsAttention = false }
             if state == .blocked || state == .done, !isWatching(id) { $0.needsAttention = true }
         }
         if state != previous { notifyStatusChange(id) }

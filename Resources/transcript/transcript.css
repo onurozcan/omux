@@ -92,6 +92,8 @@ a:hover { text-decoration: underline; }
 .status.blocked .hint { color: var(--muted); }
 .status.error { color: var(--red); align-items: center; }
 .status.stopped { color: var(--muted); }
+.status.interrupted { color: var(--muted); align-items: center; }
+.status.interrupted > .dot { background: var(--faint); }
 
 /* Added with the second pass: thinking, todos, footers, images, agents, find, outline, jump. */
 main { padding-right: 26px; }

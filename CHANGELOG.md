@@ -2,6 +2,19 @@
 
 All notable changes to omux are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.13.1] - 2026-12-21
+
+Answer agent questions in chat or Inbox without losing your draft. When you stop a reply, omux keeps the text you’ve received and shows **Interrupted**.
+
+### Improved
+- **Agent questions.** Answer Codex and Claude Code questions, review your choices and edit earlier answers. Switch between the session and Inbox while you decide. Gemini permission requests use the same layout, with actions within reach in smaller panes.
+- **Permission changes.** Codex shows which permissions apply to the current turn and which will take effect on the next one. Claude Code confirms each mode change in the terminal. Gemini lets you change approval mode once the current reply finishes.
+
+### Fixed
+- **Stuck Sending cards.** In long Codex sessions, a new prompt could push an older one out of the loaded history and leave a duplicate card stuck on **Sending**. Repeated prompts now appear once per submission.
+- **Stopping a reply.** Codex, Claude Code and Gemini show when you interrupt a turn, even before the first word arrives. Stopping also cancels delayed Return keystrokes so a prompt won’t be submitted again by mistake.
+- **Drafts and approvals.** A delayed Return from the composer can no longer answer an open question or approve a tool request. Resolved requests clear from Inbox.
+
 ## [0.13.0] - 2026-12-20
 
 Many agents. One workspace.

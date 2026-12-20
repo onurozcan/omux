@@ -151,6 +151,39 @@ final class QuestionScreenTests: XCTestCase {
         XCTAssertNil(QuestionScreen.parse(["❯ ", "  ~/omux  main"], questions: questions))
     }
 
+    // Claude Code 2.1.353 uses an Ask heading and a compact review.
+    func testCompactQuestionAndReview() throws {
+        let asked = [
+            Question(text: "Which theme?", header: "Theme", options: ["Indigo", "Mint"], multi: false),
+            Question(text: "Tools?", header: "Tools", options: ["Board", "Canvas"], multi: true),
+        ]
+        let hint = "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
+        let first = [" Ask · Theme", "Which theme?", "❯ 1. Indigo", "  2. Mint", "  3. Type something else", hint]
+        let one = try XCTUnwrap(QuestionScreen.parse(first, questions: [asked[0]]))
+        XCTAssertEqual(one.rows.map(\.kind), [.option(0), .option(1), .type])
+        XCTAssertEqual(one.cursor, 0)
+        let other = [" Ask  Theme ✓  Tools   Submit", "Tools?", "  1. [✔] Board", "❯ 2. [ ] Canvas",
+                     "  3. [ ] Type something else", "     Next", hint]
+        let two = try XCTUnwrap(QuestionScreen.parse(other, questions: asked))
+        XCTAssertEqual(two.page, .question(1))
+        XCTAssertEqual(two.answered, [true, false])
+        XCTAssertEqual(two.rows.map(\.checked), [true, false, false, nil])
+        XCTAssertEqual(two.row(.submit), 3)
+        let last = [" Ask Theme ✓ Tools ✓ Submit", "Theme: Mint", "Tools: Board, Canvas",
+                    "❯ 1. Submit answers", "  2. Cancel", hint]
+        let review = try XCTUnwrap(QuestionScreen.parse(last, questions: asked))
+        XCTAssertEqual(review.page, .review)
+        XCTAssertEqual(review.review, ["Theme → Mint", "Tools → Board, Canvas"])
+        XCTAssertEqual(review.rows.map(\.kind), [.submitAnswers, .cancel])
+        XCTAssertEqual(review.cursor, 0)
+        XCTAssertFalse(QuestionScreen.enteringText(first))
+        XCTAssertTrue(QuestionScreen.enteringText(["↑/↓ to navigate · enter to submit · esc to cancel"]))
+        XCTAssertFalse(QuestionScreen.enteringText(["Press enter to submit"]))
+        XCTAssertNil(QuestionScreen.parse(first.dropLast() + ["↑/↓ to navigate · enter to submit"], questions: asked))
+        XCTAssertNil(QuestionScreen.parse([" Ask · Theme", "❯ 2. Mint", hint], questions: asked))
+        XCTAssertNil(QuestionScreen.parse([" Ask · Theme", "❯ 1. Delete", " 2. Cancel", hint], questions: asked))
+    }
+
     func testOneQuestionWithoutTabs() {
         let question = Question(text: "Which colour do you want?", header: "Colour", options: ["Red", "Blue"], descriptions: ["Choose red", "Choose blue"], multi: false)
         let dialog = QuestionScreen.parse(oneQuestion.components(separatedBy: "\n"), questions: [question])

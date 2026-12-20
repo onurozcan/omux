@@ -4,6 +4,34 @@ import XCTest
 
 final class CodexProtocolTests: XCTestCase {
     @MainActor
+    func testInterruptedTurnStaysInterruptedThroughIdleAndYieldsToNextPrompt() {
+        let manager = CodexManager(), tab = UUID()
+        manager.register(tabID: tab, threadID: "root")
+        var latest: CodexStatus?
+        manager.onStatus = { _, status in latest = status }
+        func turn(_ id: String, _ status: String? = nil) {
+            var value = ["id": id]
+            value["status"] = status
+            manager.receive(["method": status == nil ? "turn/started" : "turn/completed",
+                             "params": ["threadId": "root", "turn": value]], owner: tab)
+        }
+        turn("first")
+        turn("first", "interrupted")
+        XCTAssertEqual(latest?.state, .idle)
+        XCTAssertEqual(latest?.kind, "interrupted")
+        manager.receive(["method": "thread/status/changed", "params": [
+            "threadId": "root", "status": ["type": "idle"]
+        ]], owner: tab)
+        XCTAssertEqual(latest?.kind, "interrupted")
+        turn("second")
+        turn("first", "interrupted")
+        XCTAssertEqual(latest?.state, .working)
+        XCTAssertNil(latest?.kind)
+        turn("second", "completed")
+        XCTAssertEqual(latest?.state, .done)
+    }
+
+    @MainActor
     func testAgentActivityAndToolNotificationsShareOneChild() {
         let manager = CodexManager(), tab = UUID(), other = UUID()
         manager.register(tabID: tab, threadID: "root")

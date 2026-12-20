@@ -63,16 +63,30 @@ public struct TabRuntime: Equatable {
     public var awaitsPermission: Bool {
         guard statusState == .blocked, statusKind == "permission" else { return false }
         guard provider != .codex, provider != .gemini, let message = statusDetail else { return true }
+        if message.hasPrefix("approve AskUserQuestion:") || message.hasPrefix("approve ExitPlanMode:") { return false }
         return message == "permission prompt" || message.range(of: #"^approve [\w-]+: "#, options: .regularExpression) != nil
+    }
+
+    /// Before its first text chunk, Claude can acknowledge Escape with just
+    /// an idle status. Wait for that acknowledgement and retain it across
+    /// repeated idle reports. A real completion or error always wins.
+    public func reportedKind(_ kind: String?, for state: StatusState?) -> String? {
+        guard provider == .claude, kind == nil else { return kind }
+        if state == .working, statusKind == "interrupting" { return "interrupting" }
+        if state == .idle, statusKind == "interrupting" || statusKind == "interrupted" { return "interrupted" }
+        return kind
     }
 
     public func statusLine(showFolder: Bool = true) -> String? {
         if let s = statusState {
             switch s {
+            // The Claude hook describes the first question, even on later pages.
+            case .blocked where provider == .claude && statusKind == "question": return "Waiting for your answer"
             case .blocked: return (statusDetail ?? statusKind).map { "Needs you · \($0)" } ?? "Needs you"
             case .working: return statusDetail.map { "Working · \($0)" } ?? "Working…"
             case .done: return "Done"
             case .error: return statusDetail.map { "Error · \($0)" } ?? "Error"
+            case .idle where statusKind == "interrupted": return "Interrupted"
             case .idle: break
             }
         }

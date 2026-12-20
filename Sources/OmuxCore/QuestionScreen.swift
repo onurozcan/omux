@@ -49,12 +49,38 @@ public enum QuestionScreen {
     /// A multi-select question's confirm row: "Submit", or "Next" when more questions follow.
     private static let submitPattern = try! NSRegularExpression(pattern: #"^\s*(❯)?\s+(Submit|Next)\s*$"#)
 
+    private static func isHint(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        return lower.contains("esc to cancel") || lower.contains("enter to select")
+    }
+
+    /// Recent Claude Code keeps the numbered rows visible during custom text entry.
+    public static func enteringText(_ lines: [String]) -> Bool {
+        lines.suffix(3).contains {
+            let line = $0.lowercased()
+            return line.contains("enter to submit") && (line.contains("to navigate") || line.contains("ctrl+g"))
+        }
+    }
+
     /// The dialog on screen, or nil when the screen doesn't show one (the agent moved on, or the
     /// typed-answer field is open). `questions` tells which question the page shows.
     public static func parse(_ lines: [String], questions: [Question]) -> QuestionDialog? {
+        guard !questions.isEmpty, !enteringText(lines) else { return nil }
         let header: Int
         let answered: [Bool]
-        if let tabs = lines.lastIndex(where: { $0.contains("✔ Submit") && ($0.contains("☐") || $0.contains("☒")) }) {
+        let ask = lines.lastIndex { line in
+            let title = normalized(line)
+            return title.hasPrefix("ask · ") || (title.hasPrefix("ask ") && title.hasSuffix(" submit"))
+        }
+        let boxes = lines.lastIndex { $0.contains("✔ Submit") && ($0.contains("☐") || $0.contains("☒")) }
+        if let ask, ask > (boxes ?? -1), lines[(ask+1)...].contains(where: isHint) {
+            header = ask
+            let title = normalized(lines[ask])
+            answered = questions.map { question in
+                guard let label = question.header.map(normalized), !label.isEmpty else { return false }
+                return ["✔", "✓", "☑"].contains { title.contains(label + " " + $0) }
+            }
+        } else if let tabs = boxes {
             header = tabs
             answered = lines[tabs].compactMap { $0 == "☒" ? true : $0 == "☐" ? false : nil }
         } else if let single = singleHeader(lines) {
@@ -65,10 +91,12 @@ public enum QuestionScreen {
             return nil
         }
         let body = Array(lines[(header + 1)...])
-        let hint = body.firstIndex { $0.contains("Esc to cancel") || $0.contains("Enter to select") } ?? body.count
+        let hint = body.firstIndex(where: isHint) ?? body.count
         let page = Array(body[..<hint])
 
-        if page.contains(where: { $0.contains("Ready to submit your answers?") }) {
+        let compactReview = page.contains { normalized($0).hasSuffix("1. submit answers") } &&
+            page.contains { normalized($0).hasSuffix("2. cancel") }
+        if compactReview || page.contains(where: { $0.contains("Ready to submit your answers?") }) {
             var rows: [QuestionDialog.Row] = []
             var cursor: Int?
             var review: [String] = []
@@ -80,10 +108,14 @@ public enum QuestionScreen {
                     rows.append(.init(kind: kind, number: Int(line[Range(m.range(at: 2), in: line)!]), checked: nil))
                 } else {
                     let t = line.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "│ "))
-                    if t.hasPrefix("●") { review.append(String(t.dropFirst()).trimmingCharacters(in: .whitespaces)) }
+                    if compactReview, let split = t.firstIndex(of: ":") {
+                        let value = t[t.index(after: split)...].trimmingCharacters(in: .whitespaces)
+                        review.append("\(t[..<split]) → \(value)")
+                    } else if t.hasPrefix("●") { review.append(String(t.dropFirst()).trimmingCharacters(in: .whitespaces)) }
                     else if t.hasPrefix("→"), !review.isEmpty { review[review.count - 1] += " → " + String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
                 }
             }
+            guard rows.map(\.kind) == [.submitAnswers, .cancel] else { return nil }
             return QuestionDialog(page: .review, rows: rows, cursor: cursor, answered: answered, review: review)
         }
 
@@ -91,6 +123,11 @@ public enum QuestionScreen {
         var index: Int?
         for line in page where index == nil {
             let shown = normalized(line.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "│ ")))
+            guard !shown.isEmpty else { continue }
+            if let exact = questions.firstIndex(where: { normalized($0.text) == shown }) {
+                index = exact
+                break
+            }
             guard shown.count >= 12 else { continue }
             index = questions.indices.first { i in
                 let text = normalized(questions[i].text)
@@ -99,7 +136,8 @@ public enum QuestionScreen {
         }
         let current = index ?? answered.firstIndex(of: false) ?? 0
         // The question's own options come first, however they are worded; the dialog's rows follow.
-        let expected = questions.indices.contains(current) ? questions[current].options.count : nil
+        guard questions.indices.contains(current) else { return nil }
+        let expected = questions[current].options
         var rows: [QuestionDialog.Row] = []
         var cursor: Int?
         var options = 0
@@ -109,7 +147,16 @@ public enum QuestionScreen {
                 let box = m.range(at: 3).location == NSNotFound ? nil : String(line[Range(m.range(at: 3), in: line)!])
                 let checked = box.map { $0 != " " }
                 let kind: QuestionDialog.Kind
-                if let expected, options < expected { kind = .option(options); options += 1 }
+                if options < expected.count {
+                    // A partial redraw, a different question or a scrolled list
+                    // must not map a click to another answer by row number.
+                    let shown = normalized(label).trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+                    let wanted = normalized(expected[options])
+                    guard !shown.isEmpty, Int(line[Range(m.range(at: 2), in: line)!]) == options + 1,
+                          wanted.hasPrefix(shown) || shown.hasPrefix(wanted) else { return nil }
+                    kind = .option(options)
+                    options += 1
+                }
                 else if label.hasPrefix("Type something") { kind = .type }
                 else if label.hasPrefix("Chat about this") { kind = .chat }
                 else { kind = .option(options); options += 1 }
@@ -120,7 +167,7 @@ public enum QuestionScreen {
                 rows.append(.init(kind: .submit, number: nil, checked: nil, label: String(line[Range(m.range(at: 2), in: line)!])))
             }
         }
-        guard !rows.isEmpty else { return nil }
+        guard !rows.isEmpty, options >= expected.count else { return nil }
         return QuestionDialog(page: .question(current), rows: rows, cursor: cursor, answered: answered)
     }
 
@@ -130,7 +177,7 @@ public enum QuestionScreen {
     /// Where a one-question dialog starts: its chip, the last one above the dialog's key hints.
     /// Without a chip to go by, the line before the options' first row, with room for the question.
     private static func singleHeader(_ lines: [String]) -> Int? {
-        guard let hint = lines.lastIndex(where: { $0.contains("Esc to cancel") || $0.contains("Enter to select") }) else { return nil }
+        guard let hint = lines.lastIndex(where: isHint) else { return nil }
         let above = lines[..<hint]
         if let chip = above.lastIndex(where: { chipPattern.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }) { return chip }
         guard let first = above.lastIndex(where: { line in

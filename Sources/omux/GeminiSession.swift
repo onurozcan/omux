@@ -210,7 +210,7 @@ final class GeminiSession: ObservableObject {
                 let usage = result["usage"] as? JSON
                 self.transcript.geminiUsage(model: self.model, output: usage?["outputTokens"] as? Int ?? 0)
                 let stopped = result["stopReason"] as? String == "cancelled"
-                if stopped { self.transcript.note("Stopped") }
+                if stopped { self.transcript.note("Interrupted") }
                 self.onStatus?(stopped ? .idle : .done, nil)
             } catch {
                 guard let self, self.connection === client else { return }

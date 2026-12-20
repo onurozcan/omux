@@ -9,6 +9,30 @@ import Foundation
 final class TranscriptModels {
     static let shared = TranscriptModels()
     private var models: [UUID: SessionTranscript] = [:]
+    private var readers: [ObjectIdentifier: Int] = [:]
+    private var answers: [UUID: ClaudeAnswer] = [:]
+
+    func answer(for tab: UUID, tool: String) -> ClaudeAnswer {
+        if let current = answers[tab], current.tool == tool { return current }
+        let answer = ClaudeAnswer(tool: tool)
+        answers[tab] = answer
+        return answer
+    }
+
+    func clearAnswer(_ tab: UUID) { answers[tab] = nil }
+
+    // A Claude dialog in Inbox and its chat can overlap during navigation.
+    func show(_ model: SessionTranscript) {
+        readers[ObjectIdentifier(model), default: 0] += 1
+        model.resume()
+    }
+
+    func hide(_ model: SessionTranscript) {
+        let key = ObjectIdentifier(model)
+        if let count = readers[key], count > 1 { readers[key] = count - 1; return }
+        readers[key] = nil
+        model.pause()
+    }
 
     func model(for tab: TabItem, provider: SessionProvider, claudeFile: @escaping () -> URL?, claudeFolder: @escaping () -> URL? = { nil },
                codexThread: @escaping () -> String?) -> SessionTranscript {
@@ -27,7 +51,7 @@ final class TranscriptModels {
     /// Drops the models of sessions that no longer exist, and the content of ones nothing has
     /// shown for a while, so a workspace of many sessions doesn't hold every conversation.
     func prune(keeping ids: Set<UUID>, store: Store) {
-        for id in models.keys where !ids.contains(id) { models[id]?.pause(); models[id] = nil }
+        for id in models.keys where !ids.contains(id) { models[id]?.pause(); models[id] = nil; clearAnswer(id) }
         for model in models.values {
             guard let since = model.pausedAt, Date().timeIntervalSince(since) > Self.unloadAfter else { continue }
             // A live Gemini process owns its stream. Resume its exact ID on the

@@ -56,6 +56,9 @@ final class CodexManager: ObservableObject {
     func listen(_ tabID: UUID, _ handler: ((TranscriptEvent) -> Void)?) { transcriptListeners[tabID] = handler }
     @Published private(set) var approvals: [String: [CodexApproval]] = [:]
     @Published private(set) var answering: Set<CodexApproval> = []
+    @Published private(set) var questions: [String: [CodexInput]] = [:]
+    /// A running turn retains the sandbox it started with after a settings change.
+    @Published private(set) var activePermissions: [UUID: CodexSettings.Permission] = [:]
     @Published private(set) var limits: [UsageMonitor.Limit] = []
     @Published private(set) var usageError: String?
     /// The account's plan, like "free" or "plus", from the last usage read.
@@ -202,6 +205,31 @@ final class CodexManager: ObservableObject {
         return (agents[tabID] ?? []).compactMap { approvals[$0.id]?.first }.first
     }
 
+    func question(for tabID: UUID) -> CodexInput? {
+        if let root = threads[tabID], let input = questions[root]?.first { return input }
+        return agents[tabID]?.lazy.compactMap { self.questions[$0.id]?.first }.first
+    }
+
+    func source(of input: CodexInput, in tabID: UUID) -> String {
+        agents[tabID]?.first { $0.id == input.threadID }?.name ?? "Codex"
+    }
+
+    /// Check identity too. A restarted server can reuse a request number.
+    func submit(_ input: CodexInput, tabID: UUID, skipping: Bool = false) async {
+        guard question(for: tabID) === input, turns[input.threadID] == input.turnID,
+              !input.sending, let result = input.result(skipping: skipping) else { return }
+        input.sending = true
+        input.error = nil
+        do {
+            guard let connection = connections[tabID] else { throw CodexError.disconnected }
+            try await connection.respond(to: input.requestID, result: result)
+            // The TUI has the same dialog. Keep the guard until resolved or completed.
+        } catch {
+            input.sending = false
+            input.error = error.localizedDescription
+        }
+    }
+
     /// Answers `approval`, the one the user was shown, and nothing else: once it's answered the
     /// next one moves up, and a second click (a double-click) must not accept that unseen.
     func answer(_ approval: CodexApproval, tabID: UUID, allow: Bool) async throws {
@@ -243,6 +271,8 @@ final class CodexManager: ObservableObject {
     }
 
     func shutdown() {
+        for id in threads.keys { clearActivity(id) }
+        threads.removeAll()
         connections.values.forEach { $0.close() }
         connections = [:]
         catalog.close()
@@ -261,8 +291,10 @@ final class CodexManager: ObservableObject {
         let ids = Set((threads[tabID].map { [$0] } ?? []) + (agents[tabID] ?? []).map(\.id))
         answering = answering.filter { !ids.contains($0.threadID) }
         for id in ids {
+            if questions[id] != nil { questions[id] = nil }
             approvals[id] = nil; turns[id] = nil; status[id] = nil; completedTurns[id] = nil; agentOwners[id] = nil
         }
+        activePermissions[tabID] = nil
         agents[tabID] = nil
         settings[tabID] = nil
     }
@@ -368,13 +400,35 @@ final class CodexManager: ObservableObject {
 
     private func publish(_ thread: String, _ value: CodexStatus) {
         status[thread] = value
-        let tab = threads.first(where: { $0.value == thread })?.key ?? agentOwners[thread]
-        guard let tab, let root = threads[tab] else { return }
+        guard let tab = threads.first(where: { $0.value == thread })?.key ?? agentOwners[thread] else { return }
+        publishSession(tab)
+    }
+
+    private func publishSession(_ tab: UUID) {
+        guard let root = threads[tab] else { return }
         var effective = status[root] ?? CodexStatus(state: .idle)
         if let approval = approval(for: tab) {
             effective = CodexStatus(state: .blocked, kind: "permission", detail: approval.detail)
+        } else if let input = question(for: tab) {
+            let name = source(of: input, in: tab)
+            let detail = input.prompts.count == 1 ? "\(name) has a question" : "\(name) has \(input.prompts.count) questions"
+            if input.blocking || effective.state == .blocked {
+                effective = CodexStatus(state: .blocked, kind: "question", detail: detail)
+            } else {
+                effective.kind = "optionalQuestion"
+                effective.detail = detail
+            }
         }
         onStatus?(tab, effective)
+    }
+
+    private func removeQuestions(_ thread: String, matching: (CodexInput) -> Bool) {
+        guard let current = questions[thread], current.contains(where: matching) else { return }
+        let remaining = current.filter { !matching($0) }
+        questions[thread] = remaining.isEmpty ? nil : remaining
+        if remaining.isEmpty, status[thread]?.kind == "question" {
+            status[thread] = CodexStatus(state: turns[thread] == nil ? .idle : .working)
+        }
     }
 
     private func removeApproval(_ id: CodexRequestID, owner: UUID) {
@@ -390,6 +444,17 @@ final class CodexManager: ObservableObject {
               let params = message["params"] as? [String: Any] else { return }
         let thread = params["threadId"] as? String
         if let thread, threads[owner] != thread, agentOwners[thread] != owner { return }
+        if method == "item/tool/requestUserInput", let input = CodexInput(message: message) {
+            let id = input.threadID
+            guard turns[id] == input.turnID || (turns[id] == nil && completedTurns[id] != input.turnID
+                  && [.working, .blocked].contains(status[id]?.state)),
+                  questions[id]?.contains(where: { $0.requestID == input.requestID || $0.itemID == input.itemID }) != true else { return }
+            turns[id] = input.turnID
+            questions[id, default: []].append(input)
+            if agentOwners[id] == owner, input.blocking { updateAgent(id, owner: owner, state: "waiting") }
+            publishSession(owner)
+            return
+        }
         if let thread, thread == threads[owner], let listener = transcriptListeners[owner] {
             switch method {
             case "item/agentMessage/delta":
@@ -398,7 +463,6 @@ final class CodexManager: ObservableObject {
                 let item = params["item"] as? [String: Any]
                 listener(.item(id: item?["id"] as? String ?? "", type: item?["type"] as? String ?? "", completed: method == "item/completed"))
             case "turn/started": listener(.turn(completed: false))
-            case "turn/completed": listener(.turn(completed: true))
             default: break
             }
         }
@@ -443,7 +507,12 @@ final class CodexManager: ObservableObject {
                 } catch { publish(id, CodexStatus(state: .error, detail: error.localizedDescription)) }
             }
         case "item/started", "item/completed":
-            guard thread != nil, let item = params["item"] as? [String: Any] else { return }
+            guard let thread, let item = params["item"] as? [String: Any] else { return }
+            if method == "item/completed", questions[thread] != nil,
+               let id = item["id"] as? String, let turn = params["turnId"] as? String {
+                removeQuestions(thread) { $0.itemID == id && $0.turnID == turn }
+                publishSession(owner)
+            }
             for event in CodexAgentActivity.events(in: item) {
                 updateAgent(event.id, owner: owner, name: event.name, state: event.state)
             }
@@ -453,32 +522,57 @@ final class CodexManager: ObservableObject {
             settings[owner] = value
         case "thread/status/changed":
             guard let thread, let raw = params["status"] as? [String: Any], let value = CodexStatus.decode(raw) else { return }
-            if value.state == .idle, status[thread]?.state == .done || status[thread]?.state == .error { return }
+            if value.state == .idle, let last = status[thread],
+               last.state == .done || last.state == .error || last.kind == "interrupted" { return }
             publish(thread, value)
             if agentOwners[thread] == owner {
                 updateAgent(thread, owner: owner, state: Self.agentState(value))
             }
         case "turn/started":
             guard let thread, let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String else { return }
+            if threads[owner] == thread, turns[thread] != id { activePermissions[owner] = settings[owner]?.permission }
+            removeQuestions(thread) { $0.turnID != id }
             turns[thread] = id
             approvals[thread] = nil
             if agentOwners[thread] == owner { updateAgent(thread, owner: owner, state: "running") }
             publish(thread, CodexStatus(state: .working))
         case "turn/completed":
-            guard let thread, let turn = params["turn"] as? [String: Any] else { return }
-            guard turn["id"] as? String == turns[thread] else { return }
+            guard let thread, let turn = params["turn"] as? [String: Any],
+                  let id = turn["id"] as? String, id == turns[thread] else { return }
+            removeQuestions(thread) { _ in true }
+            if threads[owner] == thread {
+                activePermissions[owner] = nil
+                // A late completion must not discard another turn's streaming reply.
+                transcriptListeners[owner]?(.turn(completed: true))
+            }
             turns[thread] = nil; approvals[thread] = nil
-            completedTurns[thread] = turn["id"] as? String
+            completedTurns[thread] = id
             let failed = turn["status"] as? String == "failed"
-            let error = turn["error"] as? [String: Any]
-            publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String))
+            if turn["status"] as? String == "interrupted" {
+                publish(thread, CodexStatus(state: .idle, kind: "interrupted"))
+            } else {
+                let error = turn["error"] as? [String: Any]
+                publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String))
+            }
             if agentOwners[thread] == owner {
                 updateAgent(thread, owner: owner, state: failed ? "errored" : turn["status"] as? String ?? "completed")
             }
         case "serverRequest/resolved":
             guard let id = CodexRequestID(params["requestId"]) else { return }
+            let owned = (threads[owner].map { [$0] } ?? []) + (agents[owner] ?? []).map(\.id)
+            let target = thread ?? owned.first { candidate in
+                questions[candidate]?.contains(where: { $0.requestID == id }) == true ||
+                approvals[candidate]?.contains(where: { $0.id == id }) == true
+            }
+            guard let target else { return }
+            removeQuestions(target) { $0.requestID == id }
             removeApproval(id, owner: owner)
-            if let thread { publish(thread, CodexStatus(state: turns[thread] == nil ? .idle : .working)) }
+            if turns[target] != nil {
+                publish(target, CodexStatus(state: .working))
+                if agentOwners[target] == owner, questions[target] == nil, approvals[target] == nil {
+                    updateAgent(target, owner: owner, state: "running")
+                }
+            } else { publishSession(owner) }
         case "account/rateLimits/updated": applyLimits(params)
         default: break
         }
@@ -573,6 +667,15 @@ final class CodexManager: ObservableObject {
             }
         }
         if agents[owner] != list { agents[owner] = list }
+        // Some child agents end through a parent activity update alone.
+        if state != nil, list.first(where: { $0.id == id })?.finished == true,
+           questions[id] != nil || approvals[id] != nil {
+            questions[id] = nil
+            approvals[id] = nil
+            completedTurns[id] = turns.removeValue(forKey: id)
+            status[id] = CodexStatus(state: .idle)
+            publishSession(owner)
+        }
     }
 }
 

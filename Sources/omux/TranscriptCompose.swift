@@ -64,6 +64,7 @@ struct ComposeBox: View {
     @State private var selected = 0
     @State private var historyIndex: Int?
     @State private var mode: String?
+    @State private var changingMode = false
     /// The screen output `readMode` last read the status line at.
     @State private var modeRead = ScreenReadMemo<UInt64>()
     @State private var commands = CommandIndex()
@@ -212,6 +213,9 @@ struct ComposeBox: View {
     @ViewBuilder private var composerBox: some View {
         let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let runtime = store.runtime[tabID] ?? TabRuntime()
+        let waiting = !planning && (runtime.provider == .codex && (runtime.hasInputDialog || codex.question(for: tabID)?.blocking == true) ||
+            runtime.provider == .claude && runtime.hasInputDialog && (runtime.awaitsQuestion || model.pendingTool?.name == "AskUserQuestion"))
+        let savedDraft = !empty || !attachments.isEmpty || !additions.isEmpty
         VStack(alignment: .leading, spacing: 0) {
             queueShelf(runtime)
             if Persistence.workspaceEnabled, addressed {
@@ -222,7 +226,14 @@ struct ComposeBox: View {
                 Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     .padding(.horizontal, 14).padding(.top, 8).help(notice)
             }
-            if !suggestions.isEmpty { suggestionList }
+            if provider == .codex, let current = codex.activePermissions[tabID],
+               let next = codex.settings[tabID]?.permission, current != next {
+                Label("This turn · \(current.label)     →     Next turn · \(next.label)", systemImage: "clock")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(WorkspaceStyle.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 13).padding(.top, 9)
+            }
+            if !waiting && !suggestions.isEmpty { suggestionList }
             if planning {
                 HStack(spacing: 6) {
                     Label(planTemplate?.name ?? "Plan as workflow", systemImage: "arrow.triangle.branch").lineLimit(1)
@@ -232,9 +243,28 @@ struct ComposeBox: View {
                         .buttonStyle(IconButtonStyle(size: 20)).help("Send to session instead")
                 }.font(.caption).foregroundStyle(Color.workspaceMint).padding(.horizontal, 13).padding(.top, 7)
             }
-            if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
-            promptField(empty: empty)
-            composerControls(runtime, empty: empty)
+            if waiting && (savedDraft || provider == .codex && codex.settings[tabID] != nil) {
+                HStack(spacing: 8) {
+                    if provider == .codex, let settings = codex.settings[tabID] {
+                        codexModeChip(settings)
+                    }
+                    Spacer(minLength: 0)
+                    if savedDraft {
+                        Label("Draft saved", systemImage: "square.and.pencil")
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(WorkspaceStyle.muted)
+                .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            } else if !waiting {
+                if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
+                promptField(empty: empty)
+                composerControls(runtime, empty: empty)
+            }
+        }
+        .onChange(of: waiting) { _, now in
+            if now { focused = false }
+            else if store.selectedTabID == tabID { focused = true }
         }
         .background(Persistence.workspaceEnabled ? WorkspaceStyle.paper : Color.primary.opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(composerBorder, lineWidth: dropping ? 1.5 : 1))
@@ -294,8 +324,7 @@ struct ComposeBox: View {
                 .help(expanded ? "Collapse prompt" : "Expand prompt for writing")
             }
             if isAgent, runtime.statusState == .working {
-                // Escape interrupts the turn in Claude Code and in Codex.
-                Button { store.sendKeys("\u{1b}", to: tabID) } label: {
+                Button { store.interruptTurn(tabID) } label: {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(Palette.error)
@@ -380,7 +409,8 @@ struct ComposeBox: View {
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("\(Self.modeName(mode)): the permission mode. Default, accept edits, plan, or auto; changed with shift-tab, as in the terminal.")
+                    .disabled(changingMode || runtime.hasInputDialog)
+                    .help(runtime.hasInputDialog ? "Answer the open dialog before changing permissions." : "Claude Code permissions · \(Self.modeName(mode))")
                 }
             }
             .environment(\.chipCompact, marks >= 1)
@@ -646,13 +676,14 @@ struct ComposeBox: View {
                 Toggle("Plan mode", isOn: Binding(get: { settings.plan }, set: { updateCodex(settings.planUpdate($0)) }))
             }
         } label: {
-            ChipLabel(text: settings.plan ? "Plan" : settings.permission.label, icon: settings.plan ? Self.modeIcon("plan") : settings.permission.icon)
+            let active = codex.activePermissions[tabID] ?? settings.permission
+            ChipLabel(text: settings.plan ? "Plan" : active.label, icon: settings.plan ? Self.modeIcon("plan") : active.icon)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("\(settings.plan ? "Plan" : settings.permission.label): what Codex may do without asking, and plan mode. A change counts from the next turn.")
+        .help("Next turn · \(settings.permission.label). A running turn keeps its current permissions.")
     }
 
     private func pickPermission(_ choice: CodexSettings.Permission) {
@@ -676,7 +707,7 @@ struct ComposeBox: View {
         Task { @MainActor in
             do {
                 try await codex.update(tabID, change)
-                if working { flash("Counts from the next turn") }
+                if working, change["permissions"] == nil { flash("Counts from the next turn") }
             } catch { flash("Codex didn't take it: \(error.localizedDescription)") }
         }
     }
@@ -884,7 +915,7 @@ struct ComposeBox: View {
     private func dismiss() -> KeyPress.Result {
         if !suggestions.isEmpty { suggestions = []; return .handled }
         guard isAgent, store.runtime[tabID]?.statusState == .working else { return .ignored }
-        store.sendKeys("\u{1b}", to: tabID)
+        store.interruptTurn(tabID)
         return .handled
     }
 
@@ -1090,32 +1121,44 @@ struct ComposeBox: View {
 
     // MARK: Mode
 
-    /// Presses shift-tab until the status line shows the mode asked for, a few tries at most:
-    /// Claude Code has no command that sets the mode directly.
+    /// Wait for each confirmed footer change before sending the next Shift-Tab.
+    /// A slow redraw must never turn one choice into a second key press.
     private func cycle(to target: String) {
-        guard target != mode else { return }
+        guard !changingMode, target != mode, !store.inputDialogOpen(tabID) else { return }
+        changingMode = true
         Task { @MainActor in
+            defer { changingMode = false }
+            var seen = Set<String>()
             for _ in 0..<Self.modes.count {
+                guard let before = readMode(force: true), seen.insert(before).inserted,
+                      !store.inputDialogOpen(tabID) else { break }
+                if before == target { return }
                 store.sendKeys("\u{1b}[Z", to: tabID)
-                try? await Task.sleep(for: .milliseconds(350))
-                readMode(force: true)
-                if mode == target { return }
+                for _ in 0..<12 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !store.inputDialogOpen(tabID) else { break }
+                    guard let current = readMode(force: true), current != before else { continue }
+                    if current == target { return }
+                    break
+                }
             }
+            flash("Claude couldn’t confirm \(Self.modeName(target)). Check the terminal with ⌥⌘P.")
         }
     }
 
-    /// Claude Code's permission mode, from its status line on screen.
-    private func readMode(force: Bool = false) {
-        guard provider == .claude, !(store.runtime[tabID]?.exited ?? true) else { modeRead.key = nil; if mode != nil { mode = nil }; return }
-        // The status line only changes with new output: none since the last read, same mode.
+    @discardableResult
+    private func readMode(force: Bool = false) -> String? {
+        guard provider == .claude, !(store.runtime[tabID]?.exited ?? true) else {
+            modeRead.key = nil
+            if mode != nil { mode = nil }
+            return nil
+        }
         let output = store.outputGeneration(tabID)
-        if !force, mode != nil, let output, output == modeRead.key { return }
+        if !force, mode != nil, let output, output == modeRead.key { return mode }
         modeRead.key = output
-        let text = store.screenLines(tabID, count: 6).joined(separator: " ")
-        // The default mode has no marker, and no shift+tab hint either: it's what the status
-        // line shows nothing about.
-        let found = ClaudeScreen.modes.first(where: { text.localizedCaseInsensitiveContains($0.0) })?.1 ?? "default"
+        guard let found = ClaudeScreen.permissionMode(store.screenLines(tabID, count: 10)) else { return nil }
         if mode != found { mode = found }
+        return found
     }
 }
 

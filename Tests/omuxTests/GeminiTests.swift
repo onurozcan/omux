@@ -172,6 +172,46 @@ final class GeminiTests: XCTestCase {
         XCTAssertEqual(response["stopReason"] as? String, "end_turn")
     }
 
+    @MainActor
+    func testCancelKeepsPartialReplyAndTheNextTurnCanFinish() async throws {
+        let root = try fixture(), cli = root.appendingPathComponent("fixture")
+        let sid = UUID().uuidString.lowercased()
+        try write("""
+        #!/bin/sh
+        expect() { IFS= read -r line && case "$line" in *"$1"*) return 0;; esac; exit 1; }
+        expect initialize
+        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+        expect new
+        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"\(sid)"}}'
+        expect first
+        echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\(sid)","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}}'
+        expect cancel
+        echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+        expect second
+        echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+        IFS= read -r line
+        """, cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let transcript = SessionTranscript(tabID: UUID(), provider: .gemini, claudeFile: { nil }, codexThread: { nil })
+        let session = GeminiSession(folder: root.path, sessionID: nil, model: nil, transcript: transcript,
+                                    environment: ["SHELL": cli.path, "PATH": "/usr/bin:/bin", "HOME": root.path])
+        defer { session.close() }
+        var states: [TabRuntime.StatusState] = []
+        session.onStatus = { state, _ in states.append(state) }
+        await session.connect()
+        XCTAssertTrue(session.send("first"))
+        for _ in 0..<200 where transcript.blocks.last?.text != "partial" { try await Task.sleep(for: .milliseconds(10)) }
+        session.cancel()
+        for _ in 0..<200 where session.working { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(transcript.endsWithInterruption)
+        XCTAssertEqual(transcript.blocks.map(\.text), ["first", "partial", "Interrupted"])
+        XCTAssertTrue(session.send("second"))
+        for _ in 0..<200 where session.working { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(transcript.endsWithInterruption)
+        XCTAssertEqual(states, [.idle, .working, .idle, .working, .done])
+        XCTAssertNil(session.error)
+    }
+
     /// Exercise the actual line transport and request IDs with an isolated script. Never
     /// touch an installed agent, its login or a network endpoint from the test suite.
     @MainActor
@@ -184,7 +224,7 @@ final class GeminiTests: XCTestCase {
         expect initialize
         echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
         expect new
-        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"\(sid)","modes":{"availableModes":[{"id":"plan"}]},"models":{"availableModels":[{"modelId":"fast"}]}}}'
+        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"\(sid)","modes":{"availableModes":[{"id":"default"},{"id":"plan"}]},"models":{"availableModels":[{"modelId":"fast"}]}}}'
         expect plan
         echo '{"jsonrpc":"2.0","id":3,"result":{}}'
         expect fast
@@ -212,6 +252,8 @@ final class GeminiTests: XCTestCase {
         XCTAssertEqual(session.model, "fast")
         XCTAssertTrue(session.send("sample"))
         XCTAssertFalse(session.send("another"))
+        await session.change("default", mode: true)
+        XCTAssertEqual(session.mode, "plan", "A prompt in progress keeps its confirmed approval mode")
         XCTAssertEqual(saved, id)
         for _ in 0..<200 where session.approvals.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         let approval = try XCTUnwrap(session.approvals.first)

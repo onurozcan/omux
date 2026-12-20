@@ -223,7 +223,8 @@ struct WorkspaceActivity: View {
                 }
                 ForEach(entries.prefix(max(0, limit - jobs.count)), id: \.tab.id) { entry in
                     if !jobs.isEmpty || entry.tab.id != entries.first?.tab.id { WorkspaceStyle.hairline.frame(height: 1) }
-                    WorkspaceSession(tab: entry.tab, group: entry.group, inbox: inbox)
+                    WorkspaceSession(tab: entry.tab, group: entry.group, inbox: inbox, inlineRequests: inbox && full)
+                    if inbox, full { InboxRequest(tab: entry.tab) }
                     if !inbox {
                         SessionAgents(tabID: entry.tab.id, activeOnly: true)
                             .padding(.leading, 48).padding(.bottom, 10)
@@ -325,6 +326,7 @@ private struct WorkspaceSession: View {
     let tab: TabItem
     let group: TabGroup
     let inbox: Bool
+    let inlineRequests: Bool
     @State private var hovering = false
     var body: some View {
         WithRuntime(tab.id) { rt in
@@ -338,14 +340,50 @@ private struct WorkspaceSession: View {
                 if let date = rt.lastActivity {
                     Text(date, style: .relative).font(.caption.monospacedDigit()).foregroundStyle(WorkspaceStyle.muted)
                 }
-                if rt.awaitsPermission {
+                if inlineRequests, rt.awaitsPermission, provider == .gemini {
+                    ReviewAction(title: "Open session")
+                } else if rt.awaitsPermission {
                     PermissionButtons(tabID: tab.id).controlSize(.small)
-                } else if inbox { ReviewAction(title: "View request") }
+                } else if inbox {
+                    ReviewAction(title: rt.statusState == .done ? "View reply" : rt.awaitsQuestion ? "Open session" : "View request")
+                }
                 else { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(WorkspaceStyle.muted) }
             }
             .background(WorkspaceStyle.hover.opacity(hovering ? 0.55 : 0), in: RoundedRectangle(cornerRadius: 10))
             .onTapGesture { store.selectedTabID = tab.id }.onHover { hovering = $0 }
         }
+    }
+}
+
+private struct InboxRequest: View {
+    @EnvironmentObject private var store: Store
+    @ObservedObject private var codex = CodexManager.shared
+    let tab: TabItem
+
+    var body: some View {
+        WithRuntime(tab.id) { rt in
+            if rt.provider == .gemini, rt.awaitsPermission, let session = store.gemini[tab.id] {
+                GeminiStatusCard(session: session, tabID: tab.id, pending: TranscriptModels.shared.existing(tab.id)?.pendingTool)
+                    .padding(.bottom, 10)
+            } else if rt.provider == .codex, !rt.awaitsPermission, let input = codex.question(for: tab.id) {
+                CodexQuestionCard(input: input, tabID: tab.id, source: codex.source(of: input, in: tab.id))
+                    .id(input.id).padding(.bottom, 10)
+            } else if rt.provider == .claude, rt.awaitsQuestion {
+                ClaudeInboxQuestion(model: TranscriptModels.shared.model(for: tab, provider: .claude,
+                    claudeFile: { [store, id = tab.id] in store.claudeTranscriptURL(for: id) },
+                    claudeFolder: { [store, id = tab.id] in store.claudeProjectFolderURL(for: id) },
+                    codexThread: { nil }))
+            }
+        }
+    }
+}
+
+private struct ClaudeInboxQuestion: View {
+    @ObservedObject var model: SessionTranscript
+    var body: some View {
+        ClaudeQuestion(model: model).padding(.bottom, 10)
+            .onAppear { TranscriptModels.shared.show(model) }
+            .onDisappear { TranscriptModels.shared.hide(model) }
     }
 }
 

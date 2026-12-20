@@ -237,6 +237,28 @@ final class TranscriptPageTests: XCTestCase {
         XCTAssertEqual(result, "Done")
     }
 
+    func testInterruptedCardStopsSendingEvenWhenThePromptHasMoved() async throws {
+        let page = try await loadPage()
+        let result = await page.run("""
+            (() => {
+              omux.setTheme({cards:true,readingMode:'review'});
+              const prompt={id:1,kind:'user',text:'Continue',pending:'sent',rev:0};
+              const render=(state,blocks)=>omux.render({session:'thread',status:state && {state},
+                blocks:blocks ? {full:true,total:blocks.length,blocks} : null});
+              render('working',[{id:0,kind:'assistant',text:'Reply',rev:0},prompt]);
+              render('interrupted',[{...prompt,id:0}]);
+              render('interrupted');
+              if (document.querySelector('.status.working,.status.done,.status .pulse')) return 'still active';
+              if (document.querySelector('.status.interrupted')?.textContent.trim() !== 'Interrupted') return 'missing interruption';
+              render(null,[{...prompt,id:0,pending:undefined},{...prompt,text:'New prompt'}]);
+              if (!document.querySelector('.status.working')?.textContent.includes('Sending')) return 'next send';
+              render('working');
+              return document.querySelector('.status.working')?.textContent.includes('Thinking') ? 'ok' : 'next turn';
+            })()
+            """)
+        XCTAssertEqual(result, "ok")
+    }
+
     func testFirstPromptKeepsPositionDuringStartupAndYieldsToRealStatus() async throws {
         let page = try await loadPage()
         page.view.frame.size.width = 293

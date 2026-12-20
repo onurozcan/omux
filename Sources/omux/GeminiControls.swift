@@ -38,11 +38,12 @@ struct GeminiControls: View {
                     }))
                 }
             } label: {
-                ChipLabel(text: session.modes.first { $0.id == session.mode }?.name ?? session.mode, icon: "lock.shield")
+                ChipLabel(text: session.modes.first { $0.id == session.mode }?.name ?? session.mode,
+                          icon: session.working ? "lock.fill" : "lock.shield")
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .disabled(session.working || session.changing)
-            .help("Gemini approval mode for this session")
+            .help(session.working ? "Gemini can change approval mode after this prompt finishes." : "Gemini approval mode for this session")
             .alert("Let Gemini approve every tool call?", isPresented: $confirmFull) {
                 Button("Cancel", role: .cancel) {}
                 Button("Allow all tools", role: .destructive) { Task { await session.change("yolo", mode: true) } }
@@ -59,26 +60,27 @@ struct GeminiStatusCard: View {
 
     var body: some View {
         if let approval = session.approvals.first {
-            Card(color: Palette.needs, title: "Allow this?", icon: "hand.raised", subtitle: "Gemini is waiting for your permission") {
-                Text(approval.title).textSelection(.enabled).font(.system(.callout, design: .monospaced))
-                if !approval.detail.isEmpty && approval.detail != approval.title {
-                    ScrollView { Text(approval.detail).textSelection(.enabled).font(.caption.monospaced()) }.frame(maxHeight: 84)
-                }
-                if approval.oldText != nil || approval.newText != nil {
-                    DiffPreview(old: approval.oldText, new: approval.newText)
-                } else if let pending, pending.id == approval.toolID, pending.old != nil || pending.new != nil {
-                    DiffPreview(old: pending.old, new: pending.new)
-                }
-                HStack {
-                    ForEach(approval.options) { option in
-                        Button(option.name) { session.answer(approval.id, option: option.id) }
-                            .buttonStyle(PromptButtonStyle(option.kind == "allow_once" ? .primary : .ghost))
+            QuestionPanel(tabID: tabID, agent: .gemini, source: "Gemini", title: "Permission needed") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(approval.title).textSelection(.enabled).font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(WorkspaceStyle.ink)
+                    if !approval.detail.isEmpty && approval.detail != approval.title {
+                        Text(approval.detail).textSelection(.enabled).font(.caption.monospaced())
+                            .foregroundStyle(WorkspaceStyle.text)
                     }
-                    if !approval.options.contains(where: { $0.kind.hasPrefix("reject") }) {
-                        Button("Cancel") { session.answer(approval.id, option: nil) }
+                    if approval.oldText != nil || approval.newText != nil {
+                        DiffPreview(old: approval.oldText, new: approval.newText)
+                    } else if let pending, pending.id == approval.toolID, pending.old != nil || pending.new != nil {
+                        DiffPreview(old: pending.old, new: pending.new)
                     }
                 }
+            } footer: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { options(approval) }
+                    VStack(alignment: .leading, spacing: 6) { options(approval) }
+                }.padding(.horizontal, 14).padding(.bottom, 12)
             }
+            .id(approval.id)
         } else if let error = session.error {
             Card(color: Palette.needs, title: "Gemini CLI", icon: "sparkle", subtitle: session.ready ? "Request failed" : "Connection needed") {
                 Text(error).textSelection(.enabled).font(.callout).lineLimit(4).help(error)
@@ -95,6 +97,17 @@ struct GeminiStatusCard: View {
                 ProgressView().controlSize(.small)
                 Text(session.sessionID == nil ? "Connecting to Gemini…" : "Resuming Gemini…").font(.callout)
             }.foregroundStyle(.secondary).padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func options(_ approval: GeminiApproval) -> some View {
+        ForEach(approval.options) { option in
+            Button(option.name) { session.answer(approval.id, option: option.id) }
+                .buttonStyle(PromptButtonStyle(option.kind == "allow_once" ? .primary : .ghost))
+        }
+        if !approval.options.contains(where: { $0.kind.hasPrefix("reject") }) {
+            Button("Cancel") { session.answer(approval.id, option: nil) }.buttonStyle(PromptButtonStyle(.ghost))
         }
     }
 }

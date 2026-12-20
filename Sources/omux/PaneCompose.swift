@@ -123,7 +123,7 @@ private struct TerminalComposeBar: View {
     }
 
     private func submit() {
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !store.inputDialogOpen(tabID) else { return }
         store.sendKeys(draft + "\r", to: tabID)
         draft = ""
     }

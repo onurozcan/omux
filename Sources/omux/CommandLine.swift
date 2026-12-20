@@ -95,6 +95,7 @@ extension Store {
                 }
                 guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
                 guard text.utf8.count <= 64 << 10 else { return .failure("text over 64 KB; write it to a file and send the path") }
+                guard !inputDialogOpen(id) else { return .failure("answer the open dialog in omux first") }
                 guard sendText(text, to: id, submit: request.submit ?? false) else { return .failure("that session isn't running") }
                 if id != caller, let name = tab(id)?.name {
                     let preview = text.replacingOccurrences(of: "\n", with: " ").prefix(80)

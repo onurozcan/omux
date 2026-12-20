@@ -103,7 +103,17 @@ extension TabGroup {
 }
 
 extension TabRuntime {
-    var needsDecision: Bool { needsAttention || statusState == .blocked || statusState == .error }
+    var needsDecision: Bool { needsAttention || statusState == .blocked || statusState == .error || statusKind == "optionalQuestion" }
+
+    /// Return in a terminal dialog can approve a change or select a default.
+    var hasInputDialog: Bool {
+        statusState == .blocked && (provider == .codex || provider == .claude)
+    }
+
+    var awaitsQuestion: Bool {
+        statusKind == "optionalQuestion" || statusState == .blocked &&
+            (statusKind == "question" || statusDetail?.hasPrefix("approve AskUserQuestion:") == true)
+    }
 }
 
 extension Store {

@@ -34,6 +34,10 @@ public final class SessionTranscript {
     public var isEmptyConversation: Bool {
         loaded && blocks.isEmpty && notice != Self.unavailableNotice
     }
+    /// Claude and Gemini can supply the interruption as part of the transcript.
+    public var endsWithInterruption: Bool {
+        blocks.last?.kind == .note && blocks.last?.text == "Interrupted"
+    }
     /// Bumped when Claude Code refused a /restart because Remote Control is connected: omux
     /// does the restart then, the way the message asks, and resumes the conversation.
     public private(set) var restartAsked = 0 { willSet { changing() } }
@@ -124,8 +128,6 @@ public final class SessionTranscript {
     /// since the earlier items are already in view above the hand-over line.
     private var codexLastItem: String?
     private var codexSkipThrough: String?
-    /// Prompts the thread listed at the last read; more means echoes were taken.
-    private var codexUserCount = 0
     private var codexReloadPending = false
     /// The thread the last read was of.
     private var codexReadThread: String?
@@ -250,7 +252,7 @@ public final class SessionTranscript {
         for index in list.indices where list[index].kind == .user && list[index].pending != nil { list[index].pending = .removed }
         list.append(ChatBlock(id: next, kind: .note, text: "Continued with \(to.label)" + (from.isAgent ? ", handed the conversation so far" : ""))); next += 1
         codexBase = list.count
-        codexLive = nil; codexLiveBlock = nil; codexUserCount = 0; codexReloadPending = false
+        codexLive = nil; codexLiveBlock = nil; codexReloadPending = false
         // An agent that ran here before resumes its conversation: only what it adds now is read.
         startAtEnd = to == .claude && claudeFile() != nil
         codexSkipThrough = to == .codex && codexThread() != nil ? codexLastItem : nil
@@ -263,7 +265,7 @@ public final class SessionTranscript {
         generation += 1
         geminiConversation = nil
         codexBase = 0
-        codexLive = nil; codexLiveBlock = nil; codexLastItem = nil; codexSkipThrough = nil; codexUserCount = 0; codexReloadPending = false
+        codexLive = nil; codexLiveBlock = nil; codexLastItem = nil; codexSkipThrough = nil; codexReloadPending = false
         codexReadThread = nil; codexAtRest = false
         startAtEnd = false
         loading = false
@@ -329,6 +331,13 @@ public final class SessionTranscript {
     // MARK: Claude Code
 
     private static let safetyInterval: TimeInterval = 10
+
+    /// The question hook can arrive before the first transcript write creates
+    /// the directory we watch. Look again as soon as the UI needs that entry.
+    public func refreshClaudeDialog() {
+        guard provider == .claude, !paused else { return }
+        tick()
+    }
 
     private func watch(_ url: URL) {
         watcher = PathWatcher(path: url.path) { [weak self] in self?.load() }
@@ -1087,18 +1096,11 @@ public final class SessionTranscript {
                 let sameThread = codexReadThread == nil || codexReadThread == thread
                 let previous = sameThread ? blocks[base...] : blocks[base..<base]
                 Self.appendCodex(items, skipping: codexLive?.id, to: &list, keeping: previous)
-                let users = list[base...].lazy.filter { $0.kind == .user }.count
                 // A settings card can follow a prompt the server hasn't recorded yet.
                 var echoes = blocks[base...].filter(\.isWaiting)
-                // Reading a thread for the first time, its earlier prompts are no echoes taken:
-                // only one that says what the newest prompt says is.
-                var taken = max(0, users - codexUserCount)
-                if codexReadThread != thread, users > 1 {
-                    let newest = list[base...].last { $0.kind == .user }?.text
-                    taken = (echoes.lastIndex { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == newest } ?? -1) + 1
+                if !echoes.isEmpty {
+                    Self.reconcileCodexPrompts(&echoes, records: list[base...], previous: previous, firstRead: codexReadThread != thread)
                 }
-                echoes.removeFirst(min(taken, echoes.count))
-                codexUserCount = users
                 codexReadThread = thread
                 codexLiveBlock = nil
                 if let live = codexLive {
@@ -1146,6 +1148,36 @@ public final class SessionTranscript {
         }
     }
 
+    /// Codex returns a sliding window of items. A new prompt can replace an
+    /// older one without increasing the number of prompts in the window.
+    private static func reconcileCodexPrompts(_ echoes: inout [ChatBlock], records: ArraySlice<ChatBlock>,
+                                              previous: ArraySlice<ChatBlock>, firstRead: Bool) {
+        let prompts = records.filter { $0.kind == .user }
+        guard !prompts.isEmpty else { return }
+        let last = previous.last { $0.kind == .user && $0.pending == nil }
+        if let id = last?.messageID, let index = prompts.lastIndex(where: { $0.messageID == id }) {
+            // Repeated prompts are distinct. A re-read of the same item takes nothing.
+            echoes.removeFirst(min(echoes.count, prompts.count - index - 1))
+        } else if !firstRead && last == nil {
+            echoes.removeFirst(min(echoes.count, prompts.count))
+        } else {
+            // First read, no overlap, or a server without item IDs. Match only
+            // the trailing records, never consume a draft just because history loaded.
+            let oldCount = previous.lazy.filter { $0.kind == .user && $0.pending == nil }.count
+            let limit = !firstRead && last?.messageID == nil ? max(0, prompts.count - oldCount) : prompts.count
+            for count in stride(from: min(limit, echoes.count), through: 1, by: -1) {
+                if zip(echoes.prefix(count), prompts.suffix(count)).allSatisfy({ echo, record in
+                    let text = echo.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Local echoes display image paths as thumbnails.
+                    return text == record.text || TranscriptParser.inlineImages(in: record.text, thumbnails: false).text == text
+                }) {
+                    echoes.removeFirst(count)
+                    break
+                }
+            }
+        }
+    }
+
     private static func keepLocalCards(in list: inout [ChatBlock], from previous: ArraySlice<ChatBlock>) {
         while previous.indices.contains(list.count) {
             let block = previous[list.count]
@@ -1178,7 +1210,11 @@ public final class SessionTranscript {
             case "userMessage":
                 let content = item["content"] as? [[String: Any]] ?? []
                 let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { add(.user, text); prompt = list.count - 1 }
+                if !text.isEmpty {
+                    add(.user, text)
+                    list[list.count - 1].messageID = item["id"] as? String
+                    prompt = list.count - 1
+                }
             case "collabAgentToolCall", "subAgentActivity":
                 guard let prompt else { continue }
                 for agent in CodexAgentActivity.events(in: item) where linkedAgents.insert(agent.id).inserted {

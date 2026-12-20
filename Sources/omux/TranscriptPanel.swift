@@ -185,6 +185,8 @@ struct TranscriptPanel: View {
             cards(runtime)
                 .frame(maxWidth: columnWidth)
                 .frame(maxWidth: .infinity)
+                .transition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: runtime.statusState == .blocked)
             if inPane {
                 // The panes share one box under them all; this pane tells it how to write here.
                 Color.clear.frame(height: 0)
@@ -201,12 +203,12 @@ struct TranscriptPanel: View {
         }
         .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.background))
         .onAppear {
-            model.resume()
+            TranscriptModels.shared.show(model)
             let ids = Set(store.allTabs.map { $0.tab.id })
             TranscriptModels.shared.prune(keeping: ids, store: store)
             TranscriptPages.shared.prune(keeping: Set(ids.map(\.uuidString)).union(["single"]))
         }
-        .onDisappear { model.pause() }
+        .onDisappear { TranscriptModels.shared.hide(model) }
         .task(id: store.conversationJump?.id) {
             guard let jump = store.conversationJump, jump.tab == tabID else { return }
             await reveal(jump)
@@ -308,10 +310,18 @@ struct TranscriptPanel: View {
             GeminiStatusCard(session: session, tabID: tabID, pending: pending)
         } else if provider == .claude, runtime.statusState == .blocked, let pending, pending.name == "ExitPlanMode", let plan = pending.new {
             PlanCard(tabID: tabID, plan: plan)
-        } else if provider == .claude, runtime.statusState == .blocked, let pending, pending.name == "AskUserQuestion", !pending.questions.isEmpty {
-            QuestionCard(tabID: tabID, questions: pending.questions)
+        } else if provider == .claude, runtime.statusState == .blocked,
+                  runtime.awaitsQuestion || pending?.name == "AskUserQuestion" && !runtime.awaitsPermission {
+            ClaudeQuestion(model: model)
         } else if runtime.awaitsPermission || codex.approval(for: tabID) != nil {
             PermissionCard(tabID: tabID, provider: provider, pending: pending)
+        } else if provider == .codex, let input = codex.question(for: tabID) {
+            CodexQuestionCard(input: input, tabID: tabID, source: codex.source(of: input, in: tabID)).id(input.id)
+        } else if provider == .codex, runtime.statusState == .blocked {
+            Card(color: WorkspaceStyle.amber, title: runtime.statusDetail ?? "Codex needs your input") {
+                Button("Open terminal") { TerminalPeek.shared.show(tabID, store: store) }
+                    .buttonStyle(PromptButtonStyle(.primary))
+            }
         } else if provider == .claude, !runtime.exited, runtime.busy {
             // Starting only once a prompt was sent and waits for it: a stopped session's shell
             // is no start, whatever its screen shows.
@@ -359,10 +369,14 @@ struct TranscriptPanel: View {
                     worked = SessionTranscript.duration(end.timeIntervalSince(start))
                 }
                 status = .init(state: "done", workedFor: worked, live: liveText)
-            case .blocked where !runtime.awaitsPermission && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
+            case .blocked where runtime.awaitsQuestion:
+                status = .init(state: "blocked")
+            case .blocked where provider != .codex && !runtime.awaitsPermission && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
                 status = .init(state: "blocked", detail: runtime.statusDetail ?? runtime.statusKind)
             case .error:
                 status = .init(state: "error", detail: runtime.statusDetail)
+            case .idle where runtime.statusKind == "interrupted" && !model.endsWithInterruption:
+                status = .init(state: "interrupted")
             default:
                 if runtime.exited, !model.blocks.isEmpty { status = .init(state: "stopped") }
             }
@@ -511,7 +525,7 @@ struct TranscriptPanel: View {
             if let action = message["action"] as? String, let id = message["id"] as? Int { requeue(action: action, id: id) }
         case "interrupt":
             // Escape with the conversation focused: stop the agent, as the stop button does.
-            if isAgent, store.runtime[tabID]?.statusState == .working { store.sendKeys("\u{1b}", to: tabID) }
+            if isAgent { store.interruptTurn(tabID) }
         case "quote":
             if let text = message["text"] as? String {
                 let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
@@ -928,6 +942,7 @@ struct TranscriptPanel: View {
     private func send(_ text: String, advance: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if provider == .codex, store.inputDialogOpen(tabID) { return }
         if machineCommand(text) { return }
         if provider == .gemini, store.usesGemini(tabID) {
             if let section = AgentSection.command(text) {
@@ -1046,10 +1061,14 @@ struct TranscriptPanel: View {
                             try? await Task.sleep(for: .seconds(2.5))
                             // The last one still sits in the box: its Return was lost to the
                             // TUI's start-up. Again, or the next would be typed onto it.
-                            if Store.inputHolds(Store.inputHead(of: starting[index - 1].text), in: store.screenLines(tabID)) {
+                            if !store.inputDialogOpen(tabID), Store.inputHolds(Store.inputHead(of: starting[index - 1].text), in: store.screenLines(tabID)) {
                                 store.sendKeys("\r", to: tabID)
                                 try? await Task.sleep(for: .seconds(1))
                             }
+                        }
+                        while store.inputDialogOpen(tabID) {
+                            guard !Task.isCancelled, store.runtime[tabID]?.exited == false else { return }
+                            try? await Task.sleep(for: .milliseconds(250))
                         }
                         guard store.sendText(queued.text, to: tabID, submit: true) else { continue }
                         if queued.echoed { sendNotice = nil } else { sent(queued.text) }

@@ -329,6 +329,7 @@
 
   function toolRowHTML(row, block) {
     const tag = tagClass(row.name);
+    const question = row.name === 'AskUserQuestion' || row.name === 'request_user_input';
     // A failed or declined edit can still contain its proposed diff. Show the
     // reason it was declined and keep it out of the changed-file count.
     const hasDiff = !row.isError && (row.old != null || row.new != null || row.unified != null);
@@ -341,6 +342,8 @@
       meta = `<span class="running agent" data-agent="${esc(agent.id)}"><span class="${agent.blocked ? 'dot pulse amber' : 'spin'}"></span>${esc(agent.activity)} · ${esc(agent.elapsed)}</span>`;
     } else if (agent) {
       meta = `<span class="meta agent" data-agent="${esc(agent.id)}">done · ${esc(agent.elapsed)} ↗</span>`;
+    } else if (question && row.running) {
+      meta = '';
     } else if (row.running) {
       meta = `<span class="running"><span class="spin"></span>Running</span>`;
     } else if (row.trimmed) {
@@ -354,10 +357,11 @@
       meta = `<span class="meta${row.isError ? ' error' : ''}">${esc(row.result || 'Done')}</span>`;
     }
     const chev = expandable ? `<span class="chev">${open ? '▴' : '▾'}</span>` : '';
-    const detail = row.name === 'Task' && agent ? row.detail : row.detail || row.name;
+    const topics = question && (row.questions || []).map(q => q.header || q.text).filter(Boolean).join(' · ');
+    const detail = question ? topics || 'Input requested' : row.name === 'Task' && agent ? row.detail : row.detail || row.name;
     const title = row.path ? ` title="${esc(row.path)}"` : '';
     let html = `<div class="tool${expandable ? ' expandable' : ''}${row.isError ? ' failed' : ''}" data-row="${esc(row.id)}">` +
-      `<span class="tag ${tag}">${esc(row.name)}</span>` +
+      `<span class="tag ${tag}">${esc(question ? 'Ask' : row.name)}</span>` +
       `<span class="detail"${title}><span>${esc(detail)}</span></span>${meta}${chev}</div>`;
     if (open && hasDiff && row.name !== 'ExitPlanMode') html += diffHTML(row);
     else if (open && hasOutput) html += outputHTML(row);
@@ -583,9 +587,11 @@
         return `<div class="status done"><span class="dot" style="background: var(--green)"></span><span>Done</span>${worked}</div>`;
       }
       case 'blocked':
-        return `<div class="status blocked"><span class="dot pulse" style="background: var(--amber)"></span><span>${esc(s.detail ? 'Needs you · ' + s.detail : 'Needs you')}</span><span class="hint">answer in the terminal or type below</span></div>`;
+        return `<div class="status blocked"><span class="dot pulse" style="background: var(--amber)"></span><span>${esc(s.detail ? 'Needs you · ' + s.detail : 'Waiting for your answer')}</span></div>`;
       case 'error':
         return `<div class="status error"><span class="dot" style="background: var(--red)"></span><span>${esc(s.detail ? 'Error · ' + s.detail : 'Error')}</span></div>`;
+      case 'interrupted':
+        return '<div class="status interrupted"><span class="dot"></span><span>Interrupted</span></div>';
       case 'stopped':
         return `<div class="status stopped">Stopped · send a message to start it again</div>`;
     }

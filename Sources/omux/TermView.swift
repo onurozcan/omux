@@ -62,6 +62,8 @@ private final class ProcessEvents: LocalProcessTerminalViewDelegate {
 
 final class TermView: LocalProcessTerminalView {
     let tabID: UUID
+    /// Invalidate delayed Return keystrokes when a turn is stopped.
+    var interruptGeneration: UInt64 = 0
     var onEvent: ((TermEvent) -> Void)?
     private let events = ProcessEvents()
     private var oscObservation: TerminalOscObservation?
