@@ -49,6 +49,7 @@ struct ChipLabel: View {
     let text: String
     var icon: String?
     var logo: NSImage?
+    var maxTextWidth: CGFloat?
     @Environment(\.chipCompact) private var compact
     @Environment(\.composeStyle) private var style
 
@@ -62,6 +63,7 @@ struct ChipLabel: View {
             // Its mark alone where the row has no room for the words; a chip with no mark keeps them.
             if !compact || (logo == nil && icon == nil) {
                 Text(text).font(.system(size: style.isEmpty ? 10 : 11.5, weight: .medium)).foregroundStyle(.primary.opacity(0.85)).lineLimit(1)
+                    .truncationMode(.middle).frame(maxWidth: maxTextWidth)
             }
             Image(systemName: "chevron.down").font(.system(size: 6.5, weight: .bold)).foregroundStyle(.tertiary)
         }
@@ -69,6 +71,8 @@ struct ChipLabel: View {
         .frame(height: style.isEmpty ? 22 : 27)
         .background(.primary.opacity(style == "focus" ? 0 : 0.07), in: RoundedRectangle(cornerRadius: style.isEmpty ? 11 : 7))
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(text))
     }
 }
 

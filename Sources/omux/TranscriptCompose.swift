@@ -28,17 +28,37 @@ enum ComposeDrafts {
     }
 }
 
+/// Keep a single set of menus alive while the composer resizes. The model
+/// title gets whatever space is left after the permission and effort controls.
+struct ComposerControlsLayout: Equatable {
+    let room: CGFloat
+    let workspace: Bool
+
+    static func stackActions(width: CGFloat, workspace: Bool) -> Bool {
+        // Reserve space for the compact controls even while Stop is visible.
+        width < (workspace ? 330 : 280)
+    }
+
+    var showDetails: Bool { room >= (workspace ? 330 : 390) }
+    var showModel: Bool { room >= 230 }
+    var showHint: Bool { !workspace && room >= 520 }
+    var modelTextWidth: CGFloat {
+        let reserved: CGFloat = showDetails ? (workspace ? 250 : 310) : 180
+        return max(0, room - reserved - (showHint ? 164 : 0))
+    }
+}
+
 struct ComposeBox: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var inspector = SessionInspector.shared
     @ObservedObject private var shelf = PromptShelf.shared
     @State private var expanded = false
     /// The width the chips have left of the composer's buttons.
-    @State private var chipRoom: CGFloat = .infinity
-    /// Room for the chips with all their words, with the hint too, and with only the model's.
-    private static let fullChipsWidth: CGFloat = 330
-    private static let hintWidth: CGFloat = 520
-    private static let compactChipsWidth: CGFloat = 220
+    @State private var chipRoom: CGFloat = 0
+    @State private var stackActions = false
+    private var controls: ComposerControlsLayout {
+        ComposerControlsLayout(room: chipRoom, workspace: Persistence.workspaceEnabled)
+    }
     private var focusMode: Bool { Persistence.workspaceEnabled && inspector.layout.focus }
     private var additions: [PromptContext] { shelf.items[tabID] ?? [] }
     let tabID: UUID
@@ -176,7 +196,10 @@ struct ComposeBox: View {
         .onDrop(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff], isTargeted: $dropping) { providers in take(providers); return true }
         .onAppear {
             pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard focused, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                guard focused, store.foregroundSessionID == tabID,
+                      let editor = NSApp.keyWindow?.firstResponder as? PromptTextView,
+                      editor.ownerID == tabID, !editor.hasMarkedText(),
+                      event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                       event.charactersIgnoringModifiers?.lowercased() == "v" else { return event }
                 return pasteFromClipboard() ? nil : event
             }
@@ -226,11 +249,11 @@ struct ComposeBox: View {
         let savedDraft = !empty || !attachments.isEmpty || !additions.isEmpty
         VStack(alignment: .leading, spacing: 0) {
             queueShelf(runtime)
-            if Persistence.workspaceEnabled, addressed {
+            if addressed {
                 RecipientChip(tabID: tabID, name: name)
                     .padding(.horizontal, 12).padding(.top, 8)
             }
-            if Persistence.workspaceEnabled, let notice {
+            if let notice {
                 Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     .padding(.horizontal, 14).padding(.top, 8).help(notice)
             }
@@ -289,7 +312,7 @@ struct ComposeBox: View {
     }
 
     private func promptField(empty: Bool) -> some View {
-        PromptEditor(text: $draft, focused: $focused, placeholder: placeholder, fontSize: Persistence.workspaceEnabled ? 14 : 13,
+        PromptEditor(tabID: tabID, text: $draft, focused: $focused, placeholder: placeholder, fontSize: Persistence.workspaceEnabled ? 14 : 13,
                      lines: expanded ? 7...18 : (focusMode ? 1...10 : 2...10)) { key in
             switch key {
             case .submit: submit(); return true
@@ -309,19 +332,25 @@ struct ComposeBox: View {
     }
 
     private func composerControls(_ runtime: TabRuntime, empty: Bool) -> some View {
-        HStack(spacing: 6) {
-            // All of it where there is room. In a narrower session the hint goes first, then
-            // the words on the effort and mode chips, then the model's: the row was wider
-            // than the session otherwise, cut off at both ends, with the hint in a column.
-            // One row, picked by the width there is. A ViewThatFits over the variants built and
-            // measured every one of them, menus included, on each keystroke and each update of a
-            // working session: most of the main thread, and typing lagged.
-            chips(runtime, hint: !Persistence.workspaceEnabled && chipRoom >= Self.hintWidth,
-                  marks: chipRoom >= Self.fullChipsWidth ? 0 : chipRoom >= Self.compactChipsWidth ? 1 : 2)
-                .fixedSize()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .clipped()
+        let layout = stackActions
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+        return layout {
+            chips(runtime)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chipRoom = $0 }
+            composerActions(runtime, empty: empty).fixedSize()
+        }
+        .onGeometryChange(for: Bool.self) {
+            ComposerControlsLayout.stackActions(width: $0.size.width, workspace: Persistence.workspaceEnabled)
+        } action: { stackActions = $0 }
+        .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
+        .padding(.horizontal, 9)
+        .padding(.bottom, 9)
+    }
+
+    private func composerActions(_ runtime: TabRuntime, empty: Bool) -> some View {
+        HStack(spacing: 6) {
             if Persistence.workspaceEnabled {
                 Button { expanded.toggle(); focused = true } label: {
                     Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -365,9 +394,6 @@ struct ComposeBox: View {
             .keyboardShortcut(.return, modifiers: .command)
             .help(planning ? "Create editable workflow in Backlog" : "Return to send · Shift-Return for a new line · ⌘Return to send")
         }
-        .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
-        .padding(.horizontal, 9)
-        .padding(.bottom, 9)
     }
 
     private var placeholder: String {
@@ -382,9 +408,7 @@ struct ComposeBox: View {
         return "Message \(name)… (⏎ to send, ⇧⏎ for a new line)"
     }
 
-    /// What stands left of the send button: attach, the chips, and a line of hint or notice.
-    /// `marks` is how far the chips are cut down to their marks: 0 none, 1 all but the model, 2 all.
-    private func chips(_ runtime: TabRuntime, hint: Bool, marks: Int) -> some View {
+    private func chips(_ runtime: TabRuntime) -> some View {
         HStack(spacing: 6) {
             if Persistence.workspaceEnabled {
                 contextMenu
@@ -399,11 +423,10 @@ struct ComposeBox: View {
                     .foregroundStyle(.secondary)
                     .help("Attach files: their paths go into the prompt. Pasting an image attaches it too.")
             }
-            if addressed && !Persistence.workspaceEnabled { RecipientChip(tabID: tabID, name: name) }
             if provider == .gemini, let session = store.gemini[tabID] {
-                GeminiControls(session: session, canSwitch: !isHQ) { pick($0, model: "default") }
-                    .environment(\.chipCompact, marks >= 1)
-            } else if provider != .custom { modelChip.environment(\.chipCompact, marks >= 2) }
+                GeminiControls(session: session, canSwitch: !isHQ, modelTextWidth: controls.modelTextWidth) { pick($0, model: "default") }
+                    .environment(\.chipCompact, !controls.showDetails)
+            } else if provider != .custom { modelChip.environment(\.chipCompact, !controls.showModel) }
             Group {
                 if isAgent && !Persistence.workspaceEnabled { effortChip }
                 if provider == .codex, let settings = codex.settings[tabID] { codexModeChip(settings) }
@@ -421,11 +444,8 @@ struct ComposeBox: View {
                     .help(runtime.hasInputDialog ? "Answer the open dialog before changing permissions." : "Claude Code permissions · \(Self.modeName(mode))")
                 }
             }
-            .environment(\.chipCompact, marks >= 1)
-            // A notice is always said, cut short if it must be; the hint only where it fits whole.
-            if let notice, !Persistence.workspaceEnabled {
-                Text(notice).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-            } else if hint {
+            .environment(\.chipCompact, !controls.showDetails)
+            if notice == nil && controls.showHint {
                 Group {
                     if provider == .shell {
                         Text("Sending starts \(UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? "Codex" : "Claude Code")")
@@ -438,7 +458,7 @@ struct ComposeBox: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
-                .fixedSize()
+                .layoutPriority(-1)
             }
         }
     }
@@ -603,7 +623,8 @@ struct ComposeBox: View {
             }
         } label: {
             // Plain, like the other chips; the marks live in the menu.
-            ChipLabel(text: combined ? title + " · " + level : title, icon: "sparkle", logo: isAgent ? ProviderLogo.image(for: provider) : nil)
+            ChipLabel(text: combined ? title + " · " + level : title, icon: "sparkle",
+                      logo: isAgent ? ProviderLogo.image(for: provider) : nil, maxTextWidth: controls.modelTextWidth)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -939,7 +960,22 @@ struct ComposeBox: View {
 
     private func submit() { submit(advance: false) }
 
+    /// A Return shortcut can arrive before the editor finishes changing tabs.
+    /// Space on a keyboard-focused Send button has no text view as responder.
+    static func canSubmit(tabID: UUID, foreground: UUID?, editor: PromptTextView?, event: NSEvent?) -> Bool {
+        guard editor?.hasMarkedText() != true, editor?.composing != true else { return false }
+        guard let event, event.type == .keyDown else { return true }
+        guard foreground == tabID, !event.isARepeat else { return false }
+        if event.keyCode == 36 || event.keyCode == 76 || editor != nil {
+            return editor?.ownerID == tabID
+        }
+        return true
+    }
+
     private func submit(advance: Bool) {
+        guard Self.canSubmit(tabID: tabID, foreground: store.foregroundSessionID,
+                             editor: NSApp.keyWindow?.firstResponder as? PromptTextView,
+                             event: NSApp.currentEvent) else { return }
         // Handle settings before building a prompt from attachments or the selected context.
         if Persistence.workspaceEnabled, isAgent, machine == nil, let section = AgentSection.command(draft) {
             draft = ""

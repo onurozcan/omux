@@ -219,33 +219,33 @@ struct ContentView: View {
 
     private var inspectorProject: UUID? {
         guard Persistence.workspaceEnabled else { return nil }
+        if let visible = store.visibleSelection { return visible.project }
         return sidebarLayout == "rail" ? rail.shownGroup(in: store.groups, selected: store.selectedGroup)?.id : store.selectedGroup?.id
     }
 
+    /// Keep the preview local. Publishing each step to the inspector would redraw the
+    /// conversation and save settings many times a second.
+    @State private var panelDrag: PanelDrag?
+
+    private var panelOwner: PanelDrag.Owner? {
+        // HQ has its own activity panel and never owns the session inspector.
+        guard panelShown else { return nil }
+        guard Persistence.workspaceEnabled else { return .legacy(store.selectedGroup?.id) }
+        // Selection and the inspector's saved layout can change on different updates.
+        guard inspector.project == inspectorProject else { return nil }
+        return .project(inspector.project, expanded: inspector.expanded)
+    }
+
     private var panelWidth: Double {
+        if let panelDrag, panelDrag.owner == panelOwner { return panelDrag.width }
         guard Persistence.workspaceEnabled else { return legacyWidth }
-        if let draggedWidth { return draggedWidth }
         return inspector.expanded ? PanelHandle.maxWidth : inspector.layout.width
     }
 
-    /// The panel's width while its gutter is dragged. The project's layout takes it when the drag
-    /// ends: written on every step, it redrew each view that follows the inspector (the
-    /// conversation and its composer among them) and saved the layout, many times a second.
-    @State private var draggedWidth: Double?
-
-    private var widthBinding: Binding<Double> {
-        guard Persistence.workspaceEnabled else { return $legacyWidth }
-        return Binding(get: { panelWidth }, set: { width in
-            if inspector.expanded { inspector.expanded = false }
-            draggedWidth = width
-        })
+    private func endPanelDrag(_ drag: PanelDrag) {
+        drag.commit(ifCurrent: panelOwner, inspector: inspector) { legacyWidth = $0 }
     }
 
-    private func endPanelDrag() {
-        guard let width = draggedWidth else { return }
-        inspector.change { $0.width = width }
-        draggedWidth = nil
-    }
     /// Room for the right panel beside the session, and no more than the panel's own width.
     /// Under the panel's least width the panel is left out, until the window is wider or the
     /// session list closes. Before the first layout it has all the room it wants.
@@ -382,7 +382,8 @@ struct ContentView: View {
                 if panelShown {
                     // As narrow as the sidebar by default; the gutter on its edge resizes it.
                     // In a window too narrow for that width it takes what the session can spare.
-                    PanelHandle(width: widthBinding, limit: panelLimit, onEnd: endPanelDrag)
+                    PanelHandle(width: panelWidth, limit: panelLimit, owner: panelOwner, drag: $panelDrag, onEnd: endPanelDrag)
+                        .id(panelOwner)
                     RightPanel(root: projectRoot, theme: theme)
                         .frame(width: min(panelWidth, panelRoom))
                         .padding(.bottom, shellGap)
@@ -415,11 +416,12 @@ struct ContentView: View {
         .preferredColorScheme(theme.colorScheme)
         .background(Color(nsColor: theme.chrome))
         .onChange(of: inspectorProject, initial: true) { _, id in inspector.select(id) }
-        .onChange(of: store.selectedTabID, initial: true) { _, id in
-            if inspector.turn?.tabID != id { inspector.turn = nil }
-            RailState.shared.noteSelection(in: store)
-            // Picking a session goes back to it.
-            store.showStats = false
+        .onChange(of: panelOwner) { _, owner in
+            if let active = panelDrag, active.owner != owner { panelDrag = nil }
+        }
+        .onChange(of: store.visibleSelection, initial: true) { _, visible in
+            if inspector.turn?.tabID != store.selectedTabID { inspector.turn = nil }
+            if visible != nil { RailState.shared.noteSelection(in: store) }
         }
         .onChange(of: theme) { _, _ in store.applyAppearance() }
         .onChange(of: fontFamily) { _, _ in store.applyAppearance() }
@@ -673,34 +675,98 @@ final class PanelLimit {
     var width: CGFloat = .infinity
 }
 
+/// One drag belongs to the layout visible at mouse-down. Cancellation only drops
+/// this value, so an expanded inspector and the saved width are both unchanged.
+@MainActor
+struct PanelDrag {
+    enum Owner: Hashable {
+        case project(UUID?, expanded: Bool)
+        case legacy(UUID?)
+    }
+
+    let owner: Owner
+    private let start: Double
+    private(set) var width: Double
+
+    init(owner: Owner, width: Double, limit: CGFloat) {
+        self.owner = owner
+        // Start at the visible edge, even when the window caps the saved width.
+        start = min(width, Double(limit), Double(PanelHandle.maxWidth))
+        self.width = start
+    }
+
+    mutating func move(by translation: CGFloat, limit: CGFloat) {
+        let most = Double(min(limit, PanelHandle.maxWidth))
+        width = min(max(start - Double(translation), Double(PanelHandle.minWidth)), most)
+    }
+
+    func commit(ifCurrent current: Owner?, inspector: SessionInspector, setLegacy: (Double) -> Void) {
+        // A vertical drag or a drag back to the original edge must not replace
+        // a larger stored width with the temporary window cap.
+        guard owner == current, width != start else { return }
+        switch owner {
+        case .legacy: setLegacy(width)
+        case .project(let id, let expanded):
+            guard inspector.project == id, inspector.expanded == expanded else { return }
+            if expanded { inspector.expanded = false }
+            inspector.change { $0.width = width }
+        }
+    }
+}
+
 /// The gutter between the session and the right panel: drag it to resize the panel.
 struct PanelHandle: View {
     static let minWidth: CGFloat = 220
     static let maxWidth: CGFloat = 900
 
-    @Binding var width: Double
+    let width: Double
     /// The panel stops where the session beside it would get too narrow.
     let limit: PanelLimit
-    var onEnd: () -> Void = {}
-    @State private var startWidth: Double?
+    let owner: PanelDrag.Owner?
+    @Binding var drag: PanelDrag?
+    let onEnd: (PanelDrag) -> Void
+    @GestureState private var dragging = false
+    @State private var hovering = false
+
+    private func hover(_ inside: Bool) {
+        guard inside != hovering else { return }
+        hovering = inside
+        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+    }
+
+    private func cancel() {
+        if let owner, drag?.owner == owner { drag = nil }
+    }
 
     var body: some View {
         Color.clear
             .frame(width: Glass.gap)
             .overlay {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
-                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .onHover(perform: hover)
                     // Measured in the window: the handle moves with the width it sets, and a drag
                     // measured from the handle itself jumped back and forth under the pointer.
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .updating($dragging) { _, active, _ in active = true }
                         .onChanged { value in
-                            let most = max(Self.minWidth, min(Self.maxWidth, limit.width))
-                            // From the width on screen: a panel held narrower than its saved
-                            // width by the window answers the first point of a drag, not the last.
-                            if startWidth == nil { startWidth = min(width, most) }
-                            width = min(max((startWidth ?? width) - value.translation.width, Self.minWidth), most)
+                            guard let owner, limit.width >= Self.minWidth else { cancel(); return }
+                            if drag?.owner != owner { drag = PanelDrag(owner: owner, width: width, limit: limit.width) }
+                            drag?.move(by: value.translation.width, limit: limit.width)
                         }
-                        .onEnded { _ in startWidth = nil; onEnd() })
+                        .onEnded { value in
+                            guard var finished = drag, finished.owner == owner else { return }
+                            drag = nil
+                            guard limit.width >= Self.minWidth else { return }
+                            finished.move(by: value.translation.width, limit: limit.width)
+                            onEnd(finished)
+                        }
+                    )
+                    // SwiftUI skips onEnded for a cancelled gesture.
+                    .onChange(of: dragging) { _, active in if !active { cancel() } }
+                    .onDisappear {
+                        cancel()
+                        hover(false)
+                    }
             }
     }
 }

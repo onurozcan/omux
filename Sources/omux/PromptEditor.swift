@@ -7,8 +7,9 @@ import SwiftUI
 /// key take seconds and the caret couldn't be moved. Here only the lines that fit are laid out
 /// to find the height, and typing is the text view's own.
 struct PromptEditor: NSViewRepresentable {
-    enum Key { case submit, submitAndAdvance, up, down, tab, escape }
+    enum Key: Equatable { case submit, submitAndAdvance, up, down, tab, escape }
 
+    let tabID: UUID
     @Binding var text: String
     @Binding var focused: Bool
     let placeholder: String
@@ -35,6 +36,7 @@ struct PromptEditor: NSViewRepresentable {
         layout.addTextContainer(container)
 
         let view = PromptTextView(frame: .zero, textContainer: container)
+        view.ownerID = tabID
         view.minSize = .zero
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.isVerticallyResizable = true
@@ -49,6 +51,9 @@ struct PromptEditor: NSViewRepresentable {
         view.isAutomaticQuoteSubstitutionEnabled = false
         view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.isContinuousSpellCheckingEnabled = false
+        view.isGrammarCheckingEnabled = false
         view.delegate = context.coordinator
         view.coordinator = context.coordinator
 
@@ -60,29 +65,23 @@ struct PromptEditor: NSViewRepresentable {
         scroll.documentView = view
         scroll.onLayout = { [weak coordinator = context.coordinator] in coordinator?.fit() }
         context.coordinator.view = view
-        context.coordinator.style()
-        view.string = text
+        context.coordinator.update(self)
         return scroll
     }
 
     func updateNSView(_ scroll: PromptScrollView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.parent = self
-        guard let view = coordinator.view else { return }
-        view.placeholder = placeholder
-        coordinator.style()
-        // The composer's news, not typing: history, a picked suggestion, a restored draft.
-        if view.string != text, !view.hasMarkedText() {
-            view.string = text
-            view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
-            view.needsDisplay = true
-        }
-        coordinator.fit()
-        coordinator.syncFocus()
+        context.coordinator.update(self)
+    }
+
+    static func dismantleNSView(_ scroll: PromptScrollView, coordinator: Coordinator) {
+        scroll.onLayout = nil
+        coordinator.detach()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PromptScrollView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? nsView.frame.width, height: max(height, context.coordinator.lineHeight * CGFloat(lines.lowerBound)))
+        let line = context.coordinator.lineHeight
+        let visible = min(max(height, line * CGFloat(lines.lowerBound)), line * CGFloat(lines.upperBound))
+        return CGSize(width: proposal.width ?? nsView.frame.width, height: visible)
     }
 
     @MainActor
@@ -90,8 +89,57 @@ struct PromptEditor: NSViewRepresentable {
         var parent: PromptEditor
         weak var view: PromptTextView?
         private var styled: CGFloat = 0
+        private let undo = UndoManager()
+        private var syncedText = ""
+        private var pendingHeight: CGFloat?
+        private var reportingFocus = false
+        private var applyingFocus = false
 
         init(_ parent: PromptEditor) { self.parent = parent }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+        func detach() {
+            view?.delegate = nil
+            view?.coordinator = nil
+            view?.ownerID = nil
+            view = nil
+            undo.removeAllActions()
+        }
+
+        func update(_ editor: PromptEditor) {
+            let resize = parent.lines != editor.lines || styled != editor.fontSize
+            guard let view else { return }
+            let changedTab = view.ownerID != editor.tabID
+            if changedTab {
+                // Normally .id(tabID) creates a new editor. Never carry a
+                // selection, marked text or undo history through a reuse.
+                view.ownerID = nil
+                if view.hasMarkedText() {
+                    view.inputContext?.discardMarkedText()
+                    view.unmarkText()
+                }
+                view.ownerID = editor.tabID
+            }
+            parent = editor
+            view.placeholder = editor.placeholder
+            defer { syncFocus() }
+            guard !view.hasMarkedText() else { return }
+            style()
+            // Keep the last value handed to SwiftUI. Live session updates should
+            // not bridge the text storage or remeasure an unchanged draft.
+            if changedTab || syncedText != editor.text {
+                syncedText = editor.text
+                view.breakUndoCoalescing()
+                view.string = syncedText
+                undo.removeAllActions()
+                let caret = NSRange(location: view.textStorage?.length ?? 0, length: 0)
+                view.setSelectedRange(caret)
+                if view.window != nil { view.scrollRangeToVisible(caret) }
+                view.needsDisplay = true
+                fit()
+            } else if resize { fit() }
+        }
 
         var font: NSFont { .systemFont(ofSize: parent.fontSize) }
         var lineHeight: CGFloat {
@@ -115,55 +163,73 @@ struct PromptEditor: NSViewRepresentable {
 
         /// The height for the text, up to `lines`: what lies below the last line that fits is never laid out.
         func fit() {
-            guard let view, let layout = view.layoutManager, let container = view.textContainer else { return }
+            guard let view, let layout = view.layoutManager, let container = view.textContainer,
+                  container.size.width > 0 else { return }
             let line = lineHeight
             let cap = line * CGFloat(parent.lines.upperBound)
             layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: 0, width: container.size.width, height: cap + line), in: container)
             let used = layout.usedRect(for: container).height
             let height = min(max(ceil(used), line * CGFloat(parent.lines.lowerBound)), cap)
+            // Coalesce edits and resizes that happen during the same layout pass.
+            if pendingHeight != nil { pendingHeight = height; return }
             guard abs(height - parent.height) > 0.5 else { return }
-            // Not while SwiftUI is drawing: the height is state.
-            DispatchQueue.main.async { [weak self] in self?.parent.height = height }
+            pendingHeight = height
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.view != nil, let height = self.pendingHeight else { return }
+                self.pendingHeight = nil
+                if abs(height - self.parent.height) > 0.5 { self.parent.height = height }
+            }
         }
 
         /// Puts the caret in the field when the composer asks for it, and lets it go when it no longer does.
         func syncFocus() {
-            guard let view, let window = view.window else { return }
-            let isFirst = window.firstResponder === view
-            if parent.focused, !isFirst {
-                DispatchQueue.main.async { [weak view] in
-                    guard let view, view.coordinator?.parent.focused == true, view.window?.firstResponder !== view else { return }
-                    view.window?.makeFirstResponder(view)
-                }
-            } else if !parent.focused, isFirst {
-                DispatchQueue.main.async { [weak view] in
-                    guard let view, view.coordinator?.parent.focused == false, view.window?.firstResponder === view else { return }
-                    view.window?.makeFirstResponder(nil)
+            guard !reportingFocus, !applyingFocus, let view, let window = view.window,
+                  parent.focused != (window.firstResponder === view) else { return }
+            applyingFocus = true
+            DispatchQueue.main.async { [weak self, weak window, weak previous = window.firstResponder, owner = parent.tabID] in
+                guard let self else { return }
+                self.applyingFocus = false
+                guard !self.reportingFocus, let view = self.view, let window, view.window === window else { return }
+                guard view.ownerID == owner else { self.syncFocus(); return }
+                // A click or a tab change can move focus while a request is queued.
+                guard window.firstResponder === previous else { self.focusChanged(); return }
+                if self.parent.focused != (window.firstResponder === view) {
+                    window.makeFirstResponder(self.parent.focused ? view : nil)
                 }
             }
         }
 
-        func focusChanged(_ now: Bool) {
-            guard parent.focused != now else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.parent.focused != now else { return }
-                self.parent.focused = now
+        func focusChanged() {
+            guard !reportingFocus else { return }
+            reportingFocus = true
+            DispatchQueue.main.async { [weak self, owner = parent.tabID] in
+                guard let self else { return }
+                self.reportingFocus = false
+                guard let view = self.view, let window = view.window else { return }
+                guard view.ownerID == owner else { self.syncFocus(); return }
+                let focused = window.firstResponder === view
+                if self.parent.focused != focused { self.parent.focused = focused }
             }
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let view else { return }
-            parent.text = view.string
+            guard let view, (notification.object as? NSTextView) === view else { return }
+            publishText()
             fit()
         }
 
+        func publishText() {
+            guard let view, view.ownerID == parent.tabID, !view.hasMarkedText() else { return }
+            let text = view.string
+            guard syncedText != text else { return }
+            syncedText = text
+            parent.text = text
+        }
+
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+            guard let view, view === textView, view.ownerID == parent.tabID, !view.hasMarkedText(), !view.composing,
+                  view.window?.firstResponder === view else { return false }
             switch selector {
-            case #selector(NSResponder.insertNewline(_:)):
-                // ⇧Return is a new line; Return sends, ⇧⌘Return sends and moves on.
-                if flags == .shift { textView.insertNewlineIgnoringFieldEditor(nil); return true }
-                return parent.onKey(flags.contains(.command) && flags.contains(.shift) ? .submitAndAdvance : .submit)
             case #selector(NSResponder.moveUp(_:)):
                 return parent.onKey(.up)
             case #selector(NSResponder.moveDown(_:)):
@@ -200,19 +266,71 @@ final class PromptScrollView: NSScrollView {
 /// The text view with its placeholder, telling the composer when it takes or leaves the keyboard.
 final class PromptTextView: NSTextView {
     weak var coordinator: PromptEditor.Coordinator?
+    var ownerID: UUID?
+    private(set) var composing = false
+    private var wasEmpty = true
     var placeholder = "" {
-        didSet { if placeholder != oldValue, string.isEmpty { needsDisplay = true } }
+        didSet {
+            guard placeholder != oldValue else { return }
+            setAccessibilityLabel(placeholder)
+            setAccessibilityPlaceholderValue(placeholder)
+            if textStorage?.length == 0 { needsDisplay = true }
+        }
+    }
+
+    enum ReturnAction: Equatable { case newline, send(PromptEditor.Key), consume }
+
+    /// Only a physical Return or keypad Enter can send. Other sources of
+    /// insertNewline (input methods, dictation and text bindings) stay in AppKit.
+    static func returnAction(keyCode: UInt16, flags: NSEvent.ModifierFlags, marked: Bool, repeated: Bool) -> ReturnAction? {
+        guard keyCode == 36 || keyCode == 76 else { return nil }
+        let modifiers = flags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad])
+        if marked { return modifiers.contains(.command) ? .consume : nil }
+        if modifiers == .shift { return .newline }
+        guard modifiers.isEmpty || modifiers == .command || modifiers == [.command, .shift] else { return nil }
+        if repeated { return .consume }
+        return .send(modifiers.contains(.shift) ? .submitAndAdvance : .submit)
+    }
+
+    private func handleReturn(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, window?.firstResponder === self,
+              let coordinator, coordinator.view === self, ownerID == coordinator.parent.tabID,
+              let action = Self.returnAction(keyCode: event.keyCode, flags: event.modifierFlags,
+                                             marked: composing || hasMarkedText(), repeated: event.isARepeat) else { return false }
+        switch action {
+        case .newline: insertNewlineIgnoringFieldEditor(nil); return true
+        case .send(let key): return coordinator.parent.onKey(key)
+        case .consume: return true
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Command shortcuts can reach the window's menu before keyDown.
+        if event.modifierFlags.contains(.command), handleReturn(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        composing = hasMarkedText()
+        defer { composing = false }
+        if !handleReturn(event) { super.keyDown(with: event) }
+    }
+
+    override func unmarkText() {
+        let marked = hasMarkedText()
+        super.unmarkText()
+        if marked { coordinator?.publishText() }
     }
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
-        if became { coordinator?.focusChanged(true) }
+        if became { coordinator?.focusChanged() }
         return became
     }
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { coordinator?.focusChanged(false) }
+        if resigned { coordinator?.focusChanged() }
         return resigned
     }
 
@@ -224,12 +342,14 @@ final class PromptTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         // The placeholder shows only while the field is empty.
-        if string.count <= 1 { needsDisplay = true }
+        let empty = textStorage?.length == 0
+        if wasEmpty != empty { needsDisplay = true }
+        wasEmpty = empty
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
+        guard textStorage?.length == 0, !hasMarkedText(), !placeholder.isEmpty else { return }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = PromptEditor.lineSpacing
         paragraph.lineBreakMode = .byTruncatingTail

@@ -40,17 +40,18 @@ final class Store: ObservableObject {
     /// Sessions explicitly opened in the workspace composer, without changing the project's default view.
     @Published var composerSessions = Set<UUID>()
     private(set) var gemini: [UUID: GeminiSession] = [:]
+    private let homeState: HomeState
+    private var replacingSelection = false
     @Published var selectedTabID: UUID? {
         didSet {
             // Deferred: this fires inside the List's selection update.
             guard let id = selectedTabID else { return }
-            if Persistence.workspaceEnabled, HomeState.shared.shown, oldValue == id {
-                RailState.shared.noteSelection(in: self)
-                showStats = false
-            }
-            // Going to a session leaves Home, also when it is the session that was selected already.
-            if HomeState.shared.shown { HomeState.shared.shown = false }
             if let maximized = maximizedID, maximized != id { maximizedID = nil }
+            // Replacing a closed pane behind Home or HQ isn't a visit to the next session.
+            if replacingSelection && (homeState.shown || showStats) { return }
+            if showStats { showStats = false }
+            // Going to a session leaves Home, also when it is the session that was selected already.
+            if homeState.shown { homeState.shown = false }
             DispatchQueue.main.async { [weak self] in
                 self?.clearAttention(id)
                 self?.refreshBusy(id)
@@ -125,7 +126,7 @@ final class Store: ObservableObject {
     /// Below this, a pane isn't split further; the new pane joins the layout at the top level instead.
     static let comfortablePane = CGSize(width: 360, height: 220)
     /// The sessions in the layout, in reading order.
-    var splitIDs: [UUID] { selectedGroup.flatMap { layouts[$0.id] }?.ids ?? [] }
+    var splitIDs: [UUID] { selectedGroup.flatMap { projectLayout(layouts[$0.id], in: $0) }?.ids ?? [] }
     /// Sessions each session started with `omux new`; only those may it steer or close.
     var cliChildren: [UUID: Set<UUID>] = [:]
     /// Projects already told, this launch, that their agent waits for a folder.
@@ -143,11 +144,16 @@ final class Store: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     #if DEBUG
-    /// An inert workspace for request-handler tests. No restore, observers or auto-resume.
-    init(testing groups: [TabGroup]) { self.groups = groups }
+    /// An inert workspace with no persistence, observers or auto-resume.
+    init(testing groups: [TabGroup], layouts: [String: PaneLayout] = [:], home: HomeState? = nil) {
+        self.groups = groups
+        homeState = home ?? HomeState()
+        restoreLayouts(layouts)
+    }
     #endif
 
     private init() {
+        homeState = .shared
         let loaded = Persistence.loadWorkspace()
         let saved = loaded.workspace
         var groups = saved?.groups ?? []
@@ -175,12 +181,7 @@ final class Store: ObservableObject {
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.save() }
             .store(in: &cancellables)
-        // The saved arrangements, minus sessions that no longer exist.
-        for (key, saved) in saved?.layouts ?? [:] {
-            guard let gid = UUID(uuidString: key), groups.contains(where: { $0.id == gid }),
-                  let live = saved.keeping({ allIDs.contains($0) }), live.ids.count > 1 else { continue }
-            layouts[gid] = live
-        }
+        restoreLayouts(saved?.layouts ?? [:])
 
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.async {
@@ -250,7 +251,7 @@ final class Store: ObservableObject {
         return location(of: tabID).map { groups[$0.group] }
     }
 
-    var viewingHQ: Bool { HomeState.shared.shown && HomeState.shared.page == .hq && !showStats }
+    var viewingHQ: Bool { homeState.shown && homeState.page == .hq && !showStats }
     var foregroundSessionID: UUID? { viewingHQ ? headquarters?.tab.id : selectedTabID }
 
     func showConversation(_ id: UUID) {
@@ -273,6 +274,19 @@ final class Store: ObservableObject {
 
     func focusHQ() {
         if let id = headquarters?.tab.id { clearAttention(id) }
+    }
+
+    struct VisibleSelection: Equatable {
+        let tab: UUID
+        let project: UUID
+    }
+
+    /// A background replacement never visits a session. A move can change the
+    /// visible project without changing the selected session's identifier.
+    var visibleSelection: VisibleSelection? {
+        guard !homeState.shown, !showStats, let id = selectedTabID,
+              let project = group(containing: id)?.id else { return nil }
+        return VisibleSelection(tab: id, project: project)
     }
 
     var selectedTab: TabItem? { selectedTabID.flatMap(tab) }
@@ -327,15 +341,37 @@ final class Store: ObservableObject {
         return shown.ids
     }
 
-    /// The panes of the project `id` belongs to, without sessions that no longer exist.
+    // Older workspaces could retain a pane after its session moved to another
+    // project. Keep only this project's sessions, once each, in reading order.
+    private func projectLayout(_ saved: PaneLayout?, in group: TabGroup) -> PaneLayout? {
+        guard let saved else { return nil }
+        var members = Set(group.tabs.map(\.id))
+        guard let live = saved.keeping({ members.remove($0) != nil }), live.ids.count > 1 else { return nil }
+        return live
+    }
+
+    private func restoreLayouts(_ saved: [String: PaneLayout]) {
+        for (key, layout) in saved {
+            guard let gid = UUID(uuidString: key), let group = groups.first(where: { $0.id == gid }),
+                  let live = projectLayout(layout, in: group) else { continue }
+            layouts[gid] = live
+        }
+    }
+
+    /// The project's layout, even when this particular session is shown alone.
     func layout(near id: UUID) -> PaneLayout? {
-        guard let gid = group(containing: id)?.id else { return nil }
-        return layouts[gid]?.keeping({ tab($0) != nil })
+        guard let group = group(containing: id) else { return nil }
+        return projectLayout(layouts[group.id], in: group)
     }
 
     private func setLayout(_ new: PaneLayout?, near id: UUID) {
         guard let gid = group(containing: id)?.id else { return }
-        if let new, new.ids.count > 1 { layouts[gid] = new } else { layouts[gid] = nil; maximizedID = nil }
+        if let new, new.ids.count > 1 {
+            layouts[gid] = new
+        } else {
+            if let maximizedID, layouts[gid]?.contains(maximizedID) == true { self.maximizedID = nil }
+            layouts[gid] = nil
+        }
     }
 
     /// The arrangement on screen, or nil for the selected session alone.
@@ -468,19 +504,25 @@ final class Store: ObservableObject {
     }
 
     func removeFromSplit(_ id: UUID) {
-        guard let current = layout(near: id) else { return }
+        guard let next = detachPane(id), selectedTabID == id else { return }
+        selectAfterRemoval(next)
+    }
+
+    /// Moving a session also detaches its pane, but keeps the moved session selected.
+    @discardableResult private func detachPane(_ id: UUID) -> UUID? {
+        guard let current = layout(near: id), current.contains(id) else { return nil }
         let remaining = current.removing(id)
         setLayout(remaining, near: id)
         if maximizedID == id { maximizedID = nil }
-        selectedTabID = Self.selection(afterRemoving: id, selected: selectedTabID, remaining: remaining)
+        // Capture the sole survivor even when setLayout discarded the collapsed split.
+        return remaining?.ids.first
     }
 
-    /// Who is selected once `id` leaves the panes: a pane that stays, when `id` was the one
-    /// selected. Left selected, the pane just closed was what the window showed, alone, once two
-    /// panes became one, and the session that stayed was hidden behind it (#87).
-    nonisolated static func selection(afterRemoving id: UUID, selected: UUID?, remaining: PaneLayout?) -> UUID? {
-        guard selected == id, let next = remaining?.ids.first else { return selected }
-        return next
+    private func selectAfterRemoval(_ id: UUID?) {
+        guard selectedTabID != id else { return }
+        replacingSelection = true
+        defer { replacingSelection = false }
+        selectedTabID = id
     }
 
     /// Evens out the selected project's panes.
@@ -2013,9 +2055,7 @@ final class Store: ObservableObject {
         runtime[id] = nil
         sessions[id] = nil
         // Only the closed pane goes; its neighbours fill the space and one of them takes the selection.
-        let wasOnCanvas = layout(near: id)?.contains(id) == true
-        removeFromSplit(id)
-        let nextPane = wasOnCanvas ? layout(near: id)?.ids.first : nil
+        let nextPane = detachPane(id)
         CoordinatorHub.shared.forget(id)
         cliChildren[id] = nil
         for key in cliChildren.keys { cliChildren[key]?.remove(id) }
@@ -2030,7 +2070,7 @@ final class Store: ObservableObject {
         groups[loc.group].tabs.remove(at: loc.tab)
         if selectedTabID == id {
             let siblings = groups[loc.group].tabs
-            selectedTabID = nextPane ?? (siblings.isEmpty ? allTabs.first?.tab.id : siblings[min(loc.tab, siblings.count - 1)].id)
+            selectAfterRemoval(nextPane ?? (siblings.isEmpty ? allTabs.first?.tab.id : siblings[min(loc.tab, siblings.count - 1)].id))
         }
     }
 
@@ -2123,8 +2163,7 @@ final class Store: ObservableObject {
 
     func moveTab(_ id: UUID, toGroup groupID: UUID) {
         guard let loc = location(of: id), let gi = groups.firstIndex(where: { $0.id == groupID }), groups[loc.group].id != groupID else { return }
-        // Panes hold one project.
-        removeFromSplit(id)
+        detachPane(id)
         let tab = groups[loc.group].tabs.remove(at: loc.tab)
         groups[gi].tabs.append(tab)
         groups[gi].isCollapsed = false
@@ -2274,7 +2313,7 @@ final class Store: ObservableObject {
                 groups[gi].tabs.remove(at: loc.tab)
                 groups[gi].tabs.insert(tab, at: min(position, groups[gi].tabs.count))
             } else {
-                removeFromSplit(tab.id)
+                detachPane(tab.id)
                 groups[loc.group].tabs.remove(at: loc.tab)
                 groups[gi].tabs.insert(tab, at: min(position, groups[gi].tabs.count))
                 groups[gi].isCollapsed = false

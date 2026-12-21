@@ -4,6 +4,7 @@ import OmuxCore
 struct GeminiControls: View {
     @ObservedObject var session: GeminiSession
     var canSwitch = true
+    var modelTextWidth: CGFloat?
     let switchAgent: (SessionProvider) -> Void
     @State private var confirmFull = false
 
@@ -25,7 +26,7 @@ struct GeminiControls: View {
             }
         } label: {
             ChipLabel(text: "Gemini · " + (session.models.first { $0.id == session.model }?.name ?? session.model)
-                .replacingOccurrences(of: "gemini-", with: ""), icon: "sparkle")
+                .replacingOccurrences(of: "gemini-", with: ""), icon: "sparkle", maxTextWidth: modelTextWidth)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help(canSwitch ? "Choose a Gemini model or switch agents" : "Choose a Gemini model")
@@ -42,7 +43,7 @@ struct GeminiControls: View {
                 }
             } label: {
                 ChipLabel(text: session.modes.first { $0.id == session.mode }?.name ?? session.mode,
-                          icon: session.working ? "lock.fill" : "lock.shield")
+                          icon: session.working ? "lock.fill" : "lock.shield", maxTextWidth: 80)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .disabled(session.working || session.changing)
