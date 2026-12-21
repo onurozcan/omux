@@ -36,7 +36,7 @@ Use the puzzle piece in either composer to browse local agent tools. You can als
 
 Workspace reads the selected project and user configuration. A connected Codex session can also report installed plugins, available skills, MCP connections and current permissions. Opening the Claude Code MCP card in chat checks server health. Remote sessions use the agent tools on the remote machine.
 
-Review tool requests in the conversation or **Inbox**. **Allow once** approves only the displayed request. **Deny** declines it. When the agent offers additional options, open **More permission choices** (•••) and check how long the permission lasts.
+Review tool requests in the conversation, in **Inbox**, or by choosing **Review** next to a session. The card shows the available choices together. **Allow once** approves just this request. Check the scope before granting access for a turn, a session, or future requests. If omux cannot recognize a prompt, use the terminal icon to inspect it.
 
 ### Gemini in local projects
 

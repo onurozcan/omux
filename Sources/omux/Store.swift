@@ -1012,13 +1012,34 @@ final class Store: ObservableObject {
         terminals[id]?.terminalInputStateSnapshot()?.bracketedPasteMode == true
     }
 
+    /// Only inspect a live, blocked tool dialog. The agent may finish drawing it
+    /// after reporting the blocked state. Typed Codex requests always win.
+    func screenPermission(_ id: UUID) -> PermissionRequest? {
+        guard let rt = runtime[id], !rt.exited, rt.awaitsPermission, let view = terminals[id] else { return nil }
+        let snapshot = PermissionSnapshot(terminal: ObjectIdentifier(view), generation: view.outputGeneration, stamp: rt.lastActivity)
+        let lines = view.permissionLines()
+        guard view.outputGeneration == snapshot.generation else { return nil }
+        switch rt.provider {
+        case .claude:
+            return .claude(detail: rt.statusDetail, snapshot: snapshot, once: Self.allowKeys(for: lines),
+                           extended: ClaudePermissionMenu.additional(lines))
+        case .codex:
+            let manager = CodexManager.shared
+            guard rt.statusKind == "approval", rt.agentConnected, manager.isConnected(id),
+                  manager.approval(for: id) == nil, manager.question(for: id) == nil,
+                  let menu = CodexPermissionMenu(lines: lines) else { return nil }
+            return .codexMenu(menu, snapshot)
+        default: return nil
+        }
+    }
+
     /// Use the exact request which supplied the visible buttons. An agent may
-    /// advance, disconnect or switch providers while a menu is open.
-    func answerPermission(_ id: UUID, request: PermissionRequest, choice: PermissionChoice) {
-        guard let rt = runtime[id], !rt.exited, rt.awaitsPermission else { return }
+    /// advance, disconnect or switch providers while the user is reviewing the choices.
+    func answerPermission(_ id: UUID, request: PermissionRequest, choice: PermissionChoice) -> Bool {
+        guard let rt = runtime[id], !rt.exited, rt.awaitsPermission else { return false }
         switch request {
         case let .gemini(approval):
-            guard rt.provider == .gemini, let session = gemini[id] else { return }
+            guard rt.provider == .gemini, let session = gemini[id], session.approvals.first?.id == approval.id else { return false }
             switch choice {
             case .allow, .deny:
                 let option = approval.single(choice == .allow ? "allow_once" : "reject_once")
@@ -1026,43 +1047,42 @@ final class Store: ObservableObject {
             case .other(let option): session.answer(approval.id, option: option)
             }
         case let .codex(approval):
-            guard rt.provider == .codex else { return }
+            guard rt.provider == .codex, CodexManager.shared.approval(for: id) == approval else { return false }
             Task {
                 do { try await CodexManager.shared.answer(approval, tabID: id, choice: choice) }
                 catch { Self.showError("Couldn't answer Codex", error.localizedDescription) }
             }
-        case let .claude(detail, stamp, once, extended):
-            guard rt.provider == .claude, rt.statusDetail == detail, rt.lastActivity == stamp,
-                  let view = terminals[id] else { return }
-            let lines = view.lastLines(24)
+        case let .codexMenu(menu, snapshot):
+            guard case let .codexMenu(current, live) = screenPermission(id), snapshot == live, menu == current,
+                  case let .other(option) = choice, let key = current.options.first(where: { $0.id == option })?.keys,
+                  let view = terminals[id], view.outputGeneration == live.generation else { return false }
+            view.send(txt: key)
+        case let .claude(detail, snapshot, once, extended):
+            guard rt.provider == .claude, rt.statusDetail == detail, rt.lastActivity == snapshot.stamp,
+                  let view = terminals[id], ObjectIdentifier(view) == snapshot.terminal,
+                  view.outputGeneration == snapshot.generation else { return false }
+            let lines = view.permissionLines()
+            let keys: String
             switch choice {
             case .allow:
-                guard let once, Self.allowKeys(for: lines) == once else { return }
-                view.send(txt: once)
-            case .deny: view.send(txt: "\u{1b}")
-            case .other(let text):
-                guard text == extended, text == ClaudeScreen.extendedChoice(lines) else { return }
-                view.send(txt: "2")
+                guard let once, Self.allowKeys(for: lines) == once else { return false }
+                keys = once
+            case .deny: keys = "\u{1b}"
+            case .other(let id):
+                guard extended.contains(where: { $0.id == id }),
+                      let digit = ClaudePermissionMenu.keys(for: id, in: lines) else { return false }
+                keys = digit
             }
+            guard view.outputGeneration == snapshot.generation else { return false }
+            view.send(txt: keys)
         }
+        return true
     }
 
     /// Never choose a highlighted rule such as "Always allow" for a one-time approval.
     /// Leave unfamiliar prompts in the terminal for the user to review.
     nonisolated static func allowKeys(for lines: [String]) -> String? {
-        let first = #"^[\s│]*(❯\s*)?1\.\s+"#
-        let plain = #"^[\s│]*(❯\s*)?(yes|allow)( once)?[\s│]*$"#
-        for line in lines.reversed() {
-            if line.range(of: first, options: .regularExpression) != nil {
-                let choice = line.replacingOccurrences(of: first, with: "", options: .regularExpression)
-                return choice.range(of: plain, options: [.regularExpression, .caseInsensitive]) == nil ? nil : "1"
-            }
-            if line.range(of: plain, options: [.regularExpression, .caseInsensitive]) != nil {
-                return line.contains("❯") ? "\r" : "y"
-            }
-            if line.range(of: #"^[\s│]*❯\s*(allow|yes|always)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
-        }
-        return nil
+        ClaudePermissionMenu.once(lines)
     }
 
     /// Keep the latest measurement even on Home and Statistics. A shortcut can leave

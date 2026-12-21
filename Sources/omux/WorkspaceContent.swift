@@ -374,7 +374,7 @@ private struct InboxRequest: View {
                 GeminiStatusCard(session: session, tabID: tab.id, pending: TranscriptModels.shared.existing(tab.id)?.pendingTool)
                     .padding(.bottom, 10)
             } else if rt.awaitsPermission, let provider = rt.provider, provider == .codex || provider == .claude {
-                PermissionCard(tabID: tab.id, provider: provider, pending: TranscriptModels.shared.existing(tab.id)?.pendingTool)
+                PermissionButtons(tabID: tab.id, presentation: .expanded, pending: TranscriptModels.shared.existing(tab.id)?.pendingTool)
                     .padding(.bottom, 10)
             } else if rt.provider == .codex, !rt.awaitsPermission, let input = codex.question(for: tab.id) {
                 CodexQuestionCard(input: input, tabID: tab.id, source: codex.source(of: input, in: tab.id))

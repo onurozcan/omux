@@ -9,28 +9,147 @@ struct CodexApproval: Hashable, Identifiable {
     let method: String
     let detail: String
     let reason: String?
-    private let offered: Set<String>?
+    private let offered: [Decision]
+    let needsTerminalOptions: Bool
+    let profile: CodexPermissionProfile?
+    let elicitation: CodexElicitation?
+
+    /// Keep each rule's exact arguments. The button only carries an ID local
+    /// to this approval, never a command or an editable policy payload.
+    private enum Decision: Hashable {
+        case simple(String)
+        case prefix([String])
+        case network(host: String, action: String)
+
+        init?(_ value: Any, command: Bool) {
+            if let name = value as? String, ["accept", "acceptForSession", "decline", "cancel"].contains(name) {
+                self = .simple(name)
+                return
+            }
+            guard command, let object = value as? [String: [String: Any]], object.count == 1 else { return nil }
+            if let item = object["acceptWithExecpolicyAmendment"], item.count == 1,
+               let prefix = item["execpolicy_amendment"] as? [String],
+               let first = prefix.first, !first.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self = .prefix(prefix)
+            } else if let item = object["applyNetworkPolicyAmendment"], item.count == 1,
+                      let rule = item["network_policy_amendment"] as? [String: String], rule.count == 2,
+                      let host = rule["host"], !host.isEmpty,
+                      host.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)) == nil,
+                      let action = rule["action"], action == "allow" || action == "deny" {
+                self = .network(host: host, action: action)
+            } else { return nil }
+        }
+
+        func extra(at index: Int) -> (id: String, title: String)? {
+            switch self {
+            case .simple("acceptForSession"): return ("acceptForSession", "Allow for this session")
+            case .simple("cancel"): return ("cancel", "Cancel turn")
+            case .simple: return nil
+            case .prefix(let tokens):
+                let prefix = tokens.map { String(reflecting: $0) }.joined(separator: " ")
+                return ("rule-\(index)", "Always allow commands starting with " + prefix)
+            case .network(let host, let action):
+                return ("rule-\(index)", (action == "allow" ? "Always allow connections to " : "Always block connections to ") + host)
+            }
+        }
+
+        var value: Any {
+            switch self {
+            case .simple(let name): return name
+            case .prefix(let prefix):
+                return ["acceptWithExecpolicyAmendment": ["execpolicy_amendment": prefix]]
+            case .network(let host, let action):
+                return ["applyNetworkPolicyAmendment": ["network_policy_amendment": ["host": host, "action": action]]]
+            }
+        }
+    }
 
     init?(message: [String: Any]) {
         guard let method = message["method"] as? String,
-              ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"].contains(method),
+              ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval",
+               "mcpServer/elicitation/request"].contains(method),
               let id = CodexRequestID(message["id"]),
               let params = message["params"] as? [String: Any],
               let thread = params["threadId"] as? String,
               let turn = params["turnId"] as? String else { return nil }
         self.id = id; threadID = thread; turnID = turn; self.method = method
         reason = params["reason"] as? String
-        detail = params["command"] as? String ?? reason ?? "Approve file changes in Codex"
-        offered = (params["availableDecisions"] as? [Any]).map { Set($0.compactMap { $0 as? String }) }
+        if method == "mcpServer/elicitation/request" {
+            guard let form = CodexElicitation(params: params) else { return nil }
+            elicitation = form
+            detail = form.detail
+            profile = nil
+            offered = []
+            needsTerminalOptions = false
+            return
+        }
+        elicitation = nil
+        if method == "item/permissions/requestApproval" {
+            guard let requested = CodexPermissionProfile(params["permissions"]) else { return nil }
+            profile = requested
+            detail = requested.detail
+            offered = []
+            needsTerminalOptions = false
+            return
+        }
+        profile = nil
+        let command = method == "item/commandExecution/requestApproval"
+        var summary = params["command"] as? String ?? reason ?? (command ? "Run command" : "Approve file changes")
+        if let root = params["grantRoot"] as? String { summary += "\nWrite under " + String(reflecting: root) }
+        if let network = params["networkApprovalContext"] as? [String: Any], let host = network["host"] as? String {
+            summary += "\nNetwork access to " + String(reflecting: host)
+        }
+        if let value = params["additionalPermissions"], !(value is NSNull) {
+            guard let extra = CodexPermissionProfile(value) else { return nil }
+            summary += "\n" + extra.detail
+        }
+        detail = summary
+        var raw: [Any]
+        if let list = params["availableDecisions"], !(list is NSNull) {
+            // A restricted list takes precedence over proposals and defaults.
+            raw = list as? [Any] ?? []
+        } else if command {
+            raw = ["accept", "decline"]
+            if let prefix = params["proposedExecpolicyAmendment"], !(prefix is NSNull) {
+                raw.append(["acceptWithExecpolicyAmendment": ["execpolicy_amendment": prefix]])
+            }
+            for rule in params["proposedNetworkPolicyAmendments"] as? [Any] ?? [] {
+                raw.append(["applyNetworkPolicyAmendment": ["network_policy_amendment": rule]])
+            }
+        } else {
+            // FileChangeApprovalDecision defines these four choices without a list.
+            raw = ["accept", "acceptForSession", "decline", "cancel"]
+        }
+        let parsed = raw.compactMap { Decision($0, command: command) }
+        needsTerminalOptions = parsed.isEmpty || parsed.count != raw.count
+        var seen = Set<Decision>()
+        offered = parsed.filter { seen.insert($0).inserted }
+    }
+
+    var additional: [(id: String, title: String)] {
+        if let elicitation { return elicitation.additional }
+        if profile != nil { return CodexPermissionProfile.additional }
+        return offered.enumerated().compactMap { $0.element.extra(at: $0.offset) }
+    }
+
+    private func selected(_ choice: PermissionChoice) -> Decision? {
+        switch choice {
+        case .allow: return offered.first { $0 == .simple("accept") }
+        case .deny: return offered.first { $0 == .simple("decline") }
+        case .other(let id):
+            return offered.enumerated().first { $0.element.extra(at: $0.offset)?.id == id }?.element
+        }
     }
 
     func decision(_ choice: PermissionChoice) -> String? {
-        switch choice {
-        case .allow: return offered?.contains("accept") == false ? nil : "accept"
-        case .deny: return offered?.contains("decline") == false ? nil : "decline"
-        case .other("acceptForSession") where offered?.contains("acceptForSession") == true: return "acceptForSession"
-        default: return nil
-        }
+        guard case .simple(let name) = selected(choice) else { return nil }
+        return name
+    }
+
+    func result(_ choice: PermissionChoice) -> [String: Any]? {
+        if let elicitation { return elicitation.result(choice) }
+        if let profile { return profile.result(choice) }
+        return selected(choice).map { ["decision": $0.value] }
     }
 }
 
@@ -44,7 +163,7 @@ struct CodexStatus: Equatable {
         case "idle": return CodexStatus(state: .idle)
         case "active":
             let flags = raw["activeFlags"] as? [String] ?? []
-            if flags.contains("waitingOnApproval") { return CodexStatus(state: .blocked, kind: "approval", detail: "Answer the approval request in Codex") }
+            if flags.contains("waitingOnApproval") { return CodexStatus(state: .blocked, kind: "approval", detail: "Codex needs approval") }
             if flags.contains("waitingOnUserInput") { return CodexStatus(state: .blocked, kind: "question", detail: "Answer the question in Codex") }
             return CodexStatus(state: .working)
         case "systemError": return CodexStatus(state: .error, detail: "Codex reported an error")
@@ -267,10 +386,10 @@ final class CodexManager: ObservableObject {
 
     func answer(_ approval: CodexApproval, tabID: UUID, choice: PermissionChoice) async throws {
         guard self.approval(for: tabID) == approval, !answering.contains(approval),
-              let decision = approval.decision(choice) else { return }
+              let result = approval.result(choice) else { return }
         answering.insert(approval)
         defer { answering.remove(approval) }
-        try await connection(for: tabID).respond(to: approval.id, result: ["decision": decision])
+        try await connection(for: tabID).respond(to: approval.id, result: result)
         guard self.approval(for: tabID) == approval else { return }
         // Either client can resolve a request. Do not keep a clickable stale button
         // while waiting for the server's resolved notification.
@@ -462,6 +581,9 @@ final class CodexManager: ObservableObject {
                 effective.kind = "optionalQuestion"
                 effective.detail = detail
             }
+        } else if effective.state != .blocked,
+                  let child = agents[tab]?.first(where: { status[$0.id]?.kind == "approval" }) {
+            effective = CodexStatus(state: .blocked, kind: "approval", detail: child.name + " needs approval")
         }
         onStatus?(tab, effective)
     }
@@ -576,8 +698,9 @@ final class CodexManager: ObservableObject {
             guard let thread, let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String else { return }
             if threads[owner] == thread, turns[thread] != id { activePermissions[owner] = settings[owner]?.permission }
             removeQuestions(thread) { $0.turnID != id }
+            // A resumed turn can announce itself after its first request.
+            if turns[thread] != id { approvals[thread] = nil }
             turns[thread] = id
-            approvals[thread] = nil
             if agentOwners[thread] == owner { updateAgent(thread, owner: owner, state: "running") }
             publish(thread, CodexStatus(state: .working))
         case "turn/completed":
@@ -616,6 +739,8 @@ final class CodexManager: ObservableObject {
                 if agentOwners[target] == owner, questions[target] == nil, approvals[target] == nil {
                     updateAgent(target, owner: owner, state: "running")
                 }
+            } else if status[target]?.kind == "approval" {
+                publish(target, CodexStatus(state: .idle))
             } else { publishSession(owner) }
         case "account/rateLimits/updated": applyLimits(params)
         default: break
@@ -656,6 +781,7 @@ final class CodexManager: ObservableObject {
                   agentOwners[id] == nil, let raw = row["status"] as? [String: Any],
                   let value = CodexStatus.decode(raw) else { continue }
             updateAgent(id, owner: owner, name: Self.agentName(row), state: Self.agentState(value))
+            if value.kind == "approval", agentOwners[id] == owner { publish(id, value) }
         }
     }
 
@@ -713,7 +839,7 @@ final class CodexManager: ObservableObject {
         if agents[owner] != list { agents[owner] = list }
         // Some child agents end through a parent activity update alone.
         if state != nil, list.first(where: { $0.id == id })?.finished == true,
-           questions[id] != nil || approvals[id] != nil {
+           questions[id] != nil || approvals[id] != nil || status[id]?.kind == "approval" {
             questions[id] = nil
             approvals[id] = nil
             completedTurns[id] = turns.removeValue(forKey: id)

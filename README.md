@@ -36,7 +36,7 @@ Open a project and give Claude Code a bug report. Have Codex try a fix in its ow
 
 - **Workspace, Inbox and Agents.** Rearrange your workspace, see pending decisions in one queue and open a background agent from its parent session.
 - **Plan on Canvas, track on Board.** Connect tasks, pass results between steps and pause for review. Try a [workflow template](docs/workflows.md#creative-workflows) or build your own. Tasks start in Backlog. Queuing a task authorizes a run.
-- **Answer without switching.** Claude Code permissions and Codex approvals have Allow and Deny buttons right on the session, and questions show their choices as a card above the message box. A notification takes you to the session that needs you.
+- **Answer without switching.** Review permission choices from Claude Code, Codex, and Gemini in the sidebar or above the message box. A notification takes you to the session that needs you.
 - **Pick up where you left off.** Press ⇧⌘F to search conversation text across projects, or ⇧⌘O to reopen a recent conversation.
 - **On your Mac or on another machine.** A project can run on a machine you reach with ssh; its sessions keep going when the Mac sleeps or omux quits.
 - **Parallel work that stays apart.** A worktree session gets its own branch and folder. The pull request's checks and reviews appear next to it, and failing checks go to the agent in one click.
@@ -56,7 +56,7 @@ Open a project and give Claude Code a bug report. Have Codex try a fix in its ow
 | **Remote machines** | Edit Project › Machine, or File › New Remote Project… (⌃⌘N): sessions run on a machine you reach with ssh and survive the Mac sleeping or omux quitting. omux installs itself there over the same connection. Files, Changes, the transcript and Codex work as they do locally. Linux on Intel and ARM. |
 | **Conversations that resume** | omux keeps the session IDs for Claude Code and local Gemini sessions and the thread ID for Codex. |
 | **Live status** | Working, needs you or done, per session. The Dock badge counts sessions waiting on you, and a notification brings you to the right one. |
-| **Allow or deny from the sidebar** | Claude Code tool permissions and Codex approvals answered without switching sessions. Deny lets you tell the agent what to do instead. |
+| **Allow or deny from the sidebar** | Choose Review beside a session to see the request and the permission scopes the agent offers. |
 | **Panes** | Sessions of a project arranged in the window: a shell beside or below from a session's menu (⌘D, ⇧⌘D), or drag from the sidebar onto an edge; resize, move, maximize, and ⌥⌘ with an arrow to go to the next pane. One message box under them all writes to the active pane. One arrangement per project, saved. |
 | **The `omux` command** | Programs in a session can list the project's sessions, read their screens, and start sessions of their own to send text to. Scoped to the project, children only, every action shown as a banner. [docs/cli.md](docs/cli.md) |
 | **Subagents** | Every subagent of Claude Code or Codex listed with its current tool. Click one to read its transcript. |

@@ -379,14 +379,15 @@ struct TranscriptPanel: View {
                   runtime.awaitsQuestion || pending?.name == "AskUserQuestion" && !runtime.awaitsPermission {
             ClaudeQuestion(model: model)
         } else if runtime.awaitsPermission || codex.approval(for: tabID) != nil {
-            PermissionCard(tabID: tabID, provider: provider, pending: pending)
+            PermissionButtons(tabID: tabID, presentation: .expanded, pending: pending)
         } else if provider == .codex, let input = codex.question(for: tabID) {
             CodexQuestionCard(input: input, tabID: tabID, source: codex.source(of: input, in: tabID)).id(input.id)
         } else if provider == .codex, runtime.statusState == .blocked {
-            Card(color: WorkspaceStyle.amber, title: runtime.statusDetail ?? "Codex needs your input") {
-                Button("Open terminal") { TerminalPeek.shared.show(tabID, store: store) }
-                    .buttonStyle(PromptButtonStyle(.primary))
-            }
+            // Non-approval prompts without a structured question.
+            Button { TerminalPeek.shared.show(tabID, store: store) } label: {
+                Label(runtime.statusDetail ?? "Codex needs input", systemImage: "terminal")
+                    .font(.system(size: 12)).lineLimit(2)
+            }.buttonStyle(.plain).help("Inspect original prompt").padding(.vertical, 4)
         } else if provider == .claude, !runtime.exited, runtime.busy {
             // Starting only once a prompt was sent and waits for it: a stopped session's shell
             // is no start, whatever its screen shows.

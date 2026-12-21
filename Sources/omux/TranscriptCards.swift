@@ -10,18 +10,6 @@ enum ClaudeScreen {
     static let trustFolder = "trust this folder"
     static let switchModel = "Switch model?"
     static let changeEffort = "Change effort level?"
-    /// Keep the provider's wording. Option two can be a denial or a
-    /// persistent rule, not necessarily permission for this session.
-    static func extendedChoice(_ lines: [String]) -> String? {
-        let pattern = #"^[\s│]*(❯\s*)?2\.\s+"#
-        guard let row = lines.last(where: { $0.range(of: pattern, options: .regularExpression) != nil }) else { return nil }
-        let text = row.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        let lower = text.lowercased().replacingOccurrences(of: "’", with: "'")
-        guard lower.hasPrefix("yes,") || lower.hasPrefix("allow "),
-              lower.contains("don't ask again") || lower.contains("allow all") || lower.contains("this session") else { return nil }
-        return text
-    }
     static let modeHint = "shift+tab"
     /// The footer below the prompt is authoritative. Tips and permission dialogs
     /// often name a different mode in the preceding rows.
@@ -56,45 +44,6 @@ enum ClaudeScreen {
     static let reply = "● "
     /// Lines that end a reply: tool results, the prompt box, spinners.
     static let replyEnds = ["⎿", "╭", "╰", "│", "─", "> ", "✻", "✶", "✽", "✢", "·", "⏵", "⏺"]
-}
-
-/// Allow or deny the tool the agent is waiting on, with the edit it wants to make.
-struct PermissionCard: View {
-    @EnvironmentObject var store: Store
-    @ObservedObject private var codex = CodexManager.shared
-    let tabID: UUID
-    let provider: SessionProvider
-    let pending: ToolRow?
-
-    var body: some View { WithRuntime(tabID) { _ in sessionBody } }
-
-    @ViewBuilder private var sessionBody: some View {
-        let approval = codex.approval(for: tabID)
-        let detail = approval?.detail
-            ?? store.runtime[tabID]?.statusDetail.map { $0.replacingOccurrences(of: #"^approve "#, with: "", options: .regularExpression) }
-            ?? "Review the request in the terminal."
-        let source = approval.flatMap { request in
-            codex.agents[tabID]?.first { $0.id == request.threadID }?.name
-        } ?? provider.label
-        QuestionPanel(tabID: tabID, agent: provider == .codex ? .codex : .claude,
-                      source: source, title: "Permission needed") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(detail).font(.system(size: 12.5, design: .monospaced)).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WorkspaceStyle.well, in: RoundedRectangle(cornerRadius: 8))
-                if let reason = approval?.reason, reason != detail {
-                    Text(reason).foregroundStyle(WorkspaceStyle.muted).textSelection(.enabled)
-                }
-                if let pending, pending.old != nil || pending.new != nil, provider == .claude {
-                    DiffPreview(old: pending.old, new: pending.new)
-                }
-            }
-        } footer: {
-            PermissionButtons(tabID: tabID, presentation: .expanded)
-                .padding(.horizontal, 14).padding(.bottom, 12)
-        }
-    }
 }
 
 /// A few lines of what an edit removes and adds.

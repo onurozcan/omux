@@ -48,16 +48,16 @@ final class PermissionPromptTests: XCTestCase {
             .gemini(GeminiApproval(request: 1, params: ["toolCall": tool]))
         }
         let first = prompt()
-        XCTAssertEqual(first.reviewText, "Read report\n\n" + path)
+        XCTAssertEqual(first.reviewText, "Read report\n" + path)
         XCTAssertNotEqual(first.reviewID, prompt().reviewID)
         let params = ["threadId": "thread", "turnId": "turn", "command": "pwd", "reason": "Check folder"]
         let message: [String: Any] = ["id": 1, "method": "item/commandExecution/requestApproval", "params": params]
         let approval = PermissionRequest.codex(try XCTUnwrap(CodexApproval(message: message)))
-        XCTAssertEqual(approval.reviewText, "Check folder\n\npwd")
+        XCTAssertEqual(approval.reviewText, "Check folder\npwd")
         XCTAssertNotEqual(approval.reviewID, PermissionRequest.codex(try XCTUnwrap(CodexApproval(message: message))).reviewID)
-        let stamp = Date()
-        let plain = PermissionRequest.claude(detail: "Read report", stamp: stamp, once: nil, extended: nil)
-        let loaded = PermissionRequest.claude(detail: "Read report", stamp: stamp, once: "y", extended: "For this session")
+        let snapshot = PermissionSnapshot(terminal: ObjectIdentifier(self), generation: 1, stamp: Date())
+        let plain = PermissionRequest.claude(detail: "Read report", snapshot: snapshot, once: nil, extended: [])
+        let loaded = PermissionRequest.claude(detail: "Read report", snapshot: snapshot, once: "y", extended: [("2", "For this session")])
         XCTAssertEqual(plain.reviewID, loaded.reviewID, "Loading the available choices keeps the same request")
     }
 }

@@ -61,7 +61,9 @@ public struct TabRuntime: Equatable {
     /// yes; a tool prompt's message reads "approve <Tool>: …", or just "permission prompt" when
     /// it has no description for the call, as with some long Bash commands.
     public var awaitsPermission: Bool {
-        guard statusState == .blocked, statusKind == "permission" else { return false }
+        guard statusState == .blocked else { return false }
+        if provider == .codex, statusKind == "approval" { return true }
+        guard statusKind == "permission" else { return false }
         guard provider != .codex, provider != .gemini, let message = statusDetail else { return true }
         if message.hasPrefix("approve AskUserQuestion:") || message.hasPrefix("approve ExitPlanMode:") { return false }
         return message == "permission prompt" || message.range(of: #"^approve [\w-]+: "#, options: .regularExpression) != nil

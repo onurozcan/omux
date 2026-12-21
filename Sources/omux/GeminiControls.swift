@@ -64,25 +64,8 @@ struct GeminiStatusCard: View {
 
     var body: some View {
         if let approval = session.approvals.first {
-            QuestionPanel(tabID: tabID, agent: .gemini, source: "Gemini", title: "Permission needed") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(approval.title).textSelection(.enabled).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(WorkspaceStyle.ink)
-                    if !approval.detail.isEmpty && approval.detail != approval.title {
-                        Text(approval.detail).textSelection(.enabled).font(.caption.monospaced())
-                            .foregroundStyle(WorkspaceStyle.text)
-                    }
-                    if approval.oldText != nil || approval.newText != nil {
-                        DiffPreview(old: approval.oldText, new: approval.newText)
-                    } else if let pending, pending.id == approval.toolID, pending.old != nil || pending.new != nil {
-                        DiffPreview(old: pending.old, new: pending.new)
-                    }
-                }
-            } footer: {
-                PermissionButtons(tabID: tabID, presentation: .expanded)
-                    .padding(.horizontal, 14).padding(.bottom, 12)
-            }
-            .id(approval.id)
+            PermissionButtons(tabID: tabID, presentation: .expanded, pending: pending)
+                .id(approval.id)
         } else if let error = session.error {
             Card(color: Palette.needs, title: "Gemini CLI", icon: "sparkle", subtitle: session.ready ? "Request failed" : "Connection needed") {
                 Text(error).textSelection(.enabled).font(.callout).lineLimit(4).help(error)

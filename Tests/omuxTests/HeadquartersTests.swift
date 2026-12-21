@@ -191,10 +191,10 @@ final class HeadquartersTests: XCTestCase {
 
     func testClaudeOptionTwoMayDenyOrSetALastingRule() {
         let option = "Yes, allow all edits during this session"
-        XCTAssertEqual(ClaudeScreen.extendedChoice(["1. Yes", " ❯ 2. " + option]), option)
-        XCTAssertNil(ClaudeScreen.extendedChoice(["2. " + option, "1. Yes", "2. No"]))
-        XCTAssertNil(ClaudeScreen.extendedChoice(["2. No, don't ask again"]))
-        XCTAssertNil(ClaudeScreen.extendedChoice(["2. Yes, keep planning"]))
+        XCTAssertEqual(ClaudePermissionMenu.additional(["1. Yes", " ❯ 2. " + option]).first?.title, option)
+        XCTAssertNil(ClaudePermissionMenu.additional(["2. " + option, "1. Yes", "2. No"]).first?.title)
+        XCTAssertNil(ClaudePermissionMenu.additional(["2. No, don't ask again"]).first?.title)
+        XCTAssertNil(ClaudePermissionMenu.additional(["2. Yes, keep planning"]).first?.title)
         XCTAssertNil(Store.allowKeys(for: ["❯ Allow always", "  Deny"]))
         XCTAssertNil(Store.allowKeys(for: ["❯ 1. Allow all edits", "2. No"]))
         XCTAssertEqual(Store.allowKeys(for: ["1. Yes", "❯ 2. " + option]), "1")

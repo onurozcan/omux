@@ -180,25 +180,35 @@ struct WorkspaceSessionLinks: View {
             SidebarSection(title: title, count: tabs.count)
             if !settings.layout.collapsed.contains(title) {
                 ForEach(tabs) { tab in
-                    Button { store.selectedTabID = tab.id } label: {
-                        HStack(spacing: ProjectSidebarLayout.gap) {
-                            let state = store.runtime[tab.id]
-                            StatusDot(color: state?.statusColor ?? Color.secondary.opacity(0.4), pulsing: false, size: 7)
-                                .frame(width: ProjectSidebarLayout.icon)
-                            if store.renamingID == tab.id {
-                                RenameField(initial: tab.name) { store.rename(tab.id, to: $0) }
-                            } else { Text(tab.name).lineLimit(1) }
-                            Spacer(minLength: 0)
-                            if title == "Pinned" {
-                                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
-                                    .frame(width: ProjectSidebarLayout.action)
+                    HStack(spacing: 0) {
+                        Button { store.selectedTabID = tab.id } label: {
+                            HStack(spacing: ProjectSidebarLayout.gap) {
+                                let state = store.runtime[tab.id]
+                                StatusDot(color: state?.statusColor ?? Color.secondary.opacity(0.4), pulsing: false, size: 7)
+                                    .frame(width: ProjectSidebarLayout.icon)
+                                if store.renamingID == tab.id {
+                                    RenameField(initial: tab.name) { store.rename(tab.id, to: $0) }
+                                } else { Text(tab.name).lineLimit(1) }
+                                Spacer(minLength: 0)
+                                if title == "Pinned" {
+                                    Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
+                                        .frame(width: ProjectSidebarLayout.action)
+                                }
+                            }.font(.system(size: 12)).padding(.horizontal, ProjectSidebarLayout.padding).frame(height: 28)
+                            .background(.primary.opacity(!home.shown && store.selectedTabID == tab.id ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(tab.name)
+                            .contextMenu { TabMenu(tab: tab, groupID: group.id) }
+                            .draggable(tab.id.uuidString)
+                        if !archive {
+                            WithRuntime(tab.id) { rt in
+                                if rt.awaitsPermission {
+                                    PermissionButtons(tabID: tab.id, presentation: .sidebar)
+                                        .padding(.trailing, ProjectSidebarLayout.padding)
+                                }
                             }
-                        }.font(.system(size: 12)).padding(.horizontal, ProjectSidebarLayout.padding).frame(height: 28)
-                        .background(.primary.opacity(!home.shown && store.selectedTabID == tab.id ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 6))
-                        .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(tab.name)
-                        .contextMenu { TabMenu(tab: tab, groupID: group.id) }
-                        .draggable(tab.id.uuidString)
+                        }
+                    }
                     if !archive {
                         SessionAgents(tabID: tab.id, activeOnly: true).padding(.leading, ProjectSidebarLayout.label)
                     }

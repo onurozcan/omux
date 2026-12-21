@@ -106,15 +106,21 @@ final class TermView: LocalProcessTerminalView {
 
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    /// A decision must come from the live screen, even if the user scrolled up.
+    func permissionLines() -> [String] { screenRows(scrollback: 0) }
+
     /// The last `count` lines on screen (and just above it), without trailing blank lines.
-    /// For the `omux screen` command.
     func lastLines(_ count: Int) -> [String] {
-        guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: count)) else { return [] }
+        Array(screenRows(scrollback: count).suffix(count))
+    }
+
+    private func screenRows(scrollback: Int) -> [String] {
+        guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: scrollback)) else { return [] }
         var lines = snapshot.rows.map { row in
             String(row.text.reversed().drop { $0 == " " }.reversed())
         }
-        while let last = lines.last, last.isEmpty { lines.removeLast() }
-        return Array(lines.suffix(count))
+        while lines.last == "" { lines.removeLast() }
+        return lines
     }
 
     func apply(_ theme: Theme) {
