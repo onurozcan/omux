@@ -667,7 +667,9 @@ struct PanelHandle: View {
             .overlay {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
                     .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                    .gesture(DragGesture(minimumDistance: 1)
+                    // Measured in the window: the handle moves with the width it sets, and a drag
+                    // measured from the handle itself jumped back and forth under the pointer.
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
                             let most = max(Self.minWidth, min(Self.maxWidth, limit.width))
                             // From the width on screen: a panel held narrower than its saved
