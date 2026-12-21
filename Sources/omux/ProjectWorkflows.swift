@@ -133,7 +133,7 @@ struct WorkspaceSwitcher: View {
         let groups = WorkspaceSettings.shared.layout.arranged(store.groups)
         var results = groups.map { group in
             Item(id: group.id.uuidString, title: group.name, detail: "Project", icon: "folder") {
-                store.browse(.overview, in: group)
+                store.switchProject(group)
             }
         }
         for page in [WorkspacePage.workspace, .inbox, .agents, .hq] {

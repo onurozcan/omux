@@ -544,6 +544,9 @@ struct GroupHeader: View {
         .contentShape(Rectangle())
         // A double click folds the project, as on a Finder sidebar's section.
         .onTapGesture(count: 2) { store.updateGroup(group.id) { $0.isCollapsed.toggle() } }
+        .onTapGesture {
+            if Persistence.workspaceEnabled, store.renamingID != group.id { store.switchProject(group) }
+        }
         .onHover { hovering = $0 }
         .listRowSeparator(.hidden)
         .contextMenu { GroupMenu(group: group) }

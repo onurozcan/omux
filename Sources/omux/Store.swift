@@ -41,7 +41,7 @@ final class Store: ObservableObject {
     /// Sessions explicitly opened in the workspace composer, without changing the project's default view.
     @Published var composerSessions = Set<UUID>()
     private(set) var gemini: [UUID: GeminiSession] = [:]
-    private let homeState: HomeState
+    let homeState: HomeState
     private var replacingSelection = false
     @Published var selectedTabID: UUID? {
         didSet {

@@ -56,23 +56,62 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(page.title, "Home")
     }
 
-    func testProjectSwitchKeepsVisibleTabsAndFallsBackToHome() {
-        let project = UUID()
+    func testProjectSwitchUsesLastVisitBeforeBackgroundActivity() throws {
+        let one = TabItem(name: "One"), two = TabItem(name: "Two"), three = TabItem(name: "Three")
+        let project = TabGroup(name: "Studio", tabs: [one, two, three])
+        let runtime = [one.id: TabRuntime(lastActivity: Date(), statusState: .blocked)]
         var layout = WorkspaceLayout()
-        for page in WorkspacePage.allCases where page.global {
-            XCTAssertEqual(layout.landingPage(in: project, from: page), .overview)
-        }
-        for page in WorkspacePage.tools {
-            XCTAssertEqual(layout.landingPage(in: project, from: page), page)
-            layout.hidden[project, default: []].insert(page)
-            XCTAssertEqual(layout.landingPage(in: project, from: page), .overview)
-        }
-        XCTAssertEqual(layout.landingPage(in: project, from: .overview), .overview)
-        for page in [WorkspacePage.board, .canvas] {
-            XCTAssertEqual(layout.landingPage(in: project, from: page), .overview)
-            XCTAssertEqual(layout.landingPage(in: UUID(), from: page), .workflows)
-        }
+        layout.visit(two.id)
+        layout.visit(three.id)
+        layout.visit(UUID())
+        layout = try JSONDecoder().decode(WorkspaceLayout.self, from: JSONEncoder().encode(layout))
+        XCTAssertEqual(layout.lastSession(in: project, selected: two.id, remembered: three.id, runtime: runtime), two.id)
+        XCTAssertEqual(layout.lastSession(in: project, selected: UUID(), remembered: three.id, runtime: runtime), three.id)
+        layout.toggleArchive(three.id)
+        XCTAssertEqual(layout.lastSession(in: project, selected: three.id, remembered: three.id, runtime: runtime), two.id)
+        layout.toggleArchive(two.id)
+        layout.toggleArchive(one.id)
+        XCTAssertNil(layout.lastSession(in: project, selected: nil, remembered: nil, runtime: runtime))
     }
+
+    func testProjectSwitchUsesRecentActivityOnlyWhenVisitHistoryIsMissing() {
+        let one = TabItem(name: "One"), two = TabItem(name: "Two")
+        let project = TabGroup(name: "Studio", tabs: [one, two])
+        let layout = WorkspaceLayout()
+        let runtime = [two.id: TabRuntime(lastActivity: Date())]
+        XCTAssertEqual(layout.lastSession(in: project, selected: nil, remembered: UUID(), runtime: runtime), two.id)
+        XCTAssertEqual(layout.lastSession(in: project, selected: nil, remembered: two.id, runtime: [:]), two.id)
+        XCTAssertEqual(layout.lastSession(in: project, selected: nil, remembered: nil, runtime: [:]), one.id)
+    }
+
+    #if DEBUG
+    @MainActor
+    func testProjectSwitchLeavesToolsAndStatsButEmptyProjectShowsHome() {
+        let one = TabItem(name: "One"), two = TabItem(name: "Two")
+        let project = TabGroup(name: "Studio", tabs: [one, two]), empty = TabGroup(name: "Empty")
+        let home = HomeState(), rail = RailState.shared
+        let previous = rail.shownGroupID, open = rail.open
+        defer { rail.shownGroupID = previous; rail.open = open }
+        let store = Store(testing: [project, empty], home: home)
+        store.selectedTabID = two.id
+        for page in WorkspacePage.allCases {
+            store.browse(page, in: empty)
+            XCTAssertNil(store.visibleSelection)
+            XCTAssertEqual(home.page, page.destination)
+            store.switchProject(project)
+            XCTAssertEqual(store.visibleSelection, .init(tab: two.id, project: project.id))
+        }
+        store.showStats = true
+        store.switchProject(project)
+        XCTAssertFalse(store.showStats)
+        XCTAssertNil(store.terminal(ifRunning: two.id))
+        store.switchProject(empty)
+        XCTAssertEqual(store.workspaceGroup?.id, empty.id)
+        XCTAssertNil(store.visibleSelection)
+        XCTAssertEqual(home.page, .overview)
+        XCTAssertEqual(store.selectedTabID, two.id)
+    }
+    #endif
 
     func testProjectDragKeepsPinsAndSurvivesAutomaticReordering() throws {
         var groups = (0..<10).map { TabGroup(name: "Project \($0)") }

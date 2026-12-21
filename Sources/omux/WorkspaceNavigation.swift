@@ -70,14 +70,14 @@ struct WorkspaceNavigation: View {
                     if store.renamingID == group.id {
                         RenameField(initial: group.name) { store.rename(group.id, to: $0) }
                     } else {
-                        Button { store.browse(.overview, in: group) } label: {
+                        Button { store.switchProject(group) } label: {
                             Text(group.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                                 .foregroundStyle(WorkspaceStyle.ink)
                                 .frame(height: 26).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Open " + WorkspacePage.overview.title + (group.directory.map { "\n" + $0 } ?? ""))
-                        .accessibilityLabel(group.name).accessibilityHint("Open " + WorkspacePage.overview.title)
+                        .help("Open project" + (group.directory.map { "\n" + $0 } ?? ""))
+                        .accessibilityLabel(group.name).accessibilityHint("Open the last session or Home")
                         Menu {
                             ForEach(settings.layout.arranged(store.groups)) { item in
                                 Button(item.name) { store.switchProject(item) }

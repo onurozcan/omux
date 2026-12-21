@@ -341,13 +341,17 @@ final class RailState: ObservableObject {
         UserDefaults.standard.set(last, forKey: Self.lastKey)
     }
 
+    func lastSession(in project: UUID) -> UUID? {
+        last[project.uuidString].flatMap(UUID.init(uuidString:))
+    }
+
     /// A project picked on the rail: its window, on the session last on show there. Without
     /// one to go back to, the session that waits for you, else the one last worked in.
     func show(_ group: TabGroup, in store: Store) {
         HomeState.shared.shown = false
         shownGroupID = group.id
         guard store.selectedGroup?.id != group.id else { return }
-        let remembered = last[group.id.uuidString].flatMap { id in group.tabs.first { $0.id.uuidString == id } }
+        let remembered = lastSession(in: group.id).flatMap { id in group.tabs.first { $0.id == id } }
         let pick = remembered
             ?? group.tabs.first { store.runtime[$0.id]?.statusState == .blocked }
             ?? group.tabs.max { (store.runtime[$0.id]?.lastActivity ?? .distantPast) < (store.runtime[$1.id]?.lastActivity ?? .distantPast) }

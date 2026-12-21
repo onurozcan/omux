@@ -6,7 +6,7 @@
 
 Choose **Home** above the session list to see pending decisions first. **Ready to start** suggests up to three backlog tasks with their prerequisites met. Tasks that unblock other work come first. Select a suggestion to inspect it on the board. You choose when to queue it.
 
-**Continue working** puts live sessions ahead of stopped ones. Home also shows workflow progress and up to three unchecked items from the beginning of your project notes. Use **New session** to start work. Open **Workflows**, **Notes** or **Activity** from the tabs under the project name. Use the sliders in the sidebar to choose which tabs appear for each project. Switching projects keeps the current tab open when available.
+**Continue working** puts live sessions ahead of stopped ones. Home also shows workflow progress and up to three unchecked items from the beginning of your project notes. Use **New session** to start work. Open **Workflows**, **Notes** or **Activity** from the tabs under the project name. Use the sliders in the sidebar to choose which tabs appear for each project. Selecting a project reopens its last active session. If the project has no unarchived sessions, it opens Home.
 
 **Activity** shows estimated active time, recorded sessions, reported tokens by agent and a year of daily activity. Choose **Today**, **This week**, **This month**, **Last 30 days** or **All time** for the totals. The calendar always shows the last 365 days. The project loads these statistics in the background only when you open Activity. Use the refresh button for the latest data.
 

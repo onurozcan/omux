@@ -54,9 +54,15 @@ struct WorkspaceLayout: Codable, Equatable {
         WorkspacePage.tools.filter { hidden[project]?.contains($0) != true }
     }
 
-    /// A switch preserves the open tool only when the destination project shows it.
-    func landingPage(in project: UUID, from page: WorkspacePage) -> WorkspacePage {
-        visibleTools(in: project).contains(page.destination) ? page.destination : .overview
+    /// Background output must not displace the session the user last visited.
+    func lastSession(in group: TabGroup, selected: UUID?, remembered: UUID?, runtime: [UUID: TabRuntime]) -> UUID? {
+        let ids = group.tabs.map(\.id).filter { !archived.contains($0) }
+        guard !ids.isEmpty else { return nil }
+        if let selected, ids.contains(selected) { return selected }
+        if let remembered, ids.contains(remembered) { return remembered }
+        let available = Set(ids)
+        if let previous = recent.first(where: available.contains) { return previous }
+        return ids.max { (runtime[$0]?.lastActivity ?? .distantPast) < (runtime[$1]?.lastActivity ?? .distantPast) }
     }
 
     mutating func visit(_ id: UUID) {
@@ -152,7 +158,7 @@ extension Store {
 
     /// Browsing another project's notes or plan must not start a terminal or clear a pending approval.
     func browse(_ page: WorkspacePage, in group: TabGroup? = nil, flow: UUID? = nil, step: UUID? = nil) {
-        let rail = RailState.shared, home = HomeState.shared
+        let rail = RailState.shared, home = homeState
         if let group { rail.shownGroupID = group.id }
         rail.open = false
         if page.destination == .workflows, let id = (group ?? workspaceGroup)?.id {
@@ -165,15 +171,19 @@ extension Store {
         showStats = false
     }
 
-    func switchProject(_ group: TabGroup) {
-        let home = HomeState.shared
-        if home.shown || group.tabs.isEmpty || showStats {
-            let page = home.shown ? WorkspaceSettings.shared.layout.landingPage(in: group.id, from: home.page) : .overview
-            browse(page, in: group)
-        } else {
-            RailState.shared.show(group, in: self)
-            RailState.shared.open = false
+    func switchProject(_ project: TabGroup) {
+        // A menu can outlive a move or close. Resolve its project against the current tabs.
+        guard let group = groups.first(where: { $0.id == project.id }) else { return }
+        let rail = RailState.shared, layout = WorkspaceSettings.shared.layout
+        // A replacement selected behind Home or HQ may never have been on screen.
+        let remembered = rail.lastSession(in: group.id) ?? selectedTabID
+        guard let id = layout.lastSession(in: group, selected: visibleSelection?.tab, remembered: remembered, runtime: runtime) else {
+            browse(.overview, in: group)
+            return
         }
+        rail.shownGroupID = group.id
+        rail.open = false
+        showConversation(id)
     }
 
     func presentPlan(_ flow: Flow, page: WorkspacePage = .canvas) {

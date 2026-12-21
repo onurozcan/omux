@@ -244,7 +244,7 @@ private struct HQActivity: View {
                     let sessions = group.tabs.compactMap { store.runtime[$0.id] }
                     let waiting = sessions.lazy.filter(\.needsDecision).count
                     let working = sessions.lazy.filter { $0.statusState == .working }.count
-                    Button { store.browse(.overview, in: group) } label: {
+                    Button { store.switchProject(group) } label: {
                         HStack(spacing: 8) {
                             WorkspaceProjectIcon(group: group, size: 23)
                             VStack(alignment: .leading, spacing: 3) {
