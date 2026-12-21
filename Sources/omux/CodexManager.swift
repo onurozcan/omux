@@ -178,13 +178,26 @@ final class CodexManager: ObservableObject {
             publish(id, decoded)
         }
         Task { await refreshUsage() }
-        var command = "codex resume --remote \(Git.quote(endpoint)) --remote-auth-token-env OMUX_CODEX_TOKEN --no-alt-screen \(Git.quote(id))"
+        var command = Self.clientCommand(endpoint: endpoint, thread: id)
         // On another machine the session's shell wasn't started with the token in its
         // environment: the command takes it from the file kept there, so it is never typed.
         if let remote = connection.remote {
             command = "OMUX_CODEX_TOKEN=\"$(cat \"\(CodexConnection.remoteTokenPath(name: remote.name))\")\" " + command
         }
         return (id, command)
+    }
+
+    private static func clientCommand(endpoint: String, thread: String) -> String {
+        "codex resume --remote \(Git.quote(endpoint)) --remote-auth-token-env OMUX_CODEX_TOKEN --no-alt-screen \(Git.quote(thread))"
+    }
+
+    /// The terminal client can quit independently of a running turn. Reattach
+    /// only to this tab's live local server and exact saved conversation.
+    func reconnectCommand(_ tab: TabItem) -> String? {
+        guard let thread = tab.codexThreadID, threads[tab.id] == thread,
+              let client = connections[tab.id], client.isReady, client.localWatcherPID != nil,
+              let endpoint = client.tuiEndpoint else { return nil }
+        return Self.clientCommand(endpoint: endpoint, thread: thread)
     }
 
     /// The newest conversation held in `directory`, other than the ones `taken`.
@@ -435,7 +448,7 @@ final class CodexManager: ObservableObject {
         publishSession(tab)
     }
 
-    private func publishSession(_ tab: UUID) {
+    func publishSession(_ tab: UUID) {
         guard let root = threads[tab] else { return }
         var effective = status[root] ?? CodexStatus(state: .idle)
         if let approval = approval(for: tab) {

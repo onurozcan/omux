@@ -37,6 +37,7 @@ final class Store: ObservableObject {
     @Published var groups: [TabGroup]
     /// A private conversation outside the list of projects and launch-time session restore.
     @Published private(set) var headquarters: Headquarters?
+    let hqDelivery = HQDelivery()
     /// Sessions explicitly opened in the workspace composer, without changing the project's default view.
     @Published var composerSessions = Set<UUID>()
     private(set) var gemini: [UUID: GeminiSession] = [:]
@@ -637,9 +638,18 @@ final class Store: ObservableObject {
         } else if let command = command ?? startupCommand(tab: tab, group: group, fresh: fresh), !command.isEmpty {
             let token = UUID()
             pendingCommands[tab.id] = token
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                if self?.pendingCommands[tab.id] == token { self?.pendingCommands[tab.id] = nil }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak view] in
+                guard let self, self.pendingCommands[tab.id] == token else { return }
+                self.pendingCommands[tab.id] = nil
+                guard let view, self.terminal(ifRunning: tab.id) === view else { return }
                 view.send(txt: command + "\n")
+                if self.headquarters?.tab.id == tab.id && provider == .claude {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak view] in
+                        guard let self, let view, self.terminal(ifRunning: tab.id) === view,
+                              self.terminalAtShell(tab.id) else { return }
+                        self.hqDelivery.stopped(tab.id, provider: provider)
+                    }
+                }
             }
         }
     }
@@ -920,6 +930,11 @@ final class Store: ObservableObject {
             return submit && gemini[id]?.send(text) == true
         }
         guard let view = terminals[id], !(runtime[id]?.exited ?? true), !inputDialogOpen(id) else { return false }
+        // A terminal can outlive the HQ agent. Pin both the paste and each
+        // delayed Return to the same foreground job, never the login shell.
+        let hq = headquarters?.tab.id == id
+        let recipient = hq ? hqAgentPID(id) : nil
+        if hq && (recipient == nil || Self.showsChoice(screenLines(id))) { return false }
         if submit, runtime[id]?.statusKind == "interrupted" {
             // Let a new prompt open immediately, before turn/started arrives.
             update(id) { $0.statusKind = nil }
@@ -927,10 +942,14 @@ final class Store: ObservableObject {
         view.paste(text)
         if submit {
             let generation = view.interruptGeneration
+            let stillReady = { [weak self, weak view] in
+                guard let self, let view, self.terminal(ifRunning: id) === view,
+                      view.interruptGeneration == generation, !self.inputDialogOpen(id) else { return false }
+                return !hq || (self.hqAgentPID(id) == recipient && !Self.showsChoice(view.lastLines(12)))
+            }
             // A beat later, so the program has taken the paste before Return arrives.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak view] in
-                guard let self, let view, self.terminals[id] === view, view.interruptGeneration == generation,
-                      !self.inputDialogOpen(id) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak view] in
+                guard let view, stillReady() else { return }
                 view.send(txt: "\r")
                 Timing.mark("return", id)
             }
@@ -940,10 +959,8 @@ final class Store: ObservableObject {
             // Return again. The box is the last line starting with the agent's prompt mark.
             if runtime[id]?.provider == .claude || runtime[id]?.provider == .codex {
                 let head = Self.inputHead(of: text)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self, weak view] in
-                    guard let self, let view, self.terminals[id] === view, view.interruptGeneration == generation,
-                          !(self.runtime[id]?.exited ?? true), !self.inputDialogOpen(id),
-                          Self.inputHolds(head, in: view.lastLines(12)) else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak view] in
+                    guard let view, stillReady(), Self.inputHolds(head, in: view.lastLines(12)) else { return }
                     view.send(txt: "\r")
                 }
             }
@@ -1202,14 +1219,15 @@ final class Store: ObservableObject {
             // Just connected: the shell hasn't spawned the TUI yet.
             if !busy, let since = runtime[id]?.agentConnectedAt, Date().timeIntervalSince(since) < 4 { return }
             if !busy {
-                update(id) { $0.agentConnected = false; $0.busy = false }
+                let lostHQ = headquarters?.tab.id == id && runtime[id]?.agentConnected == true
+                update(id) { $0.agentConnected = false; $0.busy = false; $0.tuiReady = false }
                 // Codex updates itself on launch when a new version is out, then quits with
                 // "Please restart Codex." Do that once, so the session doesn't sit in a shell.
                 if Self.asksForRestart(view.lastLines(8)), !codexRelaunched.contains(id) {
                     codexRelaunched.insert(id)
                     // In the background: the session the user is in keeps the window.
                     launch(id)
-                }
+                } else if lostHQ { hqDelivery.stopped(id, provider: .codex) }
             }
             return
         }
@@ -1230,6 +1248,37 @@ final class Store: ObservableObject {
         guard let view = terminals[id], !(runtime[id]?.exited ?? true) else { return false }
         let pid = view.process.shellPid
         return pid > 0 && Self.hasChildProcess(of: pid)
+    }
+
+    /// A prompt in the foreground shell is different from a background job
+    /// being present somewhere in the process tree.
+    func terminalAtShell(_ id: UUID) -> Bool {
+        guard let view = terminal(ifRunning: id), view.process.shellPid > 0,
+              group(containing: id)?.isRemote == false else { return false }
+        return tcgetpgrp(view.process.childfd) == view.process.shellPid
+    }
+
+    func hqAgentPID(_ id: UUID) -> pid_t? {
+        guard let hq = headquarters, hq.tab.id == id, let provider = hq.tab.provider,
+              let view = terminal(ifRunning: id), !isStarting(id) else { return nil }
+        let pid = tcgetpgrp(view.process.childfd)
+        guard pid > 0, pid != view.process.shellPid else { return nil }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let name = withUnsafePointer(to: info.kp_proc.p_comm) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 17) { String(cString: $0) }
+        }
+        if provider == .codex && !CodexManager.shared.isConnected(id) { return nil }
+        if name != provider.command {
+            // A generic runtime by itself could be an unrelated foreground job.
+            guard name == "node" || name == "bun",
+                  (provider == .claude && foregroundClaude(id) == pid) ||
+                  (view.terminalInputStateSnapshot()?.bracketedPasteMode == true && Self.showsComposer(view.lastLines(14)))
+            else { return nil }
+        }
+        return pid
     }
 
     /// Whether an agent runs under the session's shell: `claude` or `codex` themselves, or the
@@ -1264,6 +1313,14 @@ final class Store: ObservableObject {
     /// Codex not yet connected.
     func isStarting(_ id: UUID) -> Bool {
         codexStarts[id] != nil || pendingCommands[id] != nil
+    }
+
+    /// The Codex server connects just before the terminal client is spawned.
+    /// Let that command reach the shell before considering a restart.
+    func hqLaunching(_ id: UUID) -> Bool {
+        if isStarting(id) { return true }
+        guard let rt = runtime[id], rt.agentConnected, !rt.tuiReady, let since = rt.agentConnectedAt else { return false }
+        return Date().timeIntervalSince(since) < 4
     }
 
     /// Whether Claude Code has a dialog on the screen that takes Return as its answer: the
@@ -1483,7 +1540,10 @@ final class Store: ObservableObject {
     /// ▶: brings the session forward, so what it starts is what you're looking at, and starts it.
     func start(_ id: UUID) {
         if headquarters?.tab.id == id {
-            if terminal(ifRunning: id) == nil { restart(id) }
+            if terminal(ifRunning: id) == nil { restartHQ(id, reconnect: true) }
+            else if terminalAtShell(id), !hqLaunching(id), !shellHasChild(id), !usesGemini(id) {
+                restartHQ(id, reconnect: true)
+            }
             return
         }
         guard location(of: id) != nil, pendingCommands[id] == nil else { return }
@@ -2106,20 +2166,28 @@ final class Store: ObservableObject {
         }
     }
 
-    func restart(_ id: UUID) {
-        if let hq = headquarters, hq.tab.id == id {
-            guard let access = CoordinatorHub.shared.access(id, in: self),
-                  groups.contains(where: { access.mode($0) != .off }) else { return }
-            do { try Headquarters.prepareDirectory() }
-            catch { Self.showError("Couldn’t start HQ", error.localizedDescription); return }
-            closeAgent(id)
-            if let old = terminals.removeValue(forKey: id) { killTree(old); old.removeFromSuperview() }
-            TerminalPeek.shared.hide(id)
-            makeTerminal(tab: hq.tab, group: hq.group, fresh: true)
-            if usesGemini(id) { prepareGemini(id) }
-            objectWillChange.send()
-            return
+    private func restartHQ(_ id: UUID, reconnect: Bool = false) {
+        guard let hq = headquarters, hq.tab.id == id,
+              let access = CoordinatorHub.shared.access(id, in: self),
+              groups.contains(where: { access.mode($0) != .off }) else { return }
+        do { try Headquarters.prepareDirectory() }
+        catch { Self.showError("Couldn’t start HQ", error.localizedDescription); return }
+        if hqDelivery.phase == .stopped(hq.group.provider) { hqDelivery.dismiss() }
+        let command = reconnect && hq.tab.provider == .codex ? CodexManager.shared.reconnectCommand(hq.tab) : nil
+        if command == nil { closeAgent(id) }
+        if let old = terminals.removeValue(forKey: id) { killTree(old); old.removeFromSuperview() }
+        TerminalPeek.shared.hide(id)
+        makeTerminal(tab: hq.tab, group: hq.group, command: command.map { codexFlags($0, tabID: id) }, fresh: true)
+        if command != nil {
+            update(id) { $0.agentConnected = true; $0.agentConnectedAt = Date() }
+            CodexManager.shared.publishSession(id)
         }
+        if usesGemini(id) { prepareGemini(id) }
+        objectWillChange.send()
+    }
+
+    func restart(_ id: UUID) {
+        if headquarters?.tab.id == id { restartHQ(id); return }
         closeAgent(id)
         guard let loc = location(of: id) else { return }
         if let view = terminals.removeValue(forKey: id) {

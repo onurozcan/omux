@@ -136,6 +136,21 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertThrowsError(try job.approveOnce(.unknown))
     }
 
+    func testShellAfterLaunchWaitsBrieflyThenRequiresReview() {
+        let target = two
+        let job = CoordinatorJob(owner: UUID(), group: target, target: target.tabs[0], text: "Check", key: nil)
+        let now = job.changed.addingTimeInterval(10)
+        let stale = TabRuntime(provider: .claude, statusState: .done)
+        XCTAssertEqual(job.checkLaunch(stale, atShell: true, now: job.changed), .wait)
+        XCTAssertEqual(job.checkLaunch(stale, atShell: true, now: now), .review)
+        XCTAssertEqual(job.checkLaunch(stale, atShell: false, now: now), .proceed)
+        let codex = TabRuntime(provider: .codex, agentConnected: true, agentConnectedAt: now, statusState: .idle)
+        XCTAssertEqual(job.checkLaunch(codex, atShell: true, now: now), .wait)
+        XCTAssertEqual(job.checkLaunch(codex, atShell: true, now: now.addingTimeInterval(6)), .review)
+        // Gemini uses a separate process and normally leaves its shell idle.
+        XCTAssertEqual(job.checkLaunch(TabRuntime(provider: .gemini), atShell: true, now: now), .proceed)
+    }
+
     func testQueueReservesSpaceAndExpiresReviews() throws {
         let target = two, owner = UUID()
         var job = CoordinatorJob(owner: owner, group: target, target: target.tabs[0], text: "Check", key: nil)
@@ -152,6 +167,28 @@ final class CoordinatorTests: XCTestCase {
     }
 
     #if DEBUG
+    @MainActor func testFailedResumeKeepsPromptForReviewWithoutRetrying() throws {
+        let source = one, target = two, owner = source.tabs[0].id
+        let store = Store(testing: [source, target])
+        let hub = CoordinatorHub(file: root.appendingPathComponent("access/grants.json"), key: .ephemeral())
+        var scope = try XCTUnwrap(CoordinatorAccess(tab: source.tabs[0], group: source))
+        scope.set(.control, for: target)
+        scope.resume = true
+        try hub.configure(owner, scope)
+        var job = CoordinatorJob(owner: owner, group: target, target: target.tabs[0], text: "Check", key: nil)
+        job.transition(.starting)
+        XCTAssertEqual(job.checkLaunch(TabRuntime(exited: true), atShell: false, now: job.changed), .wait)
+        XCTAssertEqual(job.checkLaunch(TabRuntime(statusState: .error), atShell: false, now: job.changed), .review)
+        job.changed = Date().addingTimeInterval(-10)
+        try hub.commit { $0.jobs.append(job) }
+        hub.tick(in: store)
+        let held = try XCTUnwrap(hub.state.jobs.first)
+        XCTAssertEqual(held.state, .review)
+        XCTAssertEqual(held.prompt, "Check")
+        XCTAssertTrue(held.detail.contains("requeue"))
+        XCTAssertNil(store.terminal(ifRunning: job.session))
+    }
+
     @MainActor func testHandlerChecksGrantsAndRechecksTargetAtDispatch() throws {
         let source = one, target = two, owner = source.tabs[0].id
         let store = Store(testing: [source, target])

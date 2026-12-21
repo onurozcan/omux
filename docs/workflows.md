@@ -22,6 +22,8 @@ Open **HQ** for a dedicated conversation across local projects. Choose Claude Co
 
 With multiple local projects, use **Select all** to set **Off**, **Read** or **Control** in one step. When you search, **Select all matches** changes only the matching projects. Adjust individual rows before clicking **Save access**. Projects added later start **Off**.
 
+If the Claude Code or Codex terminal closes, click **Reconnect** or send a message to start it again. While the agent starts, **Cancel** or edit the draft to stop the pending send. **Not sent** means your draft is still in the composer. If you see **Delivery unconfirmed**, open **Terminal** to check whether the agent received the message before choosing **Restore draft**. Restoring the text leaves it in the composer for you to review.
+
 Try asking “Which projects need my attention?” The side panel shows connected projects and recent delegated prompts. Open **Access** to change permissions or review activity. **Stop HQ** ends the agent process. **Revoke all** also removes access and queued prompts. Work already sent to another session can continue. See [Coordinator tools](cli.md#coordinate-local-projects-from-one-session).
 
 Expand **Agent permissions** under a controlled project to see each target’s mode. Select a pending prompt in **Activity** to review it. For automatic approvals and full access, choose **Allow once** or **Deny**. If Omux cannot verify the mode, check the target’s settings before requeueing. Workflow changes show a notice and identify the coordinator that made them.

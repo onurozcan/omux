@@ -157,6 +157,17 @@ struct CoordinatorJob: Codable, Identifiable, Equatable {
     func allows(_ mode: CoordinatorMode) -> Bool {
         mode.policy == .send || (mode.policy == .review && approvedMode == mode)
     }
+
+    enum LaunchCheck { case proceed, wait, review }
+
+    /// An idle or done status can outlive the process that reported it. Allow
+    /// time for the shell to start the TUI after Codex's server connects.
+    func checkLaunch(_ runtime: TabRuntime, atShell: Bool, now: Date) -> LaunchCheck {
+        if state == .starting && runtime.statusState == .error { return .review }
+        guard (state == .starting && runtime.exited) || (runtime.provider != .gemini && atShell) else { return .proceed }
+        let since = max(changed, runtime.agentConnectedAt ?? changed)
+        return now.timeIntervalSince(since) < 5 ? .wait : .review
+    }
 }
 
 struct CoordinatorState: Codable {
@@ -410,7 +421,8 @@ extension CoordinatorHub {
         }
         let id = job.session
         let rt = store.runtime[id] ?? TabRuntime(exited: true)
-        let elapsed = Date().timeIntervalSince(job.changed)
+        let now = Date()
+        let elapsed = now.timeIntervalSince(job.changed)
         if job.state == .sent || job.state == .working {
             if rt.exited || rt.statusState == .error {
                 try update(job.id, .failed, "Agent stopped. Check its conversation.")
@@ -429,7 +441,15 @@ extension CoordinatorHub {
             try update(job.id, .cancelled, "Invalid prompt. Send a new message.")
             return
         }
-        guard rt.statusState != .working, !store.isStarting(id), !Self.blocked(id, in: store) else { return }
+        guard !store.isStarting(id), !Self.blocked(id, in: store) else { return }
+        switch job.checkLaunch(rt, atShell: store.terminalAtShell(id), now: now) {
+        case .wait: return
+        case .review:
+            try update(job.id, .review, "Not delivered. Check the target terminal, start the agent and requeue this prompt.")
+            return
+        case .proceed: break
+        }
+        guard rt.statusState != .working else { return }
         guard let target = store.tab(id), let folder = store.directory(of: target),
               Self.folderExists(folder), SessionProvider.claude.startsAutomatically(in: folder) else {
             try update(job.id, .failed, "Choose an existing project folder.")

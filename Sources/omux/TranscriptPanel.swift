@@ -181,7 +181,9 @@ struct TranscriptPanel: View {
                 .onChange(of: runtime.agentConnected) { _, connected in
                     // Codex went away with a prompt still on its way: again once it's back
                     // from its self-update, else back into the box.
-                    guard !connected, provider == .codex, let text = model.takeUnsent() else { return }
+                    // HQ watches its own delivery even while the view is hidden.
+                    guard store.headquarters?.tab.id != tabID, !connected, provider == .codex,
+                          let text = model.takeUnsent() else { return }
                     if store.isStarting(tabID) {
                         sendNotice = "Codex updated itself; sending again once it's back…"
                         startAndSend(text, agentName: "Codex", echoed: false)
@@ -252,6 +254,10 @@ struct TranscriptPanel: View {
                     .onChange(of: provider) { _, _ in routeCompose() }
                     .onDisappear { PaneCompose.shared.remove(tabID) }
             } else {
+                if store.headquarters?.tab.id == tabID {
+                    HQDeliveryBar(id: tabID, provider: provider)
+                        .frame(maxWidth: columnWidth)
+                }
                 ComposeBox(tabID: tabID, name: name, provider: provider, theme: theme, model: model, notice: $sendNotice, send: send, onFocus: select,
                            onQueue: { requeue(action: $0, id: $1) })
                     .frame(maxWidth: columnWidth)
@@ -1030,7 +1036,10 @@ struct TranscriptPanel: View {
     private func send(_ text: String, advance: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if provider == .codex, store.inputDialogOpen(tabID) { return }
+        if provider == .codex, store.inputDialogOpen(tabID) {
+            sendNotice = "Answer Codex first, then send your draft."
+            return
+        }
         if machineCommand(text) { return }
         if provider == .gemini, store.usesGemini(tabID) {
             if let section = AgentSection.command(text) {
@@ -1061,6 +1070,17 @@ struct TranscriptPanel: View {
             ComposeDrafts.text[tabID] = ""
             ComposeDrafts.version += 1
             showOverview(String(text.dropFirst()), project: projectDirectory)
+            return
+        }
+        if store.headquarters?.tab.id == tabID, provider == .codex || provider == .claude {
+            sendNotice = nil
+            store.hqDelivery.send(text, id: tabID, store: store, model: model) {
+                sent(text)
+                if advance && !text.hasPrefix("/") { store.advanceAfterSending(from: tabID) }
+                if Self.opensDialog(text, provider: provider) {
+                    TerminalPeek.shared.show(tabID, store: store, automatic: true)
+                }
+            }
             return
         }
         let runtime = store.runtime[tabID]

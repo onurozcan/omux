@@ -2,6 +2,50 @@ import XCTest
 @testable import omux
 
 final class HeadquartersTests: XCTestCase {
+    @MainActor
+    func testHQSendRequiresLiveInputEvenWithStaleStatus() {
+        var codex = TabRuntime(provider: .codex, agentConnected: true, agentConnectedAt: .distantPast,
+                               tuiReady: true, statusState: .done)
+        func check(_ rt: TabRuntime, foreground: Bool, seconds: TimeInterval = 0,
+                   launching: Bool = false, prompt: Bool = false, dialog: Bool = false) -> HQDelivery.Readiness {
+            HQDelivery.readiness(rt, launching: launching, foreground: foreground, prompt: prompt, dialog: dialog, elapsed: seconds)
+        }
+        XCTAssertEqual(check(codex, foreground: false, prompt: true), .wait)
+        XCTAssertEqual(check(codex, foreground: false, seconds: 4, launching: true), .wait)
+        guard case .failed = check(codex, foreground: false, seconds: 4) else { return XCTFail("Idle shell") }
+        XCTAssertEqual(check(codex, foreground: true), .send)
+        guard case .failed = check(codex, foreground: true, dialog: true) else { return XCTFail("Dialog") }
+        codex.tuiReady = false
+        XCTAssertEqual(check(codex, foreground: true, seconds: 12), .wait)
+        XCTAssertEqual(check(codex, foreground: true, prompt: true), .send)
+        guard case .failed = check(codex, foreground: true, seconds: 25) else { return XCTFail("Startup timeout") }
+        codex.exited = true
+        guard case .failed = check(codex, foreground: true, prompt: true) else { return XCTFail("Exited") }
+        let claude = TabRuntime(provider: .claude, statusState: .idle)
+        XCTAssertEqual(check(claude, foreground: false), .wait)
+        XCTAssertEqual(check(claude, foreground: true), .send)
+        let failed = TabRuntime(provider: .codex, statusState: .error, statusDetail: "Connection closed")
+        XCTAssertEqual(check(failed, foreground: false), .failed("Connection closed"))
+    }
+
+    @MainActor
+    func testHQDeliveryMatchesOnlyTheUnconfirmedMessage() throws {
+        let model = SessionTranscript(tab: TabItem(name: "HQ"), provider: .claude,
+                                      claudeFile: { nil }, codexThread: { nil })
+        model.echo("Previous", queued: true)
+        model.echo("Next", queued: false)
+        let time = try XCTUnwrap(model.blocks.last?.time)
+        XCTAssertEqual(HQDelivery.pendingEcho(time, in: model), 1)
+        model.dismissEcho(1)
+        XCTAssertNil(HQDelivery.pendingEcho(time, in: model))
+        XCTAssertEqual(model.blocks.filter(\.isWaiting).map(\.text), ["Previous"])
+        model.echo("Confirmed", queued: false)
+        let confirmed = try XCTUnwrap(model.blocks.last?.time)
+        model.ingest([["type": "user", "message": ["role": "user", "content": "Confirmed"]]])
+        XCTAssertNil(HQDelivery.pendingEcho(confirmed, in: model))
+        XCTAssertTrue(model.blocks.contains { $0.text == "Confirmed" && $0.pending == nil })
+    }
+
     func testSelectAllAppliesOnlyToCurrentLocalProjectsInTheDraft() throws {
         let hq = Headquarters(agent: .codex)
         let saved = try XCTUnwrap(CoordinatorAccess(tab: hq.tab, group: hq.group))

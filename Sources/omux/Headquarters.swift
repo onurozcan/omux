@@ -211,6 +211,8 @@ struct HeadquartersView: View {
 
     private func start(_ hq: Headquarters) -> some View {
         VStack(spacing: 14) {
+            HQDeliveryBar(id: hq.tab.id, provider: hq.group.provider)
+                .frame(maxWidth: 430)
             if let agent = hq.tab.provider, let logo = ProviderLogo.image(for: agent) {
                 Image(nsImage: logo).resizable().scaledToFit().frame(width: 32, height: 32)
             }

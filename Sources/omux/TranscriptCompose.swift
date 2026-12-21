@@ -126,6 +126,7 @@ struct ComposeBox: View {
 
     private var isAgent: Bool { provider.isAgent }
     private var isHQ: Bool { store.headquarters?.tab.id == tabID }
+    private var sendingHQ: Bool { isHQ && store.hqDelivery.busy }
 
     /// The word being typed: the text after the last whitespace.
     private var token: String {
@@ -378,7 +379,7 @@ struct ComposeBox: View {
             if Persistence.workspaceEnabled, !planning {
                 Button { submit(advance: true) } label: { Image(systemName: "arrow.up.forward") }
                     .buttonStyle(IconButtonStyle(size: 24))
-                    .disabled(empty)
+                    .disabled(empty || sendingHQ)
                     .help("Send and go to the next Inbox item (⇧⌘Return)")
                     .accessibilityLabel("Send and go to next Inbox item")
             }
@@ -390,7 +391,7 @@ struct ComposeBox: View {
                     .background(empty ? Color.primary.opacity(0.08) : Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent, in: Circle())
             }
             .buttonStyle(.plain)
-            .disabled(empty)
+            .disabled(empty || sendingHQ)
             .keyboardShortcut(.return, modifiers: .command)
             .help(planning ? "Create editable workflow in Backlog" : "Return to send · Shift-Return for a new line · ⌘Return to send")
         }
@@ -782,6 +783,11 @@ struct ComposeBox: View {
     /// What a chip sends, not the message being written: that stays in the box with its
     /// attachments, and ↑ doesn't bring the chip's command back.
     private func sendKeepingDraft(_ text: String) {
+        if isHQ && provider == .claude {
+            // An asynchronous settings command must never clear a user's draft.
+            store.hqDelivery.send(text, id: tabID, store: store, model: model) {}
+            return
+        }
         let kept = (draft, attachments, additions)
         send(text, false)
         model.forget(text)
@@ -973,6 +979,7 @@ struct ComposeBox: View {
     }
 
     private func submit(advance: Bool) {
+        guard !sendingHQ else { return }
         guard Self.canSubmit(tabID: tabID, foreground: store.foregroundSessionID,
                              editor: NSApp.keyWindow?.firstResponder as? PromptTextView,
                              event: NSApp.currentEvent) else { return }
