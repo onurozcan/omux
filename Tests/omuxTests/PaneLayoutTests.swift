@@ -28,6 +28,26 @@ final class PaneLayoutTests: XCTestCase {
         XCTAssertEqual(tree.removing(d), tree)
     }
 
+    /// #87: × on the selected pane took it out of the panes but left it selected, so the window
+    /// showed that session alone. The selection goes to a pane that stays.
+    func testClosingTheSelectedPaneSelectsOneThatStays() {
+        let two = PaneLayout.session(a).splitting(a, with: b, axis: .horizontal)
+        let rest = two.removing(b)
+        XCTAssertEqual(Store.selection(afterRemoving: b, selected: b, remaining: rest), a, "two panes become the one that stays")
+        let three = two.splitting(b, with: c, axis: .vertical)
+        let left = three.removing(b)
+        XCTAssertEqual(Store.selection(afterRemoving: b, selected: b, remaining: left), a, "still among the panes left")
+        XCTAssertTrue(left?.contains(Store.selection(afterRemoving: b, selected: b, remaining: left)!) == true)
+    }
+
+    func testClosingAnotherPaneKeepsTheSelection() {
+        let three = PaneLayout.session(a).splitting(a, with: b, axis: .horizontal).splitting(b, with: c, axis: .vertical)
+        XCTAssertEqual(Store.selection(afterRemoving: c, selected: a, remaining: three.removing(c)), a)
+        XCTAssertNil(Store.selection(afterRemoving: c, selected: nil, remaining: three.removing(c)))
+        // The last pane gone: nothing to move to, the caller decides as before.
+        XCTAssertEqual(Store.selection(afterRemoving: a, selected: a, remaining: nil), a)
+    }
+
     func testMovingToAnEdge() {
         let tree = PaneLayout.session(a).splitting(a, with: b, axis: .horizontal).splitting(b, with: c, axis: .vertical)
         // c goes to the left of a: a's pane splits horizontally with c first.
