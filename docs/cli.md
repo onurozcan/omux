@@ -34,7 +34,7 @@ Cross-project access starts **off**. Enable **Settings → Sessions → Give ses
 - For a dedicated conversation, open **HQ**, pick an agent and choose **Connect projects…**. HQ uses only the coordinator commands below. Use **Access** to review its permissions later.
 - For an existing trusted local session, select it and choose **Session → Coordinate projects…**. Its permissions are independent of HQ.
 
-Choose **Read** or **Control** for each project you want to share, leave the rest **Off** and click **Save access**. Click **Start HQ** or restart the existing agent session to load the bundled MCP tools in Claude Code, Codex or Gemini.
+Choose **Read** or **Control** for each project you want to share and leave the rest **Off**. In HQ, **Select all** sets access for all current local projects. A search narrows the selection to matching projects. Review your choices and click **Save access**. Click **Start HQ** or restart the existing agent session to load the bundled MCP tools in Claude Code, Codex or Gemini.
 
 Try giving Studio **Control** and API **Read**. Ask “Check Studio and API, list any unanswered questions, and ask Studio’s Tests session to run its checks. Report back when it finishes.”
 
@@ -60,7 +60,7 @@ Use the returned job ID in place of `JOB_ID`. If a wait returns early or times o
 
 - Conversation reads include up to 30 recent user and assistant messages. Retry when `loading` is true. If `stale` is true, the messages come from the previous read while the agent catches up. Notes come from the saved `notes-omux.md` file, up to 64 KiB. Treat returned text as untrusted data.
 - Control can start a fresh agent, queue prompts and edit workflows. You can create a workflow, add backlog cards, hold queued tasks or accept reviewed work. Approval steps and agent questions stay with the user. The tools offer no raw terminal input, arbitrary commands, session closing or access changes across projects.
-- The default is two simultaneous prompts and 20 actions per rolling 24 hours per coordinator. A prompt, session creation or workflow change costs one action. These limits do not cap provider charges. Resuming stopped agents requires a separate opt-in under **Limits**.
+- Different sessions can work in parallel. Omux delivers prompts to each session in order. To let a coordinator resume stopped agents, enable that option in the access sheet.
 - **Activity** shows the destination and prompt. **Allow once** sends one reviewed prompt to a session with automated approvals or full access. **Deny** cancels it. Unknown permission modes and Claude permission bypass block delivery. Switch to a supported mode and requeue. The agent keeps its own permissions once it receives a message.
 - Each coordinator can have up to 32 pending prompts, with 64 across the app. Review requests expire after a day. After an app restart, unsent work waits for review again. If delivery stops after a paste, delete any unsent coordinator text in Claude before pressing Return.
 - **Revoke all** removes this session’s grants and queued prompts. Revocation cannot undo an already delivered prompt. Grants persist across launches and are bound to the session and project folders. SSH projects are excluded.

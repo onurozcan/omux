@@ -80,7 +80,7 @@ struct HQControls: View {
             }
             Button { store.coordinatingID = id } label: {
                 Label("Access", systemImage: "slider.horizontal.3")
-            }.buttonStyle(WorkspaceButton()).help("Project access, limits and activity")
+            }.buttonStyle(WorkspaceButton()).help("Project access and activity")
             Button { inspector.toggle() } label: {
                 Image(systemName: "sidebar.right").foregroundStyle(inspector ? WorkspaceStyle.accent : WorkspaceStyle.muted)
             }.buttonStyle(IconButtonStyle(size: 27)).help("Show projects and activity")
@@ -144,7 +144,7 @@ struct HeadquartersView: View {
 
     private var setup: some View {
         let existing = store.headquarters.map { hub.state.access[$0.tab.id] != nil || store.terminal(ifRunning: $0.tab.id) != nil } ?? false
-        let projects = store.groups.filter { CoordinatorAccess.root($0) != nil }
+        let hasProjects = store.groups.contains { CoordinatorAccess.localFolder($0) != nil }
         return GeometryReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -163,7 +163,7 @@ struct HeadquartersView: View {
                             Button("Open Settings") { openSettings() }.buttonStyle(WorkspaceButton(primary: true))
                         } else if let issue = hub.issue {
                             Text(issue).foregroundStyle(WorkspaceStyle.amber)
-                        } else if projects.isEmpty {
+                        } else if !hasProjects {
                             Text("Open a local project folder to get started.")
                             Button("Open folder…") { store.openFolderPanel() }.buttonStyle(WorkspaceButton(primary: true))
                         } else if existing, let hq = store.headquarters {
@@ -279,11 +279,6 @@ private struct HQActivity: View {
                             }
                         }.buttonStyle(.plain).help("Manage delegated prompts in Activity")
                     }
-                }
-                if groups.contains(where: { access.mode($0) == .control }) {
-                    Divider()
-                    Text("\(hub.state.remaining(owner)) of \(access.daily) actions left · Rolling 24 hours")
-                        .foregroundStyle(WorkspaceStyle.muted)
                 }
             }.font(.system(size: 12)).padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }.background(WorkspaceStyle.well)

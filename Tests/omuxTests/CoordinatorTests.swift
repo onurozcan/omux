@@ -143,6 +143,9 @@ final class CoordinatorTests: XCTestCase {
         var state = CoordinatorState(jobs: Array(repeating: job, count: 32))
         XCTAssertThrowsError(try state.checkQueueSpace(for: owner))
         XCTAssertNoThrow(try state.checkQueueSpace(for: UUID()))
+        let other = CoordinatorJob(owner: UUID(), group: target, target: target.tabs[0], text: "Check", key: nil)
+        var full = CoordinatorState(jobs: state.jobs + Array(repeating: other, count: 32))
+        XCTAssertThrowsError(try full.checkQueueSpace(for: UUID()))
         state.expireReviews(now: job.changed.addingTimeInterval(86401))
         XCTAssertTrue(state.jobs.allSatisfy { $0.state == .cancelled && $0.prompt.isEmpty })
         XCTAssertNoThrow(try state.checkQueueSpace(for: owner))
@@ -172,7 +175,63 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertThrowsError(try hub.review(queued, allow: true, store: store))
         XCTAssertNil(store.terminal(ifRunning: target.tabs[0].id))
     }
+
+    @MainActor func testProjectListAndPromptQueueHaveNoActionBudget() throws {
+        let source = one, target = two, owner = source.tabs[0].id
+        let store = Store(testing: [source, target])
+        let hub = CoordinatorHub(file: root.appendingPathComponent("access/grants.json"), key: .ephemeral())
+        var scope = try XCTUnwrap(CoordinatorAccess(tab: source.tabs[0], group: source))
+        scope.set(.control, for: target)
+        try hub.configure(owner, scope)
+        let list = CLIRequest(command: "coordinate", target: "list_projects", text: "{}")
+        let response = hub.handle(list, owner: owner, store: store)
+        let result = try XCTUnwrap(response.result)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+        XCTAssertEqual((object["projects"] as? [[String: String]])?.first?["id"], target.id.uuidString)
+        XCTAssertNil(object["remainingActions"])
+        XCTAssertNil(object["parallel"])
+
+        // Automatic dispatch is disabled, so this exercises only the local queue.
+        let request = CLIRequest(command: "coordinate", target: "send_prompt",
+            text: #"{"project":"Studio","session":"Worker","prompt":"Summarize status"}"#)
+        for _ in 0..<32 {
+            XCTAssertTrue(hub.handle(request, owner: owner, store: store).ok)
+        }
+        XCTAssertEqual(hub.state.jobs.count, 32)
+        XCTAssertFalse(hub.handle(request, owner: owner, store: store).ok)
+        XCTAssertNil(store.terminal(ifRunning: target.tabs[0].id))
+    }
     #endif
+
+    @MainActor func testSignedLegacyGrantsLoadWithoutRetainingActionCounters() throws {
+        let source = one, target = two, owner = source.tabs[0].id
+        var scope = try XCTUnwrap(CoordinatorAccess(tab: source.tabs[0], group: source))
+        scope.set(.control, for: target)
+        scope.resume = true
+        var grant = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(scope)) as? [String: Any])
+        grant["daily"] = 1
+        grant["parallel"] = 1
+        // Codable stores UUID-keyed dictionaries as alternating keys and values.
+        let legacy: [String: Any] = [
+            "access": [owner.uuidString, grant] as [Any],
+            "jobs": [],
+            "actions": [owner.uuidString, [Date().timeIntervalSinceReferenceDate]] as [Any]
+        ]
+        let file = root.appendingPathComponent("access/grants.json")
+        let key = SettingsSigningKey.ephemeral()
+        let storage = AuthenticatedSettingsFile(file, key: key)
+        try storage.write(JSONSerialization.data(withJSONObject: legacy))
+        let hub = CoordinatorHub(file: file, key: key)
+        XCTAssertEqual(hub.state.access[owner], scope)
+        try hub.configure(owner, scope)
+        let saved = try XCTUnwrap(storage.read())
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertNil(payload["actions"])
+        let rewritten = try XCTUnwrap((payload["access"] as? [Any])?.last as? [String: Any])
+        XCTAssertNil(rewritten["daily"])
+        XCTAssertNil(rewritten["parallel"])
+        XCTAssertEqual(CoordinatorHub(file: file, key: key).state.access[owner], scope)
+    }
 
     @MainActor func testLegacyAccessNeedsExplicitResetAndKeepsOriginal() throws {
         let source = one, owner = source.tabs[0].id, target = two, key = SettingsSigningKey.ephemeral()
@@ -244,22 +303,29 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertEqual(try CoordinatorHub.resolve(a.id.uuidString, in: [a, b], name: \.name).id, a.id)
     }
 
-    func testRollingBudgetAndFIFOAcrossCoordinators() throws {
+    func testDistinctSessionsCanDispatchBeyondEightActivePrompts() throws {
+        let source = one, owner = source.tabs[0].id
+        var target = two
+        target.tabs += (1...8).map { TabItem(name: "Worker \($0)") }
+        var scope = try XCTUnwrap(CoordinatorAccess(tab: source.tabs[0], group: source))
+        scope.set(.control, for: target)
+        var data = CoordinatorState(access: [owner: scope])
+        for tab in target.tabs {
+            let job = CoordinatorJob(owner: owner, group: target, target: tab, text: "Check", key: nil)
+            data.jobs.append(job)
+            XCTAssertTrue(data.canDispatch(job))
+            data.jobs[data.jobs.count - 1].transition(.working)
+        }
+        XCTAssertEqual(data.jobs.filter { $0.state.active }.count, 9)
+    }
+
+    func testSameSessionFIFOAcrossCoordinatorsAndRevocation() throws {
         let source = one, target = two, owner = source.tabs[0].id, other = UUID()
         var scope = try XCTUnwrap(CoordinatorAccess(tab: source.tabs[0], group: source))
         scope.set(.control, for: target)
-        scope.daily = 2
-        scope.parallel = 1
         var data = CoordinatorState()
         data.configure(owner, access: scope)
         data.configure(other, access: scope)
-        let now = Date()
-        try data.charge(owner, now: now)
-        try data.charge(owner, now: now)
-        XCTAssertThrowsError(try data.charge(owner, now: now))
-        XCTAssertEqual(data.remaining(other), 2)
-        XCTAssertThrowsError(try data.charge(UUID()))
-        XCTAssertEqual(data.remaining(owner, now: now.addingTimeInterval(86401)), 2)
         let first = CoordinatorJob(owner: owner, group: target, target: target.tabs[0], text: "one", key: nil)
         let second = CoordinatorJob(owner: other, group: target, target: target.tabs[0], text: "two", key: nil)
         let third = CoordinatorJob(owner: owner, group: target, target: TabItem(name: "New"), text: "three", key: nil)
@@ -268,15 +334,18 @@ final class CoordinatorTests: XCTestCase {
         XCTAssertFalse(data.canDispatch(second))
         data.jobs[0].transition(.working)
         XCTAssertFalse(data.canDispatch(second))
-        XCTAssertFalse(data.canDispatch(third))
+        XCTAssertTrue(data.canDispatch(third))
         data.jobs[0].transition(.done)
         XCTAssertTrue(data.canDispatch(second))
         XCTAssertTrue(data.canDispatch(third))
         data.configure(owner, access: nil)
         XCTAssertEqual(data.jobs, [second])
+        XCTAssertFalse(data.canDispatch(third))
+        XCTAssertTrue(data.canDispatch(second))
         scope.set(.read, for: target)
         data.configure(other, access: scope)
         XCTAssertTrue(data.jobs.isEmpty)
+        XCTAssertFalse(data.canDispatch(second))
     }
 
     @MainActor func testRecoveryNeverReplaysAndRevocationSurvivesRestart() throws {

@@ -19,11 +19,14 @@ struct CoordinatorAccess: Codable, Equatable {
     let provider: String
     var grants: [UUID: Grant] = [:]
     var resume = false
-    var parallel = 2
-    var daily = 20
+
+    static func localFolder(_ group: TabGroup) -> String? {
+        guard let path = group.workflowRoot, path.hasPrefix("/") else { return nil }
+        return path
+    }
 
     static func root(_ group: TabGroup) -> String? {
-        guard let path = group.workflowRoot, path.hasPrefix("/") else { return nil }
+        guard let path = localFolder(group) else { return nil }
         return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
     }
 
@@ -52,6 +55,31 @@ struct CoordinatorAccess: Codable, Equatable {
     mutating func set(_ mode: Mode, for group: TabGroup) {
         guard mode != .off, let root = Self.root(group) else { grants[group.id] = nil; return }
         grants[group.id] = Grant(root: root, mode: mode)
+    }
+
+    /// Apply a one-time selection to the same rows the user can see. New
+    /// projects never inherit a grant, even when their name matches the filter.
+    struct Selection {
+        let projects: [TabGroup]
+        let filtered: Bool
+        let total: Int
+
+        init(_ groups: [TabGroup], filter: String) {
+            let local = groups.filter { CoordinatorAccess.localFolder($0) != nil }
+            let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            total = local.count
+            filtered = !query.isEmpty
+            projects = filtered ? local.filter { $0.name.localizedCaseInsensitiveContains(query) } : local
+        }
+
+        func apply(_ mode: Mode, to draft: inout CoordinatorAccess) {
+            if mode == .off && !filtered {
+                // Include stale grants for projects that are no longer local or open.
+                draft.grants.removeAll()
+                return
+            }
+            for project in projects { draft.set(mode, for: project) }
+        }
     }
 
     /// Keep a project grant from reaching a tab explicitly placed in another
@@ -134,7 +162,6 @@ struct CoordinatorJob: Codable, Identifiable, Equatable {
 struct CoordinatorState: Codable {
     var access: [UUID: CoordinatorAccess] = [:]
     var jobs: [CoordinatorJob] = []
-    var actions: [UUID: [Date]] = [:]
 
     mutating func reconcile() {
         expireReviews()
@@ -174,21 +201,11 @@ struct CoordinatorState: Codable {
         }
     }
 
-    func remaining(_ owner: UUID, now: Date = Date()) -> Int {
-        let used = actions[owner, default: []].filter { now.timeIntervalSince($0) < 86400 }.count
-        return max(0, min(100, access[owner]?.daily ?? 0) - used)
-    }
-
-    mutating func charge(_ owner: UUID, now: Date = Date()) throws {
-        guard remaining(owner, now: now) > 0 else { throw CLIUsageError("Daily action limit reached.") }
-        actions[owner] = actions[owner, default: []].filter { now.timeIntervalSince($0) < 86400 } + [now]
-    }
-
+    /// Different sessions can work concurrently. A single terminal takes
+    /// prompts in arrival order, even when they come from different owners.
     func canDispatch(_ job: CoordinatorJob) -> Bool {
-        guard let grant = access[job.owner], job.state == .queued else { return false }
-        let active = jobs.filter { $0.state.active }
-        guard active.count < 8, active.filter({ $0.owner == job.owner }).count < min(4, grant.parallel) else { return false }
-        return !active.contains { $0.session == job.session } &&
+        guard access[job.owner] != nil, job.state == .queued else { return false }
+        return !jobs.contains { $0.session == job.session && $0.state.active } &&
             jobs.first(where: { $0.session == job.session && $0.state == .queued })?.id == job.id
     }
 }
@@ -274,7 +291,6 @@ final class CoordinatorHub: ObservableObject {
             try commit { data in
                 data.configure(id, access: nil)
                 data.jobs.removeAll { $0.session == id }
-                data.actions[id] = nil
             }
         } catch { issue = error.localizedDescription }
     }

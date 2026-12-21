@@ -8,7 +8,6 @@ struct CoordinatorSheet: View {
     @State private var draft: CoordinatorAccess
     @State private var filter = ""
     @State private var activity = false
-    @State private var limits = false
     @State private var error: String?
     @State private var confirmArchive = false
     let tab: TabItem
@@ -31,7 +30,6 @@ struct CoordinatorSheet: View {
             return $0.changed > $1.changed
         }
     }
-    private var projects: [TabGroup] { store.groups.filter { $0.workflowRoot != nil } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -54,14 +52,22 @@ struct CoordinatorSheet: View {
             if activity {
                 jobList
             } else {
+                let selection = CoordinatorAccess.Selection(store.groups, filter: filter)
                 Text("Read includes conversations, notes and workflows. Control also starts agents, sends prompts and edits boards. Trust the agent and its tools before granting access.")
                     .fixedSize(horizontal: false, vertical: true).foregroundStyle(WorkspaceStyle.muted)
-                if projects.count > 6 {
+                if selection.total > 6 || !filter.isEmpty {
                     TextField("Find a local project", text: $filter).textFieldStyle(.roundedBorder)
+                }
+                if hq && selection.total > 1 {
+                    selectAll(selection)
                 }
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(projects.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { project in
+                        if selection.projects.isEmpty {
+                            Text(selection.filtered ? "No matching projects" : "No local projects")
+                                .foregroundStyle(WorkspaceStyle.muted).frame(height: 56)
+                        }
+                        ForEach(selection.projects) { project in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 10) {
                                     WorkspaceProjectIcon(group: project, size: 23)
@@ -81,25 +87,12 @@ struct CoordinatorSheet: View {
                             }.padding(.vertical, 10).padding(.horizontal, 12)
                         }
                     }
-                }.frame(minHeight: 58, idealHeight: min(230, CGFloat(projects.count) * 56), maxHeight: 230)
+                }.frame(minHeight: 58, idealHeight: min(230, CGFloat(selection.total) * 56), maxHeight: 230)
                     .workspacePanel(radius: 10)
                 if draft.grants.values.contains(where: { $0.mode == .control }) {
                     Text("Prompts to agents with automatic approvals or full access wait in Activity for your review.")
                         .fixedSize(horizontal: false, vertical: true).foregroundStyle(WorkspaceStyle.muted)
-                    DisclosureGroup(isExpanded: $limits) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Toggle("Allow this session to resume stopped agents", isOn: $draft.resume)
-                            HStack {
-                                Stepper("Parallel prompts  \(draft.parallel)", value: $draft.parallel, in: 1...4)
-                                Spacer()
-                                Stepper("Actions per 24 hours  \(draft.daily)", value: $draft.daily, in: 1...100)
-                            }
-                            Text("Each prompt, new session or workflow change uses one action. Provider charges vary.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.padding(.top, 7)
-                    } label: {
-                        Text("Limits  ·  \(draft.parallel) at once  ·  \(draft.daily) actions per day").fontWeight(.medium)
-                    }
+                    Toggle(hq ? "Allow HQ to resume stopped agents" : "Allow this session to resume stopped agents", isOn: $draft.resume)
                 }
                 Label(cli ? (hq ? "HQ excludes shared project servers. The agent keeps its own permissions and tools." :
                         "Restart this session to load the MCP tools. Use only trusted servers, hooks and plugins.") :
@@ -140,6 +133,28 @@ struct CoordinatorSheet: View {
         }
         .font(.system(size: 12)).padding(22).frame(width: 526)
         .background(WorkspaceStyle.background)
+    }
+
+    private func selectAll(_ selection: CoordinatorAccess.Selection) -> some View {
+        let count = selection.projects.count
+        let scope = selection.filtered ? "matching projects" : "local projects"
+        return HStack(spacing: 6) {
+            Text(selection.filtered ? "Select all matches" : "Select all").fontWeight(.semibold)
+            Text("\(count)").monospacedDigit().foregroundStyle(WorkspaceStyle.muted)
+            Spacer()
+            HStack(spacing: 4) {
+                ForEach(CoordinatorAccess.Mode.allCases, id: \.self) { mode in
+                    Button {
+                        selection.apply(mode, to: &draft)
+                    } label: {
+                        Text(mode.rawValue).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Set all \(scope) to \(mode.rawValue)")
+                    .help("Set access to \(mode.rawValue) for all \(scope) when you save")
+                }
+            }.frame(width: 194).disabled(count == 0)
+        }.padding(.horizontal, 12)
     }
 
     private var jobList: some View {

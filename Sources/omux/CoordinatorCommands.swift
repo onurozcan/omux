@@ -52,7 +52,7 @@ extension CoordinatorHub {
             let list = groups.map { group -> JSON in
                 ["id": group.id.uuidString, "name": group.name, "access": grant.mode(group).rawValue]
             }
-            return ["projects": list, "remainingActions": state.remaining(owner), "parallel": grant.parallel, "resume": grant.resume]
+            return ["projects": list, "resume": grant.resume]
         }
         if tool == .jobs || tool == .wait || tool == .cancel {
             let jobs = state.jobs.filter { job in
@@ -91,7 +91,6 @@ extension CoordinatorHub {
             tab.provider = provider
             tab.autoName = false
             guard Self.supported(tab, in: group) else { throw CLIUsageError("Cannot start this agent. Check the project and Claude permission settings.") }
-            try commit { try $0.charge(owner) }
             store.addSession(tab, to: group.id, select: false, fresh: true)
             if provider == .gemini { store.prepareGemini(tab.id) }
             Notices.shared.post("Coordinator started \(name)", detail: group.name, isError: false)
@@ -116,7 +115,6 @@ extension CoordinatorHub {
             let job = CoordinatorJob(owner: owner, group: group, target: target, text: prompt, key: key)
             try commit { data in
                 try data.checkQueueSpace(for: owner)
-                try data.charge(owner)
                 data.jobs.removeAll { !$0.state.pending && !$0.state.active && Date().timeIntervalSince($0.changed) > 86400 }
                 data.jobs.append(job)
             }
@@ -202,7 +200,6 @@ extension CoordinatorHub {
         if tool == .manage, args["action"] as? String == "create", let name = args["name"] as? String {
             let origin = FlowCoordinatorChange(.created, session: owner, name: ownerName)
             let flow = Flow(name: name, project: group.id, root: root, coordinatorOrigin: origin)
-            try commit { try $0.charge(owner) }
             hub.flows.append(flow)
             Notices.shared.post("Coordinator \(origin.name) created a workflow", detail: "\(group.name) · \(name)", isError: false)
             return ["id": flow.id.uuidString, "name": name]
@@ -245,7 +242,6 @@ extension CoordinatorHub {
         default: throw CLIUsageError("Invalid workflow action.")
         }
         guard let index = hub.flows.firstIndex(where: { $0.id == flow.id }) else { throw CLIUsageError("Missing workflow.") }
-        try commit { try $0.charge(owner) }
         hub.flows[index] = flow
         Notices.shared.post("Coordinator \(change.name) \(change.action.rawValue) a task",
                             detail: "\(group.name) · \(flow.name) · \(taskName)", isError: false)

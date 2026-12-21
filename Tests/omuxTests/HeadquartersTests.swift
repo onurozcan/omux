@@ -2,6 +2,55 @@ import XCTest
 @testable import omux
 
 final class HeadquartersTests: XCTestCase {
+    func testSelectAllAppliesOnlyToCurrentLocalProjectsInTheDraft() throws {
+        let hq = Headquarters(agent: .codex)
+        let saved = try XCTUnwrap(CoordinatorAccess(tab: hq.tab, group: hq.group))
+        var draft = saved
+        var studio = TabGroup(name: "Studio", directory: "/tmp")
+        let docs = TabGroup(name: "Docs", directory: "/")
+        var remote = TabGroup(name: "Remote", directory: "/tmp")
+        remote.host = "example.invalid"
+        let projects = [studio, remote, docs, TabGroup(name: "No folder"), TabGroup(name: "Relative", directory: "docs")]
+        let all = CoordinatorAccess.Selection(projects, filter: "  ")
+        XCTAssertFalse(all.filtered)
+        XCTAssertEqual(all.projects, [studio, docs])
+        all.apply(.control, to: &draft)
+        XCTAssertEqual(draft.grants.count, 2)
+        XCTAssertEqual(draft.mode(studio), .control)
+        XCTAssertEqual(draft.mode(docs), .control)
+        XCTAssertFalse(draft.resume)
+        XCTAssertTrue(saved.grants.isEmpty)
+        XCTAssertEqual(draft.mode(TabGroup(name: "Future", directory: "/tmp")), .off)
+        draft.set(.read, for: docs)
+        XCTAssertEqual(draft.mode(docs), .read)
+        XCTAssertEqual(draft.mode(studio), .control)
+        studio.directory = "/"
+        XCTAssertEqual(draft.mode(studio), .off)
+        draft.set(.control, for: TabGroup(name: "Closed", directory: "/tmp"))
+        all.apply(.off, to: &draft)
+        XCTAssertEqual(draft, saved)
+    }
+
+    func testSelectAllMatchesPreservesHiddenProjectAccess() throws {
+        let hq = Headquarters(agent: .claude)
+        var draft = try XCTUnwrap(CoordinatorAccess(tab: hq.tab, group: hq.group))
+        let projects = [TabGroup(name: "API server", directory: "/tmp"),
+                        TabGroup(name: "Studio", directory: "/"),
+                        TabGroup(name: "Public api", directory: "/Users")]
+        CoordinatorAccess.Selection(projects, filter: "").apply(.read, to: &draft)
+        let matches = CoordinatorAccess.Selection(projects, filter: " api ")
+        XCTAssertTrue(matches.filtered)
+        XCTAssertEqual(matches.total, 3)
+        XCTAssertEqual(matches.projects, [projects[0], projects[2]])
+        matches.apply(.control, to: &draft)
+        XCTAssertEqual(projects.map { draft.mode($0) }, [.control, .read, .control])
+        let unchanged = draft
+        CoordinatorAccess.Selection(projects, filter: "missing").apply(.off, to: &draft)
+        XCTAssertEqual(draft, unchanged)
+        matches.apply(.off, to: &draft)
+        XCTAssertEqual(projects.map { draft.mode($0) }, [.off, .read, .off])
+    }
+
     func testSeparateConversationSurvivesRestoreWithoutProjectOrGrant() throws {
         let project = TabGroup(name: "Project", directory: "/tmp", tabs: [TabItem(name: "Test")])
         var hq = Headquarters(agent: .codex)

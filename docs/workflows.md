@@ -20,7 +20,9 @@ Drag projects within the pinned or unpinned part of the rail. Use the sliders be
 
 Open **HQ** for a dedicated conversation across local projects. Choose Claude Code, Codex or Gemini and click **Connect projects…**. Each project starts **Off**. Choose **Read** to share status, conversations, notes and workflows, or **Control** to also delegate tasks and edit workflows. Click **Save access**, then **Start HQ** when you're ready.
 
-Try asking “Which projects need my attention?” The side panel shows connected projects and recent delegated prompts. Open **Access** to change permissions, set limits or review activity. **Stop HQ** ends the agent process. **Revoke all** also removes access and queued prompts. Work already sent to another session can continue. See [Coordinator tools and limits](cli.md#coordinate-local-projects-from-one-session).
+With multiple local projects, use **Select all** to set **Off**, **Read** or **Control** in one step. When you search, **Select all matches** changes only the matching projects. Adjust individual rows before clicking **Save access**. Projects added later start **Off**.
+
+Try asking “Which projects need my attention?” The side panel shows connected projects and recent delegated prompts. Open **Access** to change permissions or review activity. **Stop HQ** ends the agent process. **Revoke all** also removes access and queued prompts. Work already sent to another session can continue. See [Coordinator tools](cli.md#coordinate-local-projects-from-one-session).
 
 Expand **Agent permissions** under a controlled project to see each target’s mode. Select a pending prompt in **Activity** to review it. For automatic approvals and full access, choose **Allow once** or **Deny**. If Omux cannot verify the mode, check the target’s settings before requeueing. Workflow changes show a notice and identify the coordinator that made them.
 
