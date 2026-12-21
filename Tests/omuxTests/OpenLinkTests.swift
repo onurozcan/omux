@@ -36,13 +36,18 @@ final class OpenLinkTests: XCTestCase {
         let view = TermView(tabID: UUID())
         var previews: [String] = []
         view.onEvent = { if case .openPath(let path) = $0 { previews.append(path) } }
-        for link in [script.path + ":3", script.path + ":3:1", app.path, "file://" + app.path] {
+        for link in [script.path + ":3", script.path + ":3:1", app.path, "file://" + app.path,
+                     // Other spellings of a file address, and what only the system could open.
+                     "FILE://" + script.path, "file:" + script.path, "File:" + app.path,
+                     "file:///no/such.command", "smb://host.invalid/share", "x-scheme:run", "Applications/Calculator.app"] {
             view.requestOpenLink(source: view, link: link, params: [:])
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         XCTAssertEqual(opened, [])
-        XCTAssertEqual(previews, [script.path, script.path])
-        XCTAssertEqual(revealed.count, 2)
+        XCTAssertEqual(previews, [script.path, script.path, script.path, script.path])
+        XCTAssertEqual(revealed.count, 3)
+        view.requestOpenLink(source: view, link: "mailto:someone@example.com", params: [:])
+        XCTAssertEqual(opened.map(\.absoluteString), ["mailto:someone@example.com"])
     }
 
     /// A web address clicked in a session opens in that session's browser, not in the

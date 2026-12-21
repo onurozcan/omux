@@ -17,8 +17,12 @@ public enum Git {
     /// Runs git directly. `GIT_OPTIONAL_LOCKS=0` keeps status checks from fighting
     /// with whatever git the session itself is running. `timeout` is for what polls in the
     /// background; what the user started (a commit with hooks, a merge) gets all the time it needs.
+    ///
+    /// The repository's hooks and filters run, as they do in a terminal: this is for what the
+    /// user asked for. What omux looks at by itself goes through `read`.
     @discardableResult
     public static func run(_ args: [String], in dir: String, timeout: TimeInterval? = nil) -> Result {
+        let args = guards + args
         // A folder on another machine: the same command, run there, over the connection the
         // session already holds.
         if let remote = RemotePath.parse(dir) {
@@ -28,6 +32,80 @@ public enum Git {
         }
         return exec("/usr/bin/git", args, in: dir, env: ["GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "PATH": loginPath], timeout: timeout)
     }
+
+    /// Settings a repository could use to start a command at any git call: a file monitor, a
+    /// bare repository hidden among a clone's files, a signature check in the log.
+    static let guards = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "log.showSignature=false"]
+    /// The same, for a git written into a script that runs on another machine.
+    public static let shellGuards = guards.joined(separator: " ")
+
+    /// Runs a git command that only looks, in a folder that may not be trusted: opening one
+    /// must not run what its own .git/config, attributes or hooks name. `contents` is for
+    /// commands that compare files with the working tree, which would pass them through the
+    /// repository's filters. A partial clone's missing objects aren't fetched, since the
+    /// repository also says how to fetch them.
+    public static func read(_ args: [String], in dir: String, timeout: TimeInterval? = nil, contents: Bool = false) -> Result {
+        let args = guards + ["-c", "core.hooksPath=/dev/null"] + args
+        if let remote = RemotePath.parse(dir) {
+            let script = RemotePath.entering(remote.path) + (contents ? remoteFilterGuard : "")
+                + "GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 exec git " + args.map(quote).joined(separator: " ")
+            let answer = RemotePath.run(script, on: remote.host, deadline: timeout)
+            return Result(status: answer.status, out: answer.text, err: answer.error)
+        }
+        var env = ["GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "PATH": loginPath]
+        if contents {
+            let listed = exec("/usr/bin/git", ["config", "--show-scope", "-z", "--get-regexp", filterKeys], in: dir, env: env, timeout: timeout)
+            // 1 is "none set". Anything else leaves the filters unknown, so nothing is read.
+            guard listed.ok || listed.status == 1 else { return listed }
+            let overrides = filterOverrides(listed.out)
+            if !overrides.isEmpty {
+                env["GIT_CONFIG_COUNT"] = String(overrides.count)
+                for (index, item) in overrides.enumerated() {
+                    env["GIT_CONFIG_KEY_\(index)"] = item.key
+                    env["GIT_CONFIG_VALUE_\(index)"] = item.value
+                }
+            }
+        }
+        return exec("/usr/bin/git", args, in: dir, env: env, timeout: timeout)
+    }
+
+    private static let filterKeys = #"^(filter\..*\.(clean|process|required)|lfs\.extension\..*)$"#
+    /// What `git lfs install --local` writes: these stay, or every LFS file would look changed.
+    private static let lfsFilters: Set<String> = ["git-lfs clean -- %f", "git-lfs filter-process"]
+
+    /// The settings that undo a repository's own filters: each goes back to what the user's
+    /// configuration says, or to nothing. Takes `git config --show-scope -z` output, in which
+    /// every setting is its scope, then its key and value on separate lines.
+    static func filterOverrides(_ listing: String) -> [(key: String, value: String)] {
+        var trusted: [String: String] = [:], local: [String: String] = [:]
+        let parts = listing.split(separator: "\0", omittingEmptySubsequences: false)
+        for i in stride(from: 0, to: parts.count - 1, by: 2) {
+            let setting = parts[i + 1].split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let value = setting.count > 1 ? setting[1] : "true"
+            if ["local", "worktree"].contains(parts[i]) { local[setting[0]] = value } else { trusted[setting[0]] = value }
+        }
+        return local.filter { !lfsFilters.contains($0.value) }.map { ($0.key, trusted[$0.key] ?? "") }.sorted { $0.0 < $1.0 }
+    }
+
+    /// `filterOverrides` for another machine, in sh.
+    static let remoteFilterGuard = #"""
+    n=0
+    while IFS= read -r k; do
+      [ -n "$k" ] || continue
+      case "$(git config --get "$k")" in "git-lfs clean -- %f"|"git-lfs filter-process") continue ;; esac
+      v=$(git config --global --includes --get "$k" || git config --system --includes --get "$k")
+      export "GIT_CONFIG_KEY_$n=$k" "GIT_CONFIG_VALUE_$n=$v"
+      n=$((n + 1))
+    done <<OMUX_KEYS
+    $(git config --show-scope --name-only --get-regexp '\#(filterKeys)' | awk -F '\t' '$1 == "local" || $1 == "worktree" { sub(/^[^\t]*\t/, ""); print }' | sort -u)
+    OMUX_KEYS
+    export GIT_CONFIG_COUNT=$n
+
+    """#
+
+    /// What every diff omux reads is given: no diff program or text converter of the
+    /// repository's, and no look inside submodules, whose own filters would run.
+    public static let plainDiff = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]
 
     /// The login shell's PATH, looked up once. Opened from Finder, omux only has
     /// /usr/bin:/bin, where hooks, signing and LFS filters can't find npx, gpg or git-lfs.
@@ -89,24 +167,24 @@ public enum Git {
     // MARK: Repository facts
 
     public static func topLevel(_ dir: String) -> String? {
-        let r = run(["rev-parse", "--show-toplevel"], in: dir)
+        let r = read(["rev-parse", "--show-toplevel"], in: dir)
         return r.ok ? r.out.trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 
     /// The folder with this checkout's HEAD and index. A linked worktree's is under the
     /// main repository's .git, and a subfolder's is above it, so neither is inside `dir`.
     public static func gitDirectory(_ dir: String) -> String? {
-        let r = run(["rev-parse", "--absolute-git-dir"], in: dir)
+        let r = read(["rev-parse", "--absolute-git-dir"], in: dir)
         return r.ok ? r.out.trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 
     public static func currentBranch(_ dir: String) -> String? {
-        let r = run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: dir)
+        let r = read(["symbolic-ref", "--quiet", "--short", "HEAD"], in: dir)
         return r.ok ? r.out.trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 
     public static func branches(_ dir: String) -> [String] {
-        run(["for-each-ref", "--format=%(refname:short)", "refs/heads"], in: dir).out
+        read(["for-each-ref", "--format=%(refname:short)", "refs/heads"], in: dir).out
             .split(separator: "\n").map(String.init)
     }
 
@@ -117,7 +195,7 @@ public enum Git {
     /// Changed and new files, a new folder counting once. New files are listed even when
     /// the user's status.showUntrackedFiles=no hides them from `git status`.
     public static func uncommittedFileCount(_ dir: String) -> Int {
-        run(["status", "--porcelain", "--untracked-files=normal"], in: dir).out.split(separator: "\n").count
+        read(["status", "--porcelain", "--untracked-files=normal"], in: dir, contents: true).out.split(separator: "\n").count
     }
 
     /// Commits on `branch` that aren't in `commit`, or nil when git doesn't have that commit.
@@ -216,10 +294,10 @@ public enum Git {
     /// base branch, or HEAD for an ordinary checkout. nil when there is no commit yet.
     public static func diffBase(dir: String, worktree: Worktree?) -> String? {
         if let worktree {
-            let r = run(["merge-base", "HEAD", worktree.base], in: dir, timeout: readLimit)
+            let r = read(["merge-base", "HEAD", worktree.base], in: dir, timeout: readLimit)
             if r.ok { return r.out.trimmingCharacters(in: .whitespacesAndNewlines) }
         }
-        return run(["rev-parse", "--verify", "--quiet", "HEAD"], in: dir, timeout: readLimit).ok ? "HEAD" : nil
+        return read(["rev-parse", "--verify", "--quiet", "HEAD"], in: dir, timeout: readLimit).ok ? "HEAD" : nil
     }
 
     /// Changed and untracked files, compared with `base` (working tree included).
@@ -238,8 +316,8 @@ public enum Git {
         // Before the first commit, staged files are measured against the empty tree.
         if let base = base ?? emptyTree(dir) {
             // --relative: paths from `dir`, as ls-files and the diff below take them.
-            let numstatRun = run(["diff", "--numstat", "-z", "--no-renames", "--relative", base], in: dir, timeout: readLimit)
-            let statusRun = run(["diff", "--name-status", "-z", "--no-renames", "--relative", base], in: dir, timeout: readLimit)
+            let numstatRun = read(["diff", "--numstat", "-z", "--no-renames", "--relative"] + plainDiff + [base], in: dir, timeout: readLimit, contents: true)
+            let statusRun = read(["diff", "--name-status", "-z", "--no-renames", "--relative"] + plainDiff + [base], in: dir, timeout: readLimit, contents: true)
             ok = numstatRun.ok && statusRun.ok
             let numstat = numstatRun.out, status = statusRun.out
             var kinds: [String: ChangedFile.Status] = [:]
@@ -261,7 +339,7 @@ public enum Git {
         if let remote = RemotePath.parse(dir) {
             // Counted there, in one go: a look at each file from here would be a connection each.
             let script = RemotePath.entering(remote.path) + #"""
-            git ls-files --others --exclude-standard 2>/dev/null | head -\#(untrackedLimit + 1) | while IFS= read -r f; do
+            git \#(shellGuards) ls-files --others --exclude-standard 2>/dev/null | head -\#(untrackedLimit + 1) | while IFS= read -r f; do
               n=$(wc -l < "$f" 2>/dev/null | tr -d ' '); printf '%s\t%s\n' "$n" "$f"
             done
             """#
@@ -276,7 +354,7 @@ public enum Git {
             return (files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending },
                     ok && answer.status == 0, rows.count > untrackedLimit)
         }
-        let untrackedRun = run(["ls-files", "--others", "--exclude-standard", "-z"], in: dir, timeout: readLimit)
+        let untrackedRun = read(["ls-files", "--others", "--exclude-standard", "-z"], in: dir, timeout: readLimit)
         let untracked = untrackedRun.out.split(separator: "\0").map(String.init)
         for path in untracked.prefix(untrackedLimit) {
             let full = (dir as NSString).appendingPathComponent(path)
@@ -292,7 +370,7 @@ public enum Git {
     /// nil when git didn't run (timed out, the machine unreachable).
     public static func blobIDs(dir: String, paths: [String]) -> [String: String]? {
         guard !paths.isEmpty else { return [:] }
-        let r = run(["hash-object", "--no-filters", "--"] + paths, in: dir, timeout: readLimit)
+        let r = read(["hash-object", "--no-filters", "--"] + paths, in: dir, timeout: readLimit)
         let ids = r.out.split(whereSeparator: \.isNewline).map(String.init)
         var all = Dictionary(zip(paths, ids), uniquingKeysWith: { first, _ in first })
         if r.ok, ids.count == paths.count { return all }
@@ -305,7 +383,7 @@ public enum Git {
     }
 
     private static func emptyTree(_ dir: String) -> String? {
-        let r = run(["hash-object", "-t", "tree", "/dev/null"], in: dir, timeout: readLimit)
+        let r = read(["hash-object", "-t", "tree", "/dev/null"], in: dir, timeout: readLimit)
         return r.ok ? r.out.trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 
@@ -343,7 +421,7 @@ public enum Git {
                 lines.prefix(3000).enumerated().map { DiffLine(index: $0.offset + 1, kind: .added, oldNumber: nil, newNumber: $0.offset + 1, text: $0.element) }
         }
         // Literal, so a name like "a*" or ":x" isn't read as a pattern.
-        let out = run(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-renames", base!, "--", file.path], in: dir, timeout: readLimit).out
+        let out = read(["--literal-pathspecs", "diff", "--no-color", "--no-renames"] + plainDiff + [base!, "--", file.path], in: dir, timeout: readLimit, contents: true).out
         return parseDiff(out)
     }
 

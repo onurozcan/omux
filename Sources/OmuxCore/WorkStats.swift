@@ -402,7 +402,8 @@ extension WorkStats {
         func git(_ arguments: [String]) -> String? {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = ["-C", directory] + arguments
+            process.arguments = ["-C", directory] + Git.guards + arguments
+            process.environment = ProcessInfo.processInfo.environment.merging(["GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"]) { $1 }
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = FileHandle.nullDevice

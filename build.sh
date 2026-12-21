@@ -115,7 +115,11 @@ if [[ "$MODE" == "install" ]]; then
   [[ -z "$IDENTITY" ]] && IDENTITY=$(echo "$IDENTITIES" | awk '/Apple Development/ && !found { print $2; found = 1 }')
   sign_sparkle "${IDENTITY:--}"
   codesign --force --options runtime --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/omux" 2>&1 | without "replacing existing signature"
-  codesign --force --sign "${IDENTITY:--}" "$APP" 2>&1 | without "replacing existing signature"
+  # The hardened runtime keeps other programs from loading code into omux and using its
+  # permissions. Not for an ad-hoc signature: with no team to match, Sparkle wouldn't load.
+  RUNTIME=()
+  [[ -n "$IDENTITY" ]] && RUNTIME=(--options runtime)
+  codesign --force "${RUNTIME[@]}" --sign "${IDENTITY:--}" "$APP" 2>&1 | without "replacing existing signature"
   if (( BETA_MAIN )); then
     echo "Staged $APP for the main profile with automatic updates off"
     exit 0

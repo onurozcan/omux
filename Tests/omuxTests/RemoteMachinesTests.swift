@@ -93,6 +93,26 @@ final class RemoteMachinesTests: XCTestCase {
         XCTAssertTrue(RemoteMachines.attachmentName(for: URL(fileURLWithPath: "/tmp/.env")).hasSuffix("-file.env"))
     }
 
+    /// Other people may have accounts on the machine: what is sent there is for this user only,
+    /// also in a folder an earlier version made readable.
+    func testAFileSentToAMachineIsPrivate() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let folder = home + "/.omux/attachments"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let run = Process(), output = Pipe()
+        run.executableURL = URL(fileURLWithPath: "/bin/sh")
+        run.arguments = ["-c", "umask 022\n" + RemoteMachines.uploadScript("a.png")]
+        run.environment = ["HOME": home, "PATH": "/usr/bin:/bin"]
+        run.standardInput = FileHandle.nullDevice
+        run.standardOutput = output
+        try run.run(); run.waitUntilExit()
+        XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), folder + "/a.png")
+        for (path, mode) in [(folder, 0o700), (folder + "/a.png", 0o600)] {
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, mode, path)
+        }
+    }
+
     /// /machines in the compose box: a card with each machine, how it is and what uses it.
     @MainActor
     func testTheMachinesCard() {

@@ -251,7 +251,7 @@ final class RemoteMachines: ObservableObject {
         D=\(Git.quote(folder.isEmpty ? "~" : folder))
         \(resolve)
         cd "$D" 2>/dev/null || exit 3
-        if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files 2>/dev/null
+        if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git \(Git.shellGuards) ls-files 2>/dev/null
         else find . -type f -not -path '*/.*' -not -path '*/node_modules/*' -not -path '*/target/*' -not -path '*/dist/*' -not -path '*/build/*' 2>/dev/null | sed 's|^\\./||'
         fi | head -8000
         """
@@ -270,13 +270,17 @@ final class RemoteMachines: ObservableObject {
         return String(format: "%08x", UInt32.random(in: 0...UInt32.max)) + "-" + (kept.isEmpty || kept.hasPrefix(".") ? "file" + kept : kept)
     }
 
+    /// Keeps what it is sent for this user alone: others may have accounts on the machine.
+    nonisolated static func uploadScript(_ name: String) -> String {
+        """
+        umask 077; d="$HOME/.omux/attachments"; mkdir -p "$d" && chmod 700 "$d" && f="$d/\(name)" && cat > "$f" && printf '%s' "$f"
+        """
+    }
+
     /// Copies a file from this Mac to the machine, for an agent there to read: an image pasted
     /// into the prompt, a file attached. Returns where it landed, or nil.
     nonisolated static func upload(_ file: URL, to host: String) async -> String? {
-        let script = """
-        mkdir -p "$HOME/.omux/attachments" && f="$HOME/.omux/attachments/\(attachmentName(for: file))" && cat > "$f" && printf '%s' "$f"
-        """
-        let answer = await run(script, on: host, timeout: 20, input: file)
+        let answer = await run(uploadScript(attachmentName(for: file)), on: host, timeout: 20, input: file)
         let path = answer.output.trimmingCharacters(in: .whitespacesAndNewlines)
         return answer.status == 0 && path.hasPrefix("/") ? path : nil
     }

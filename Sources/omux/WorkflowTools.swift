@@ -39,7 +39,7 @@ enum FlowTools {
         for file in byFile.keys.sorted() {
             guard let group = byFile[file], group.count > 1 else { continue }
             let lines = group.map { t -> Set<Int> in
-                let diff = Git.run(["--literal-pathspecs", "diff", "--no-ext-diff", "--unified=0", t.base ?? "HEAD", "--", file], in: t.dir, timeout: 5)
+                let diff = Git.read(["--literal-pathspecs", "diff", "--unified=0"] + Git.plainDiff + [t.base ?? "HEAD", "--", file], in: t.dir, timeout: 5, contents: true)
                 return Set(diff.out.split(separator: "\n").compactMap { line -> Int? in
                     guard line.hasPrefix("@@ -") else { return nil }
                     return Int(line.dropFirst(4).prefix(while: { $0.isNumber }))
@@ -55,8 +55,8 @@ enum FlowTools {
 
     static func review(_ path: String, base: String?, worktree: Worktree?, task: String, focus: String) -> String {
         let from = base ?? Git.diffBase(dir: path, worktree: worktree) ?? "HEAD"
-        let diff = Git.run(["diff", "--no-ext-diff", "--no-textconv", from, "--"], in: path, timeout: 15)
-        let files = Git.run(["ls-files", "--others", "--exclude-standard"], in: path, timeout: 5)
+        let diff = Git.read(["diff"] + Git.plainDiff + [from, "--"], in: path, timeout: 15, contents: true)
+        let files = Git.read(["ls-files", "--others", "--exclude-standard"], in: path, timeout: 5)
         return """
         Independently review the changes against \(from) for \(focus). Do not edit files.
         Report actionable findings as file:line — severity, problem and fix. Inspect the working tree for full details.
