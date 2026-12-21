@@ -84,7 +84,8 @@ struct ComposeBox: View {
     @State private var dropping = false
     /// ⌘V with an image or files on the clipboard attaches them; the field takes text as usual.
     @State private var pasteMonitor: Any?
-    @FocusState private var focused: Bool
+    /// The message field has the keyboard; see `PromptEditor`.
+    @State private var focused = false
 
     struct Suggestion: Identifiable, Equatable {
         let id: String
@@ -288,26 +289,23 @@ struct ComposeBox: View {
     }
 
     private func promptField(empty: Bool) -> some View {
-        TextField(placeholder, text: $draft, axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(.system(size: Persistence.workspaceEnabled ? 14 : 13))
-            .lineSpacing(3)
-            .lineLimit(expanded ? 7...18 : (focusMode ? 1...10 : 2...10))
-            .focused($focused)
-            .focusedValue(\.sendAndAdvance, Persistence.workspaceEnabled && !planning && !empty ? { submit(advance: true) } : nil)
-            .onSubmit(submit)
-            .onKeyPress(.return, phases: .down) { press in
-                guard press.modifiers == .shift else { return .ignored }
-                NSApp.sendAction(#selector(NSTextView.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
-                return .handled
+        PromptEditor(text: $draft, focused: $focused, placeholder: placeholder, fontSize: Persistence.workspaceEnabled ? 14 : 13,
+                     lines: expanded ? 7...18 : (focusMode ? 1...10 : 2...10)) { key in
+            switch key {
+            case .submit: submit(); return true
+            case .submitAndAdvance:
+                guard Persistence.workspaceEnabled, !planning, !empty else { return false }
+                submit(advance: true); return true
+            case .up: return moveUp() == .handled
+            case .down: return moveDown() == .handled
+            case .tab: return accept()
+            case .escape: return dismiss() == .handled
             }
-            .onKeyPress(.upArrow) { moveUp() }
-            .onKeyPress(.downArrow) { moveDown() }
-            .onKeyPress(.tab) { accept() ? .handled : .ignored }
-            .onKeyPress(.escape) { dismiss() }
-            .padding(.horizontal, 14)
-            .padding(.top, focusMode ? 10 : 12)
-            .padding(.bottom, 8)
+        }
+        .focusedValue(\.sendAndAdvance, Persistence.workspaceEnabled && !planning && !empty ? { submit(advance: true) } : nil)
+        .padding(.horizontal, 14)
+        .padding(.top, focusMode ? 10 : 12)
+        .padding(.bottom, 8)
     }
 
     private func composerControls(_ runtime: TabRuntime, empty: Bool) -> some View {
