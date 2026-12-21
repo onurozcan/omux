@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ProjectActivityPanel: View {
     let folder: String
-    let detail: Bool
     let width: CGFloat
     @State private var period = ProjectPeriod.recent
     @State private var snapshot: ProjectMetrics?
@@ -29,7 +28,7 @@ struct ProjectActivityPanel: View {
                 if let snapshot, let totals = snapshot.periods[period] {
                     metrics(totals, snapshot: snapshot)
                     if snapshot.hasHistory {
-                        ActivityChart(days: snapshot.calendarDays, heatmap: detail)
+                        ActivityChart(days: snapshot.calendarDays)
                     }
                 } else {
                     HStack {
@@ -41,7 +40,7 @@ struct ProjectActivityPanel: View {
             }
             .padding(width < 450 ? 12 : 18)
             .workspacePanel()
-            if detail, let snapshot, let totals = snapshot.periods[period] {
+            if let snapshot, let totals = snapshot.periods[period] {
                 agentBreakdown(totals)
                 Text("Active time estimates local agent activity in this folder. Overlapping sessions count once. Gaps over 10 minutes are excluded. Token totals use reported usage. Missing, oversized or unmatched histories can make totals incomplete.")
                     .font(.caption).foregroundStyle(WorkspaceStyle.muted).fixedSize(horizontal: false, vertical: true)
@@ -135,17 +134,16 @@ struct ProjectActivityPanel: View {
 /// One drawing surface and a single hover target for the entire chart.
 private struct ActivityChart: View {
     let days: [ProjectMetrics.Day]
-    let heatmap: Bool
     @State private var hovered: Int?
 
     var body: some View {
-        let data = heatmap ? days : Array(days.suffix(30))
-        let rows = heatmap ? 7 : 1
+        let data = days
+        let rows = 7
         let calendar = Calendar.current
-        let offset = heatmap ? (calendar.component(.weekday, from: data.first?.date ?? Date()) - calendar.firstWeekday + 7) % 7 : 0
+        let offset = (calendar.component(.weekday, from: data.first?.date ?? Date()) - calendar.firstWeekday + 7) % 7
         let columns = max(1, (data.count + offset + rows - 1) / rows)
         let maximum = max(60, data.lazy.map(\.seconds).max() ?? 0)
-        let title = heatmap ? "Active time · Last 365 days" : "Active time · Last 30 days"
+        let title = "Active time · Last 365 days"
         VStack(alignment: .leading, spacing: 7) {
             GeometryReader { geo in
                 let col = geo.size.width / CGFloat(columns)
@@ -154,11 +152,11 @@ private struct ActivityChart: View {
                     for (i, day) in data.enumerated() {
                         let value = day.seconds / maximum
                         let w = max(1, col - min(3, col * 0.2))
-                        let h = heatmap ? row - 2 : max(3, row * value)
+                        let h = row - 2
                         let x = CGFloat((i + offset) / rows) * col
-                        let y = heatmap ? CGFloat((i + offset) % rows) * row : row - h
+                        let y = CGFloat((i + offset) % rows) * row
                         let rect = CGRect(x: x, y: y, width: w, height: h)
-                        let color = day.seconds == 0 ? WorkspaceStyle.stroke : WorkspaceStyle.mint.opacity(heatmap ? 0.22 + 0.78 * sqrt(value) : 0.8)
+                        let color = day.seconds == 0 ? WorkspaceStyle.stroke : WorkspaceStyle.mint.opacity(0.22 + 0.78 * sqrt(value))
                         context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(hovered == i ? WorkspaceStyle.ink : color))
                     }
                 }
@@ -169,7 +167,7 @@ private struct ActivityChart: View {
                         hovered = data.indices.contains(i) ? i : nil
                     } else { hovered = nil }
                 }
-            }.frame(height: heatmap ? 84 : 40)
+            }.frame(height: 84)
             HStack(spacing: 4) {
                 if let i = hovered, data.indices.contains(i) {
                     Text(data[i].date, format: .dateTime.weekday().month().day().year())
@@ -178,13 +176,11 @@ private struct ActivityChart: View {
                     Text(title)
                 }
                 Spacer(minLength: 0)
-                if heatmap {
-                    Text("Less")
-                    ForEach(1...4, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 2).fill(WorkspaceStyle.mint.opacity(Double(i) / 4)).frame(width: 9, height: 9)
-                    }
-                    Text("More")
+                Text("Less")
+                ForEach(1...4, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 2).fill(WorkspaceStyle.mint.opacity(Double(i) / 4)).frame(width: 9, height: 9)
                 }
+                Text("More")
             }
             .font(.system(size: 11)).monospacedDigit().foregroundStyle(WorkspaceStyle.muted).lineLimit(1)
         }

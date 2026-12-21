@@ -117,7 +117,7 @@ struct WorkspaceContent: View {
     @ViewBuilder private func projectPage(_ group: TabGroup) -> some View {
         switch home.page {
         case .overview, .activity:
-            ProjectDashboard(group: group, detail: home.page == .activity)
+            ProjectDashboard(group: group, activity: home.page == .activity)
         case .notes:
             NotesPanel(name: group.name, place: ProjectNotes.place(for: group), theme: theme,
                        target: nil, project: group).id(ProjectNotes.place(for: group).url)

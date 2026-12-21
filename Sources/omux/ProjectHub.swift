@@ -49,7 +49,7 @@ struct ProjectHubTabs: View {
 struct ProjectDashboard: View {
     @ObservedObject private var settings = WorkspaceSettings.shared
     let group: TabGroup
-    let detail: Bool
+    let activity: Bool
 
     var body: some View {
         GeometryReader { geo in
@@ -58,16 +58,19 @@ struct ProjectDashboard: View {
             let tools = settings.layout.visibleTools(in: group.id)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if !detail { WorkspaceActivity(section: .inbox, project: group) }
-                    if let folder = group.workflowRoot {
-                        ProjectActivityPanel(folder: folder, detail: detail, width: width)
-                            .id(folder)
-                    } else if detail {
-                        ContentUnavailableView("Local activity unavailable", systemImage: "chart.bar",
-                            description: Text("Activity uses agent history and Git from a local project folder."))
-                    }
-                    if !detail {
-                        RecentProjectSessions(group: group)
+                    if activity {
+                        if let folder = group.workflowRoot {
+                            ProjectActivityPanel(folder: folder, width: width).id(folder)
+                        } else {
+                            ContentUnavailableView("Local activity unavailable", systemImage: "chart.bar",
+                                description: Text("Activity uses agent history and Git from a local project folder."))
+                        }
+                    } else {
+                        WorkspaceActivity(section: .inbox, project: group)
+                        if tools.contains(.workflows), group.workflowRoot != nil {
+                            ReadyProjectTasks(project: group.id)
+                        }
+                        ContinueProjectSessions(group: group)
                         let layout = width >= 570
                             ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
@@ -85,7 +88,64 @@ struct ProjectDashboard: View {
     }
 }
 
-private struct RecentProjectSessions: View {
+private struct ReadyProjectTasks: View {
+    @EnvironmentObject private var store: Store
+    @ObservedObject private var hub = FlowHub.shared
+    let project: UUID
+
+    var body: some View {
+        let tasks = ProjectNextTask.suggestions(in: hub.flows, project: project)
+        if !tasks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Ready to start").font(.system(size: 16, weight: .semibold))
+                VStack(spacing: 0) {
+                    ForEach(tasks) { task in
+                        if task.id != tasks.first?.id { WorkspaceStyle.hairline.frame(height: 1) }
+                        Button {
+                            store.openInboxTarget(.task(flow: task.flowID, step: task.id))
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .foregroundStyle(WorkspaceStyle.accent)
+                                    .frame(width: 26, height: 26)
+                                    .background(WorkspaceStyle.mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(task.title).font(.system(size: 13, weight: .medium))
+                                    Text(task.workflow).font(.caption).foregroundStyle(WorkspaceStyle.muted)
+                                }
+                                Spacer(minLength: 0)
+                                if task.unlocks > 0 {
+                                    Text("Unblocks \(task.unlocks) " + (task.unlocks == 1 ? "task" : "tasks"))
+                                        .font(.caption).foregroundStyle(WorkspaceStyle.accent)
+                                }
+                                Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(WorkspaceStyle.muted)
+                            }.lineLimit(1).frame(height: 56).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("Open " + task.title + " in " + task.workflow)
+                    }
+                }.padding(.horizontal, 14).workspacePanel()
+            }.foregroundStyle(WorkspaceStyle.ink)
+        }
+    }
+}
+
+/// Pending decisions already have a dedicated section. Prefer live sessions
+/// over stopped shells while preserving the user's order within each group.
+struct ProjectSessionList {
+    let sessions: [UUID]
+    let visibleCount: Int
+
+    init(recent: [UUID], archived: Set<UUID>, runtime: [UUID: TabRuntime]) {
+        var live = [UUID](), stopped = [UUID]()
+        for id in recent where !archived.contains(id) && runtime[id]?.needsDecision != true {
+            if runtime[id]?.exited == true { stopped.append(id) }
+            else { live.append(id) }
+        }
+        sessions = live + stopped
+        visibleCount = live.isEmpty ? min(1, stopped.count) : min(3, live.count)
+    }
+}
+
+private struct ContinueProjectSessions: View {
     @EnvironmentObject private var store: Store
     @ObservedObject private var settings = WorkspaceSettings.shared
     @State private var expanded = false
@@ -93,33 +153,39 @@ private struct RecentProjectSessions: View {
 
     var body: some View {
         let layout = settings.layout
-        let ids = ThreadOrder.recent(current: store.selectedTabID, recent: layout.recent,
-                                     sessions: group.tabs.map(\.id), archived: layout.archived)
-        let active = group.tabs.lazy.filter { store.runtime[$0.id]?.statusState == .working }.count
-        VStack(alignment: .leading, spacing: 6) {
+        let recent = ThreadOrder.recent(current: store.selectedTabID, recent: layout.recent,
+                                        sessions: group.tabs.map(\.id), archived: layout.archived)
+        let list = ProjectSessionList(recent: recent, archived: layout.archived, runtime: store.runtime)
+        if !list.sessions.isEmpty {
+            sessionList(list)
+        } else if group.tabs.isEmpty || group.tabs.allSatisfy({ layout.archived.contains($0.id) }) {
+            Button { store.newTab(in: group.id) } label: {
+                Label("Start a session in " + group.name, systemImage: "plus.circle")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(WorkspaceStyle.accent).workspacePanel()
+        }
+    }
+
+    private func sessionList(_ list: ProjectSessionList) -> some View {
+        let ids = list.sessions
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("Recent sessions").font(.system(size: 16, weight: .semibold))
-                if active > 0 {
-                    Text("\(active) running").font(.caption).foregroundStyle(WorkspaceStyle.mint)
-                }
+                Text("Continue working").font(.system(size: 16, weight: .semibold))
                 Spacer(minLength: 4)
-                if ids.count > 4 {
+                if ids.count > list.visibleCount {
                     Button(expanded ? "Show fewer" : "View all (\(ids.count))") { expanded.toggle() }
                         .buttonStyle(.plain).font(.callout).foregroundStyle(WorkspaceStyle.muted)
                 }
             }.lineLimit(1)
-            if ids.isEmpty {
-                Text("New sessions will appear here.").font(.callout).foregroundStyle(WorkspaceStyle.muted)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(ids.prefix(expanded ? ids.count : 4), id: \.self) { id in
-                        if let tab = store.tab(id) {
-                            if id != ids.first { WorkspaceStyle.hairline.frame(height: 1) }
-                            sessionRow(tab)
-                        }
+            LazyVStack(spacing: 0) {
+                ForEach(ids.prefix(expanded ? ids.count : list.visibleCount), id: \.self) { id in
+                    if let tab = store.tab(id) {
+                        if id != ids.first { WorkspaceStyle.hairline.frame(height: 1) }
+                        sessionRow(tab)
                     }
-                }.padding(.horizontal, 12).workspacePanel()
-            }
+                }
+            }.padding(.horizontal, 14).workspacePanel()
         }.foregroundStyle(WorkspaceStyle.ink)
     }
 
@@ -128,22 +194,35 @@ private struct RecentProjectSessions: View {
             let provider = rt.provider ?? tab.resolvedProvider(in: group)
             let agent: FlowAgent? = provider == .gemini ? .gemini : provider == .codex ? .codex : provider == .claude ? .claude : nil
             Button { store.showConversation(tab.id) } label: {
-                HStack(spacing: 10) {
-                    WorkspaceEmblem(agent: agent, size: 24)
-                    Text(tab.name).font(.system(size: 13, weight: .medium)).layoutPriority(1)
+                HStack(spacing: 12) {
+                    WorkspaceEmblem(agent: agent, size: 26)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(tab.name).font(.system(size: 13, weight: .medium))
+                        HStack(spacing: 5) {
+                            Text(provider.label)
+                            if let branch = tab.worktree?.branch {
+                                Image(systemName: "arrow.triangle.branch")
+                                Text(branch).truncationMode(.middle)
+                            }
+                            if let date = rt.lastActivity {
+                                Text("·")
+                                Text(date, style: .relative).monospacedDigit()
+                            }
+                        }.foregroundStyle(WorkspaceStyle.muted)
+                    }
                     Spacer(minLength: 0)
-                    if rt.statusState == .working || rt.needsDecision {
-                        Text(rt.needsDecision ? "Needs you" : "Running")
-                            .foregroundStyle(rt.needsDecision ? WorkspaceStyle.amber : WorkspaceStyle.mint)
-                    } else if let date = rt.lastActivity {
-                        Text(date, style: .relative).monospacedDigit()
+                    if rt.statusState == .working {
+                        Text("Running").foregroundStyle(WorkspaceStyle.mint)
+                    } else if rt.exited {
+                        Text("Stopped").foregroundStyle(WorkspaceStyle.muted)
                     } else {
-                        Text(provider.label)
+                        Text(rt.hasActivity || rt.statusState == .done ? "View update" : "Open session")
+                            .foregroundStyle(WorkspaceStyle.accent)
                     }
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
                         .foregroundStyle(WorkspaceStyle.faint)
                 }
-                .font(.caption).lineLimit(1).frame(height: 41).contentShape(Rectangle())
+                .font(.caption).lineLimit(1).frame(height: 56).contentShape(Rectangle())
             }.buttonStyle(.plain).help("Open " + tab.name)
         }
     }
@@ -218,7 +297,31 @@ enum ProjectNoteExcerpt {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= NotesDocument.most,
               let data = try? file.read(upToCount: 4096), !data.contains(0) else { return "" }
-        return String(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))
+        return preview(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Surface a few unfinished checklist items before falling back to prose.
+    static func preview(_ text: String) -> String {
+        var items = [String]()
+        var fence: Substring?
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.drop(while: \.isWhitespace)
+            if let marker = fence {
+                if line.hasPrefix(marker) { fence = nil }
+                continue
+            }
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                fence = line.prefix(3)
+                continue
+            }
+            guard let bullet = line.first, "-*+".contains(bullet), line.dropFirst().hasPrefix(" [ ] ") else { continue }
+            let item = line.dropFirst(6).drop(while: \.isWhitespace)
+            guard !item.isEmpty else { continue }
+            items.append("• " + item.prefix(90))
+            if items.count == 3 { break }
+        }
+        if !items.isEmpty { return items.joined(separator: "\n") }
+        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))
     }
 }
 

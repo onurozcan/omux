@@ -3,6 +3,39 @@ import XCTest
 import OmuxCore
 
 final class WorkspaceTests: XCTestCase {
+    func testContinueWorkingPrefersLiveSessionsAndLeavesDecisionsInInbox() {
+        let archived = UUID(), blocked = UUID(), stopped = UUID(), live = UUID(), another = UUID()
+        let list = ProjectSessionList(recent: [archived, blocked, stopped, live, another], archived: [archived],
+                                      runtime: [blocked: TabRuntime(statusState: .blocked),
+                                                stopped: TabRuntime(exited: true), live: TabRuntime(statusState: .working)])
+        XCTAssertEqual(list.sessions, [live, another, stopped])
+        XCTAssertEqual(list.visibleCount, 2)
+    }
+
+    func testContinueWorkingBoundsPreviewEvenWithOnlyStoppedSessions() {
+        let ids = (0..<6).map { _ in UUID() }
+        let stopped = Dictionary(uniqueKeysWithValues: ids.map { ($0, TabRuntime(exited: true)) })
+        XCTAssertEqual(ProjectSessionList(recent: ids, archived: [], runtime: stopped).visibleCount, 1)
+        XCTAssertEqual(ProjectSessionList(recent: ids, archived: [], runtime: [:]).visibleCount, 3)
+        XCTAssertEqual(ProjectSessionList(recent: [], archived: [], runtime: [:]).visibleCount, 0)
+    }
+
+    func testNotesPreferUncheckedItemsOutsideCodeBlocks() {
+        let text = """
+        # Launch
+        - [x] Already done
+        ```markdown
+        - [ ] Example
+        ```
+          - [ ] Review quotas
+        * [ ] Test headers
+        + [ ] Publish
+        - [ ] Later
+        """
+        XCTAssertEqual(ProjectNoteExcerpt.preview(text), "• Review quotas\n• Test headers\n• Publish")
+        XCTAssertEqual(ProjectNoteExcerpt.preview("  Plain notes\n"), "Plain notes")
+    }
+
     func testProjectToolsRespectEachProjectsSavedVisibility() throws {
         let studio = UUID(), api = UUID()
         var layout = WorkspaceLayout()
