@@ -3,6 +3,50 @@
     <channel>
         <title>omux</title>
         <item>
+            <title>0.13.2</title>
+            <pubDate>Tue, 22 Dec 2026 00:36:20 +0300</pubDate>
+            <link>https://omux.app</link>
+            <sparkle:version>28</sparkle:version>
+            <sparkle:shortVersionString>0.13.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<html><body style="font: 13px -apple-system, sans-serif">
+<p>Coordinate your local projects from one conversation in <strong>HQ</strong>, and open a project’s <strong>Home</strong> to see what needs you. This release also closes four security issues, so update when you can.</p>
+<h3>Security</h3>
+<ul>
+<li><strong>Clipboard.</strong> Programs in a session, on another machine too, can no longer read your clipboard through the terminal.</li>
+<li><strong>Opening a folder.</strong> Looking at a project's changes no longer runs commands named in that folder's own Git settings, filters or hooks. Commits, merges and new worktrees still run your hooks.</li>
+<li><strong>Links in the terminal.</strong> ⌘-click opens web addresses, mail addresses and file previews only. A link can no longer start a script or another app.</li>
+<li><strong>Files sent to another machine.</strong> Pasted images and attachments are readable only by your account there.</li>
+</ul>
+<h3>Added</h3>
+<ul>
+<li><strong>HQ.</strong> Ask Claude Code, Codex or Gemini about several local projects at once and have it hand tasks to their sessions. Every project starts <strong>Off</strong>. Choose <strong>Read</strong> or <strong>Control</strong> for the ones you want to share. Prompts to sessions with automatic approvals or full access wait for you to allow them.</li>
+<li><strong>Project Home.</strong> See pending decisions, tasks that are ready to start, sessions to continue and unchecked items from your notes.</li>
+<li><strong>Project Activity.</strong> Estimated active time, sessions, reported tokens by agent and a year of daily activity, read from the histories on your Mac.</li>
+<li><strong>Remove a workflow</strong> from the list menu on Board or Canvas. Files in the project stay on disk.</li>
+</ul>
+<h3>Improved</h3>
+<ul>
+<li><strong>Permission requests.</strong> Conversations, Inbox and the sidebar’s <strong>Review</strong> button show the choices the agent offers for that request, with their scope.</li>
+<li><strong>Project navigation.</strong> Selecting a project reopens its last active session. Choose which tabs appear under each project’s name. <strong>Agents</strong> is now inside Workspace.</li>
+<li><strong>Shared MCP.</strong> omux verifies saved server settings with a key in your Keychain. If the file is unsigned or was changed outside omux, shared servers stay off until you review them in Settings.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>Uncommitted work inside a Git submodule no longer shows in Changes. A submodule that moved to another commit still does.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li><strong>Long prompts.</strong> Typing and moving the cursor stay responsive in long text, and while an agent is working. Thanks to SoftGrafik (#95, #97).</li>
+<li><strong>Right panel.</strong> Dragging its edge is smoother and follows the pointer. Thanks to SoftGrafik (#96).</li>
+<li><strong>Panes.</strong> Closing the selected pane selects one that stays. Thanks to Onur Ugur (#92). A session moved to another project leaves its old project’s panes. Thanks to Ersin KOÇ (#91).</li>
+</ul>
+</body></html>
+]]></description>
+            <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.13.2/omux-0.13.2.zip" length="38917325" type="application/octet-stream" sparkle:edSignature="wup1b79+1VBoIm36pfzm8iEwoeaucfN53FXjlJUpovjrNQYI/C+eQa6M5Jez0q01R6JSyT/nbRCwZVRi5B1JAw=="/>
+        </item>
+        <item>
             <title>0.13.1</title>
             <pubDate>Mon, 21 Dec 2026 02:13:39 +0300</pubDate>
             <link>https://omux.app</link>
@@ -68,46 +112,6 @@
 </body></html>
 ]]></description>
             <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.13.0/omux-0.13.0.zip" length="37768515" type="application/octet-stream" sparkle:edSignature="YBJP2eoOdYKSQTVnJwNdODBWSfbvtfZbKcwq2Ke0Z2yLdaCgl4SOrJm+uZ3zJBj8Nv21HCRI7AUwmov6qDaUDw=="/>
-        </item>
-        <item>
-            <title>0.12.7</title>
-            <pubDate>Sun, 29 Nov 2026 15:14:49 +0300</pubDate>
-            <link>https://omux.app</link>
-            <sparkle:version>25</sparkle:version>
-            <sparkle:shortVersionString>0.12.7</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<html><body style="font: 13px -apple-system, sans-serif">
-<h3>Security</h3>
-<ul>
-<li><strong>Each session has its own <code>omux</code> token.</strong> Every session shared one, so a session could name a sibling in <code>OMUX_TAB_ID</code> and type into it. A token now only works for the session it was made for. Thanks to Samet Samyeli (#83).</li>
-<li><strong>Review notes are no longer run by the shell.</strong> Sent from Changes to a session whose agent had quit, the notes were typed at the shell prompt, which ran <code>$(…)</code> in a note or a file name. They now wait for the agent, starting it first if needed. Thanks to Samet Samyeli (#76).</li>
-<li><strong>Adding an MCP server asks first.</strong> The Add server form now confirms in omux's own window, showing the command or address in full, before anything is added.</li>
-</ul>
-<h3>Added</h3>
-<ul>
-<li><strong>Statistics: a range and Share.</strong> 24 hours, 7 days, 30 days or a month, with everything on the page following it. Share makes a card to post or a full report, with a choice of projects and switches to hide project names, session titles and commit messages; copy it as an image or Markdown, or save a PNG or PDF. Thanks to Hasan Emir Yıldırım (#63).</li>
-<li><strong>Migrate from Muxy.</strong> Settings › Migration brings over Muxy's projects, with their pictures, and the settings omux has a counterpart for. Muxy's files are only read. Thanks to ZgrK (#86).</li>
-<li><strong>Follow the system's light or dark appearance.</strong> Settings › Appearance › Match system appearance, with a theme of your choice for each. Off by default. Thanks to Ahmet Bedir (#85).</li>
-<li><strong>A colour-blind friendly status palette.</strong> Settings › Appearance › Status colours switches working, needs you, done, failed and subagent to the Okabe–Ito colours. Thanks to Yunus Emre Özbucak (#72).</li>
-<li><strong>The Vesper theme.</strong> Thanks to Anıl Soylu (#77).</li>
-<li><strong>Terminal keys.</strong> ⌘⌫, ⌘← and ⌘→ edit the line, ⌘F searches the scrollback (⌘G and ⇧⌘G for next and previous), and Session › Clear Terminal (⇧⌘K) empties it. Thanks to Anıl Soylu (#78).</li>
-<li><strong>Panes from the keyboard.</strong> ⌘D and ⇧⌘D open a shell to the right or below; ⌥⌘ with an arrow goes to the pane on that side. Thanks to Anıl Soylu (#79).</li>
-<li><strong>An update button in the sidebar</strong> once a newer version has been found, so "Remind Me Later" doesn't hide it until the next day. Thanks to Anıl Soylu (#80).</li>
-<li><strong>A pull request that conflicts with its base says so</strong>, with "Ask Session to Resolve Conflicts" in its popover and the session's menu. Thanks to Anıl Soylu (#81).</li>
-<li><strong>Mark files as viewed in Changes.</strong> The mark goes away when the file changes again. Thanks to Anıl Soylu (#82).</li>
-</ul>
-<h3>Fixed</h3>
-<ul>
-<li><strong>A workspace omux can't read is kept, not saved over.</strong> An unreadable <code>workspace.json</code> was replaced by "Default" and its backup a save later. The file is now copied aside first, one bad session no longer takes every project with it, and a notice says where the copy is. Thanks to Samet Samyeli (#75).</li>
-<li><strong>An <code>omux</code> command that hangs up early no longer quits omux.</strong> The guard from 0.12.5 missed the case where the tool was gone before omux picked up the connection. Thanks to Anıl Soylu (#84).</li>
-<li><strong>A Codex conversation redraws only what changed</strong>, not every finished command every five seconds. Thanks to Samet Samyeli (#74).</li>
-<li><strong>Subagents follow the conversation <code>claude</code> is on.</strong> The Agents tab and the sidebar count looked for subagents under the conversation omux started the session with, so after a <code>claude --resume</code> typed into the session, or a /resume or /clear, they showed "No agents in this session" while agents ran. They now follow the running <code>claude</code>, as the transcript view does. (#88)</li>
-<li><strong>The running <code>claude</code> is found when it runs with <code>CLAUDE_CONFIG_DIR</code> set.</strong> Claude Code then keeps its process record in that folder instead of <code>~/.claude</code>, where omux looked, so the transcript view stayed on the session's first conversation. omux now reads the folder from the process's environment. Thanks to Ozan Bilgili (#89).</li>
-</ul>
-</body></html>
-]]></description>
-            <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.12.7/omux-0.12.7.zip" length="35189569" type="application/octet-stream" sparkle:edSignature="JgvQuL7N2sSuMKutUqaPwOqQRMV0zoaPitGrX4QfXpaiOtUxg7K3VSZN3HphphadPnNhSbPBZUhaZx9l8GXuAQ=="/>
         </item>
     </channel>
 </rss>

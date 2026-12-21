@@ -4,8 +4,8 @@ install_omux() (
     set -eu
     PATH=/usr/bin:/bin:/usr/sbin:/sbin
     export PATH
-    version=0.13.1
-    sha256=51b4b07be7cb9047d22691bedbc612c3ace80c8b096a10ddbddb2afdaf8d5134
+    version=0.13.2
+    sha256=d0860b90fc57c3b08018f1af0db1ee09ebaa68e877089ab5721daff618a1f3d5
     url="https://github.com/onurozcan/omux/releases/download/v$version/omux-$version.zip"
     fail() { printf '%s\n' "$*" >&2; exit 1; }
 
