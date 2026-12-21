@@ -2,6 +2,13 @@ import XCTest
 @testable import OmuxCore
 
 final class WorkStatsTests: XCTestCase {
+    func testHistoryTimestampsWithOffsetsAndFractionalSeconds() throws {
+        let start = try XCTUnwrap(WorkStats.timestamp("2026-12-21T12:00:00Z"))
+        let end = try XCTUnwrap(WorkStats.timestamp("2026-12-21T15:00:16.125+03:00"))
+        XCTAssertEqual(end.timeIntervalSince(start), 16.125, accuracy: 0.001)
+        XCTAssertNil(WorkStats.timestamp("missing"))
+    }
+
     func testParseTitlePromptsAndSpans() throws {
         let lines = [
             #"{"type":"permission-mode","sessionId":"s"}"#,
@@ -58,6 +65,12 @@ final class WorkStatsTests: XCTestCase {
 }
 
 final class WorkTokensTests: XCTestCase {
+    func testMalformedUsageIsBoundedBeforeSumming() throws {
+        let tokens = try XCTUnwrap(WorkTokens(usage: ["input_tokens": Int.max, "output_tokens": -1,
+                                                    "cache_read_input_tokens": Int.max]))
+        XCTAssertEqual(tokens.total, 2_000_000_000_000)
+    }
+
     func testTokensCountOncePerMessageAndIncludeSubagents() throws {
         func line(_ id: String, _ out: Int, side: Bool = false) -> String {
             #"{"type":"assistant","isSidechain":\#(side),"timestamp":"2026-11-10T10:00:00.000Z","cwd":"/tmp/p","message":{"id":"\#(id)","role":"assistant","content":[],"usage":{"input_tokens":2,"output_tokens":\#(out),"cache_creation_input_tokens":10,"cache_read_input_tokens":100}}}"#

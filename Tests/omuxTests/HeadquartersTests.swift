@@ -46,7 +46,9 @@ final class HeadquartersTests: XCTestCase {
 
     @MainActor
     func testOneWorkflowDestinationRemembersSeparateProjectViews() throws {
-        XCTAssertEqual(WorkspacePage.tools, [.workflows, .notes])
+        XCTAssertEqual(WorkspacePage.tools, [.workflows, .notes, .activity])
+        XCTAssertFalse(WorkspacePage.activity.global)
+        XCTAssertEqual(WorkspacePage.activity.destination, .activity)
         XCTAssertTrue(WorkspacePage.hq.global)
         XCTAssertEqual(WorkspacePage.board.destination, .workflows)
         XCTAssertEqual(WorkspacePage.canvas.destination, .workflows)

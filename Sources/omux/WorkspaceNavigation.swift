@@ -55,16 +55,14 @@ struct WorkspaceNavigation: View {
                     if store.renamingID == group.id {
                         RenameField(initial: group.name) { store.rename(group.id, to: $0) }
                     } else {
-                        let overview = home.shown && !store.showStats && home.page == .overview
                         Button { store.browse(.overview, in: group) } label: {
                             Text(group.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                                .foregroundStyle(overview ? WorkspaceStyle.mint : WorkspaceStyle.ink)
+                                .foregroundStyle(WorkspaceStyle.ink)
                                 .frame(height: 26).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Open project overview" + (group.directory.map { "\n" + $0 } ?? ""))
-                        .accessibilityLabel("Overview for " + group.name)
-                        .accessibilityAddTraits(overview ? .isSelected : [])
+                        .accessibilityLabel(group.name).accessibilityHint("Open project overview")
                         Menu {
                             ForEach(settings.layout.arranged(store.groups)) { item in
                                 Button(item.name) { store.switchProject(item) }
@@ -87,22 +85,30 @@ struct WorkspaceNavigation: View {
                         Button("Edit Project and Icon…") { store.editingGroupID = group.id }
                         if rail { Toggle("Keep project names visible", isOn: $names) }
                         Divider()
-                        Section("Tools in " + group.name) {
+                        Section("Tabs in " + group.name) {
                             ForEach(WorkspacePage.tools) { page in
                                 Toggle(page.rawValue, isOn: Binding(
                                     get: { settings.layout.hidden[group.id]?.contains(page) != true },
                                     set: { show in
                                         if show { settings.layout.hidden[group.id]?.remove(page) }
-                                        else { settings.layout.hidden[group.id, default: []].insert(page) }
+                                        else {
+                                            settings.layout.hidden[group.id, default: []].insert(page)
+                                            if home.shown, !store.showStats, home.page.destination == page {
+                                                store.browse(.overview, in: group)
+                                            }
+                                        }
                                     }))
                             }
                         }
                     } label: { Image(systemName: "slider.horizontal.3").frame(width: 23, height: 24) }
                             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                         .foregroundStyle(.secondary).fixedSize().help("Customize sidebar for " + group.name)
+                        .accessibilityLabel("Customize sidebar for " + group.name)
                 }.padding(.leading, 9).padding(.trailing, 4).frame(height: 32).padding(.bottom, 5)
                     .foregroundStyle(WorkspaceStyle.ink)
                     .contentShape(Rectangle()).contextMenu { GroupMenu(group: group) }
+                overview(for: group)
+                    .padding(.bottom, 6)
                 if rail {
                     WorkspaceSessionLinks(group: group, archive: false)
                     SidebarSection(title: "Sessions", add: { store.newTab(in: group.id) })
@@ -117,36 +123,21 @@ struct WorkspaceNavigation: View {
             }
         }.padding(.top, 9).padding(.bottom, 2)
     }
-}
 
-/// Project shortcuts stay above the account footer while the sessions scroll.
-struct WorkspaceProjectTools: View {
-    let projectName: String
-    let pages: [WorkspacePage]
-    let selected: WorkspacePage?
-    let open: (WorkspacePage) -> Void
-
-    var body: some View {
-        if !pages.isEmpty {
-            HStack(spacing: 4) {
-                ForEach(pages) { page in
-                    let active = selected == page
-                    Button { open(page) } label: {
-                        Image(systemName: page.icon)
-                            .font(.system(size: 14, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? WorkspaceStyle.mint : WorkspaceStyle.muted)
-                            .frame(width: 32, height: 28).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspaceLinkStyle(selected: active))
-                    .help(page.rawValue + " · " + projectName)
-                    .accessibilityLabel(page.rawValue + " for " + projectName)
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .overlay(alignment: .top) { WorkspaceStyle.hairline.frame(height: 1).padding(.horizontal, 10) }
-        }
+    private func overview(for group: TabGroup) -> some View {
+        let selected = home.shown && !home.page.global && !store.showStats
+        return Button { store.browse(.overview, in: group) } label: {
+            HStack(spacing: 9) {
+                Image(systemName: WorkspacePage.overview.icon)
+                    .font(.system(size: 13, weight: .medium)).frame(width: 16)
+                    .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
+                Text("Overview").font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.text)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 9).frame(height: 34).contentShape(Rectangle())
+        }.buttonStyle(WorkspaceLinkStyle(selected: selected))
+            .accessibilityLabel("Overview").accessibilityAddTraits(selected ? .isSelected : [])
+            .help("Overview · " + group.name)
     }
 }
 

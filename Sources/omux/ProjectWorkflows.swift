@@ -7,7 +7,6 @@ struct ProjectWorkflows: View {
     @ObservedObject private var home = HomeState.shared
     let group: TabGroup
     let theme: Theme
-    var summary = false
     @State private var designing = false
     @State private var showingAssets = false
     @State private var removing: Flow?
@@ -26,8 +25,7 @@ struct ProjectWorkflows: View {
                     Button("Dismiss") { hub.notice = "" }
                 }.padding(10).background(.orange.opacity(0.1))
             }
-            if summary { list(items) }
-            else if home.showWorkflowList || current == nil {
+            if home.showWorkflowList || current == nil {
                 ScrollView { list(items).padding(18) }
             } else if let current {
                 FlowWorkspace(flow: hub.binding(for: current), theme: theme, sidebar: .constant(false),
@@ -60,10 +58,10 @@ struct ProjectWorkflows: View {
     private func list(_ items: [Flow]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(summary ? "Workflows" : "Project workflows").font(.system(size: summary ? 18 : 25, weight: .semibold)).tracking(-0.5)
+                Text("Project workflows").font(.system(size: 25, weight: .semibold)).tracking(-0.5)
                     .lineLimit(1)
                 Spacer()
-                if !summary, group.workflowRoot != nil {
+                if group.workflowRoot != nil {
                     Button { showingAssets = true } label: { Image(systemName: "photo.stack") }
                         .buttonStyle(IconButtonStyle(size: 26)).help("Asset library")
                     Button { designing = true } label: { Label("Templates", systemImage: "square.grid.2x2") }
@@ -97,7 +95,7 @@ struct ProjectWorkflows: View {
                     Button("Open folder…") { store.openFolderPanel() }
                 }
             }
-            ForEach(items.prefix(summary ? 4 : items.count)) { flow in
+            ForEach(items) { flow in
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.triangle.branch").foregroundStyle(Color.workspaceMint)
                     VStack(alignment: .leading, spacing: 4) {

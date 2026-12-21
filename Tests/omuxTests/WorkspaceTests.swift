@@ -1,4 +1,3 @@
-import SwiftUI
 import XCTest
 @testable import omux
 import OmuxCore
@@ -7,30 +6,33 @@ final class WorkspaceTests: XCTestCase {
     func testProjectToolsRespectEachProjectsSavedVisibility() throws {
         let studio = UUID(), api = UUID()
         var layout = WorkspaceLayout()
-        XCTAssertEqual(layout.visibleTools(in: studio), [.workflows, .notes])
+        XCTAssertEqual(layout.visibleTools(in: studio), [.workflows, .notes, .activity])
         layout.hidden[studio] = [.workflows]
-        layout.hidden[api] = [.notes]
+        layout.hidden[api] = [.notes, .activity]
         let restored = try JSONDecoder().decode(WorkspaceLayout.self, from: JSONEncoder().encode(layout))
-        XCTAssertEqual(restored.visibleTools(in: studio), [.notes])
+        XCTAssertEqual(restored.visibleTools(in: studio), [.notes, .activity])
         XCTAssertEqual(restored.visibleTools(in: api), [.workflows])
-        layout.hidden[studio] = [.workflows, .notes]
+        layout.hidden[studio] = [.workflows, .notes, .activity]
         XCTAssertTrue(layout.visibleTools(in: studio).isEmpty)
         XCTAssertEqual(layout.visibleTools(in: api), [.workflows])
     }
 
-    @MainActor
-    func testProjectShortcutsFitOneRowAndDisappearWhenHidden() {
-        _ = NSApplication.shared
-        func height(_ pages: [WorkspacePage], selected: WorkspacePage?) -> CGFloat {
-            let strip = WorkspaceProjectTools(projectName: String(repeating: "Long name ", count: 15),
-                                              pages: pages, selected: selected) { _ in XCTFail("Unexpected navigation") }
-            return NSHostingView(rootView: strip.frame(width: 145)).fittingSize.height
+    func testProjectSwitchKeepsVisibleTabsAndFallsBackToOverview() {
+        let project = UUID()
+        var layout = WorkspaceLayout()
+        for page in WorkspacePage.allCases where page.global {
+            XCTAssertEqual(layout.landingPage(in: project, from: page), .overview)
         }
-        let both = height([.workflows, .notes], selected: .notes)
-        XCTAssertGreaterThanOrEqual(both, 28)
-        XCTAssertLessThanOrEqual(both, 40)
-        XCTAssertEqual(height([.workflows], selected: nil), both)
-        XCTAssertEqual(height([], selected: nil), 0)
+        for page in WorkspacePage.tools {
+            XCTAssertEqual(layout.landingPage(in: project, from: page), page)
+            layout.hidden[project, default: []].insert(page)
+            XCTAssertEqual(layout.landingPage(in: project, from: page), .overview)
+        }
+        XCTAssertEqual(layout.landingPage(in: project, from: .overview), .overview)
+        for page in [WorkspacePage.board, .canvas] {
+            XCTAssertEqual(layout.landingPage(in: project, from: page), .overview)
+            XCTAssertEqual(layout.landingPage(in: UUID(), from: page), .workflows)
+        }
     }
 
     func testProjectDragKeepsPinsAndSurvivesAutomaticReordering() throws {

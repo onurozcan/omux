@@ -10,33 +10,33 @@ struct WorkspaceHeader: View {
         let project = store.workspaceGroup
         HStack(spacing: 10) {
             if !showSidebar { SidebarControls().padding(.leading, 12) }
-            ViewThatFits(in: .horizontal) {
+            if !home.page.global, let project {
                 HStack(spacing: 10) {
-                    if home.page == .hq {
-                        Image(systemName: home.page.icon).foregroundStyle(WorkspaceStyle.accent)
-                    } else if home.page == .workspace {
-                        HStack(spacing: 7) {
+                    WorkspaceProjectIcon(group: project, size: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.name).font(.system(size: 16, weight: .semibold))
+                        if let path = project.directory, !path.isEmpty {
+                            Text(project.isRemote ? (project.host ?? "") + " · " + path : (path as NSString).abbreviatingWithTildeInPath)
+                                .font(.system(size: 11)).foregroundStyle(WorkspaceStyle.muted)
+                                .truncationMode(.middle).help(path)
+                        }
+                    }
+                }.frame(minWidth: 42, alignment: .leading)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        if home.page == .hq {
+                            Image(systemName: home.page.icon).foregroundStyle(WorkspaceStyle.accent)
+                        } else if home.page == .workspace {
                             WorkspaceMark().frame(width: 25, height: 25)
                             Text("omux").font(.system(size: 18, weight: .bold)).tracking(-0.78)
+                            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(WorkspaceStyle.faint)
+                        } else {
+                            Button { store.browse(.workspace) } label: { Image(systemName: "arrow.left") }
+                                .buttonStyle(IconButtonStyle()).help("Back to Workspace")
                         }
-                    } else if !home.page.global, let project {
-                        Button { store.browse(.overview, in: project) } label: {
-                            HStack(spacing: 6) {
-                                WorkspaceProjectIcon(group: project, size: 20)
-                                Text(project.name).lineLimit(1)
-                            }
-                        }.buttonStyle(.plain).help("Project overview")
-                    } else {
-                        Button { store.browse(.workspace) } label: { Image(systemName: "arrow.left") }
-                            .buttonStyle(IconButtonStyle()).help("Back to Workspace")
-                    }
-                    if home.page == .workspace || !home.page.global {
-                        Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(WorkspaceStyle.faint)
-                    }
-                    Text(home.page.rawValue)
-                }.fixedSize()
-                HStack(spacing: 7) {
-                    if home.page == .workspace { WorkspaceMark().frame(width: 22, height: 22) }
+                        Text(home.page.rawValue)
+                    }.fixedSize()
                     Text(home.page.rawValue)
                 }
             }
@@ -74,7 +74,7 @@ struct WorkspaceHeader: View {
                         }.fixedSize()
                         Image(systemName: "plus")
                     }
-                }.buttonStyle(WorkspaceButton()).help(project.map { "New session in " + $0.name } ?? "Open folder")
+                }.buttonStyle(WorkspaceButton(primary: !home.page.global)).help(project.map { "New session in " + $0.name } ?? "Open folder")
             }
         }.font(.system(size: 13, weight: .medium)).lineLimit(1).foregroundStyle(WorkspaceStyle.ink)
             .padding(.horizontal, 22).workspaceHeader()
@@ -100,7 +100,10 @@ struct WorkspaceContent: View {
                 }
             default:
                 if let group = store.workspaceGroup {
-                    projectPage(group).id(group.id)
+                    VStack(spacing: 0) {
+                        ProjectHubTabs(group: group)
+                        projectPage(group)
+                    }.id(group.id)
                 } else {
                     ContentUnavailableView {
                         Label("Open a project", systemImage: "folder")
@@ -113,19 +116,8 @@ struct WorkspaceContent: View {
 
     @ViewBuilder private func projectPage(_ group: TabGroup) -> some View {
         switch home.page {
-        case .overview:
-            GeometryReader { proxy in
-                let inset = WorkspaceStyle.gutter(proxy.size.width)
-                let width = max(230, min(WorkspaceStyle.maxWidth, proxy.size.width) - 2 * inset)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: min(34, inset * 0.72)) {
-                        WorkspaceHero(project: group, width: width, inset: inset)
-                        WorkspaceActivity(section: .inbox, project: group)
-                        WorkspaceActivity(section: .agents, project: group, full: true)
-                        ProjectWorkflows(group: group, theme: theme, summary: true)
-                    }.frame(width: width).padding(.bottom, 24).frame(maxWidth: .infinity)
-                }
-            }
+        case .overview, .activity:
+            ProjectDashboard(group: group, detail: home.page == .activity)
         case .notes:
             NotesPanel(name: group.name, place: ProjectNotes.place(for: group), theme: theme,
                        target: nil, project: group).id(ProjectNotes.place(for: group).url)
@@ -206,7 +198,13 @@ struct WorkspaceActivity: View {
                 .map { TaskRow(flow: f, task: $0) }
         }
         let count = entries.count + jobs.count
-        let limit = full ? count : 5
+        let limit = full ? count : project == nil ? 5 : 3
+        if project == nil || count > 0 {
+            activity(entries: entries, jobs: jobs, count: count, limit: limit)
+        }
+    }
+
+    private func activity(entries: [Session], jobs: [TaskRow], count: Int, limit: Int) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Text(inbox ? "Needs you" : full ? "Sessions and tasks" : "Agent activity")

@@ -5,7 +5,7 @@ import Foundation
 // The statistics window builds its graph of projects and sessions and its daily log on this.
 
 /// One stretch of continuous work: events no more than `WorkStats.idleGap` apart.
-public struct WorkSpan: Codable, Hashable {
+public struct WorkSpan: Codable, Hashable, Sendable {
     public var start: Date
     public var end: Date
     public init(start: Date, end: Date) { self.start = start; self.end = end }
@@ -19,7 +19,7 @@ public struct WorkPrompt: Codable, Hashable {
 }
 
 /// Tokens the model read and wrote: what a conversation cost.
-public struct WorkTokens: Codable, Hashable {
+public struct WorkTokens: Codable, Hashable, Sendable {
     public var input = 0
     public var output = 0
     /// Context written to the prompt cache.
@@ -39,17 +39,18 @@ public struct WorkTokens: Codable, Hashable {
     /// From a message's `usage`.
     init?(usage: Any?) {
         guard let usage = usage as? [String: Any] else { return nil }
-        func int(_ key: String) -> Int { (usage[key] as? NSNumber)?.intValue ?? 0 }
+        func int(_ key: String) -> Int { min(1_000_000_000_000, max(0, usage[key] as? Int ?? 0)) }
         self.init(input: int("input_tokens"), output: int("output_tokens"),
                   cacheWrite: int("cache_creation_input_tokens"), cacheRead: int("cache_read_input_tokens"))
     }
 }
 
 /// A conversation's tokens on one day, or in one hour.
-public struct WorkTokenDay: Codable, Hashable {
+public struct WorkTokenDay: Codable, Hashable, Sendable {
     /// Local midnight, or the start of the hour.
     public var day: Date
     public var tokens: WorkTokens
+    public init(day: Date, tokens: WorkTokens) { self.day = day; self.tokens = tokens }
 }
 
 /// One Claude Code conversation, as much of it as the statistics show.
@@ -92,6 +93,16 @@ public enum WorkStats {
 
     // MARK: Reading a transcript
 
+    // Large projects have a timestamp on nearly every record. Pick the right
+    // format up front and share these immutable parsers across agent histories.
+    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let whole = Date.ISO8601FormatStyle()
+
+    static func timestamp(_ text: String) -> Date? {
+        let format = text.utf8.contains(UInt8(ascii: ".")) ? fractional : whole
+        return try? format.parse(text)
+    }
+
     /// Reads one transcript. nil when it has no conversation in it (only bookkeeping records).
     public static func read(_ url: URL) -> WorkSession? {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
@@ -104,16 +115,16 @@ public enum WorkStats {
     }
 
     public static func parse(_ data: Data, id: String, subagents: [Data] = []) -> WorkSession? {
+        parse(data, id: id, subagents: subagents, historyOnly: false)
+    }
+
+    static func parse(_ data: Data, id: String, subagents: [Data], historyOnly: Bool) -> WorkSession? {
         var times: [Date] = []
         var prompts: [WorkPrompt] = []
         var cwd: String?
         var branch: String?
         var aiTitle: String?
         var customTitle: String?
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        func date(_ text: String) -> Date? { iso.date(from: text) ?? plain.date(from: text) }
         // A reply streamed in parts repeats its usage on every part: one count per message.
         var usage: [String: (Date, WorkTokens)] = [:]
 
@@ -123,6 +134,7 @@ public enum WorkStats {
             var lineStart = 0
             let count = bytes.count
             while lineStart < count {
+                if historyOnly && Task.isCancelled { return }
                 var lineEnd = lineStart
                 while lineEnd < count, bytes[lineEnd] != 0x0A { lineEnd += 1 }
                 defer { lineStart = lineEnd + 1 }
@@ -131,16 +143,16 @@ public enum WorkStats {
                 // Most of the bytes are tool output in a few huge lines; parsing those fully
                 // costs a lot and gives nothing but their time.
                 if line.count > 64 * 1024 {
-                    guard let text = lastTimestamp(in: line), let when = date(text) else { continue }
+                    guard let text = lastTimestamp(in: line), let when = timestamp(text) else { continue }
                     if main { times.append(when) }
                     if let (id, tokens) = bigLineUsage(line) { usage[id] = (when, tokens) }
                     continue
                 }
                 guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
                 let type = object["type"] as? String
+                let when = type == "assistant" || type == "user" ? (object["timestamp"] as? String).flatMap(timestamp) : nil
                 if type == "assistant", let message = object["message"] as? [String: Any],
-                   let tokens = WorkTokens(usage: message["usage"]),
-                   let stamp = object["timestamp"] as? String, let when = date(stamp) {
+                   let tokens = WorkTokens(usage: message["usage"]), let when {
                     let key = (message["id"] as? String) ?? (object["uuid"] as? String) ?? UUID().uuidString
                     usage[key] = (when, tokens)
                 }
@@ -152,11 +164,11 @@ public enum WorkStats {
                 case "user", "assistant":
                     // A subagent's side conversation is its parent's work, already timed there.
                     if object["isSidechain"] as? Bool == true { continue }
-                    guard let stamp = object["timestamp"] as? String, let when = date(stamp) else { continue }
+                    guard let when else { continue }
                     times.append(when)
                     if cwd == nil, let value = object["cwd"] as? String, !value.isEmpty { cwd = value }
                     if let value = object["gitBranch"] as? String, !value.isEmpty, value != "HEAD" { branch = value }
-                    if type == "user", object["isMeta"] as? Bool != true, prompts.count < maxPrompts,
+                    if !historyOnly, type == "user", object["isMeta"] as? Bool != true, prompts.count < maxPrompts,
                        let text = promptText(object["message"]) {
                         prompts.append(WorkPrompt(date: when, text: text))
                     }
@@ -173,7 +185,9 @@ public enum WorkStats {
         var byHour: [Date: WorkTokens] = [:]
         for (when, tokens) in usage.values {
             byDay[calendar.startOfDay(for: when), default: WorkTokens()] += tokens
-            byHour[calendar.dateInterval(of: .hour, for: when)?.start ?? when, default: WorkTokens()] += tokens
+            if !historyOnly {
+                byHour[calendar.dateInterval(of: .hour, for: when)?.start ?? when, default: WorkTokens()] += tokens
+            }
         }
         times.sort()
         let title = customTitle ?? aiTitle ?? prompts.first?.text ?? "Untitled session"

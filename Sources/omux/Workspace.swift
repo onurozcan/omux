@@ -4,8 +4,9 @@ import OmuxCore
 enum WorkspacePage: String, CaseIterable, Identifiable, Codable {
     case workspace = "Workspace", inbox = "Inbox", agents = "Agents", hq = "HQ"
     case overview = "Overview", board = "Board", canvas = "Canvas", notes = "Notes", workflows = "Workflows"
+    case activity = "Activity"
     var id: Self { self }
-    static let tools: [Self] = [.workflows, .notes]
+    static let tools: [Self] = [.workflows, .notes, .activity]
     var global: Bool { self == .workspace || self == .inbox || self == .agents || self == .hq }
     var destination: Self { self == .board || self == .canvas ? .workflows : self }
     var icon: String {
@@ -19,6 +20,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable, Codable {
         case .canvas: "point.3.connected.trianglepath.dotted"
         case .notes: "note.text"
         case .workflows: "arrow.triangle.branch"
+        case .activity: "chart.bar"
         }
     }
 }
@@ -48,6 +50,11 @@ struct WorkspaceLayout: Codable, Equatable {
 
     func visibleTools(in project: UUID) -> [WorkspacePage] {
         WorkspacePage.tools.filter { hidden[project]?.contains($0) != true }
+    }
+
+    /// A switch preserves the open tool only when the destination project shows it.
+    func landingPage(in project: UUID, from page: WorkspacePage) -> WorkspacePage {
+        visibleTools(in: project).contains(page.destination) ? page.destination : .overview
     }
 
     mutating func visit(_ id: UUID) {
@@ -159,9 +166,8 @@ extension Store {
     func switchProject(_ group: TabGroup) {
         let home = HomeState.shared
         if home.shown || group.tabs.isEmpty || showStats {
-            let hidden = WorkspaceSettings.shared.layout.hidden[group.id] ?? []
-            let keep = home.shown && !home.page.global && !hidden.contains(home.page)
-            browse(keep ? home.page : .overview, in: group)
+            let page = home.shown ? WorkspaceSettings.shared.layout.landingPage(in: group.id, from: home.page) : .overview
+            browse(page, in: group)
         } else {
             RailState.shared.show(group, in: self)
             RailState.shared.open = false
