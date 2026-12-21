@@ -39,6 +39,10 @@ final class CodexConnection {
     var onDisconnect: (() -> Void)?
 
     private var process: Process?
+    var localWatcherPID: pid_t? {
+        guard remote == nil, let process, process.isRunning else { return nil }
+        return process.processIdentifier
+    }
     private var socket: URLSessionWebSocketTask?
     private var connecting: Task<Void, Error>?
     private var reader: Task<Void, Never>?
@@ -47,6 +51,7 @@ final class CodexConnection {
     private var deadlines: [Int: Task<Void, Never>] = [:]
     private var retiring: [Process] = []
     private let environment: [String: String]?
+    var sessionEnvironment: [String: String]?
     /// The machine Codex runs on, when it isn't this Mac, and a name for what is kept there.
     let remote: (host: String, name: String)?
     /// Where the TUI, running where Codex does, reaches the app-server: the same address as
@@ -149,6 +154,10 @@ final class CodexConnection {
         var env = environment ?? ProcessInfo.processInfo.environment
         // The user's shell PATH: from the Dock, omux's own has no nvm or ~/.local/bin on it.
         env["PATH"] = await ShellPath.load()
+        if let sessionEnvironment {
+            env.merge(sessionEnvironment) { $1 }
+            if let bin = CommandServer.binDirectory { env["PATH"] = bin + ":" + (env["PATH"] ?? "") }
+        }
         child.environment = env
         child.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
         child.standardInput = FileHandle.nullDevice

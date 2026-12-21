@@ -209,19 +209,24 @@ struct LenientList<Element: Decodable>: Decodable {
 
 struct Workspace: Codable {
     var groups: [TabGroup] = []
+    var headquarters: Headquarters?
     var selectedTabID: UUID?
     /// Each project's panes, by project id, when it showed more than one session.
     var layouts: [String: PaneLayout] = [:]
 
-    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:]) {
+    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:], headquarters: Headquarters? = nil) {
         self.groups = groups; self.selectedTabID = selectedTabID; self.layouts = layouts
+        self.headquarters = headquarters
     }
 
-    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout }
+    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout, headquarters }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         groups = try c.decodeIfPresent(LenientList<TabGroup>.self, forKey: .groups)?.elements ?? []
+        if let hq = try? c.decode(Headquarters.self, forKey: .headquarters), hq.valid(in: groups) {
+            headquarters = hq
+        }
         selectedTabID = try? c.decodeIfPresent(UUID.self, forKey: .selectedTabID)
         // Layouts a newer version wrote that can't be read are dropped, not the whole workspace.
         layouts = (try? c.decodeIfPresent([String: PaneLayout].self, forKey: .layouts)) ?? [:]
@@ -235,6 +240,7 @@ struct Workspace: Codable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(groups, forKey: .groups)
+        try c.encodeIfPresent(headquarters, forKey: .headquarters)
         try c.encodeIfPresent(selectedTabID, forKey: .selectedTabID)
         try c.encode(layouts, forKey: .layouts)
     }

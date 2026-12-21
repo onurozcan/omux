@@ -52,6 +52,7 @@ final class GeminiSession: ObservableObject {
     let folder: String
     private(set) var sessionID: UUID?
     private var connection: GeminiConnection?
+    var launcherPID: pid_t? { connection?.launcherPID }
     private let transcript: SessionTranscript
     private let environment: [String: String]?
     private var pending: [JSON] = []
@@ -63,7 +64,8 @@ final class GeminiSession: ObservableObject {
     private var cancelTimer: Task<Void, Never>?
     private var closing = false
     private(set) var commands = [Choice]()
-    @Published private(set) var mode = "default"
+    @Published private(set) var mode = "default" { didSet { modeReported = true } }
+    private(set) var modeReported = false
     @Published private(set) var model = "auto"
     @Published private(set) var modes = [Choice]()
     @Published private(set) var models = [Choice]()
@@ -129,7 +131,7 @@ final class GeminiSession: ObservableObject {
             replaying = false
             if let settings = result["modes"] as? JSON {
                 modes = (settings["availableModes"] as? [JSON] ?? []).compactMap { Choice($0, key: "id") }
-                mode = settings["currentModeId"] as? String ?? "default"
+                if let current = settings["currentModeId"] as? String { mode = current }
             }
             if let settings = result["models"] as? JSON {
                 models = (settings["availableModels"] as? [JSON] ?? []).compactMap { Choice($0, key: "modelId") }
@@ -270,6 +272,7 @@ final class GeminiSession: ObservableObject {
         connection?.close()
         connection = nil
         ready = false
+        modeReported = false
         connecting = false
         replaying = false
         replay.removeAll()

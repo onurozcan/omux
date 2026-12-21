@@ -22,7 +22,17 @@ struct SharedMCPSettings: View {
                     .buttonStyle(WorkspaceButton(primary: true)).disabled(catalog.issue != nil)
                 }
                 if let error = error ?? catalog.issue { Text(error).foregroundStyle(WorkspaceStyle.red) }
-                if catalog.servers.isEmpty {
+                if let drafts = catalog.drafts {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !drafts.isEmpty {
+                            Text("Restore the definitions with access disabled. Review each server’s connection and project access before enabling it.")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button(drafts.isEmpty ? "Start with an empty list" : "Restore disabled servers (\(drafts.count))") {
+                            do { try catalog.recoverDisabled(); error = nil } catch { self.error = error.localizedDescription }
+                        }.buttonStyle(WorkspaceButton(primary: true))
+                    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).workspacePanel()
+                } else if catalog.servers.isEmpty && catalog.issue == nil {
                     VStack(spacing: 10) {
                         Image(systemName: "server.rack").font(.system(size: 26)).foregroundStyle(WorkspaceStyle.accent)
                         Text("One server, multiple agents").font(.headline)
@@ -40,16 +50,21 @@ struct SharedMCPSettings: View {
                             let agents = SharedMCPServer.providers.filter(entry.agents.contains).map(\.label)
                             Text(agents.joined(separator: " · ")).lineLimit(1)
                             let projects = store.groups.filter { !$0.isRemote && entry.projects.contains($0.id) }.map(\.name)
-                            Text(entry.allProjects ? "All local projects" : projects.isEmpty ? "No matching projects" : projects.joined(separator: ", "))
+                            Text(entry.allProjects ? "All local projects except HQ" : projects.isEmpty ? "No matching projects" : projects.joined(separator: ", "))
                                 .lineLimit(2)
                         }.font(.callout)
                         Spacer()
-                        Toggle("Enabled", isOn: Binding(get: { entry.enabled }, set: { enabled in
-                            var updated = entry
-                            updated.enabled = enabled
-                            do { try catalog.save(updated); error = nil } catch { self.error = error.localizedDescription }
-                        })).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        Button("Edit") { edit = entry }.buttonStyle(WorkspaceButton())
+                        if entry.needsReview == true {
+                            Text("Disabled").foregroundStyle(.secondary)
+                            Button("Review") { edit = entry }.buttonStyle(WorkspaceButton())
+                        } else {
+                            Toggle("Enabled", isOn: Binding(get: { entry.enabled }, set: { enabled in
+                                var updated = entry
+                                updated.enabled = enabled
+                                do { try catalog.save(updated); error = nil } catch { self.error = error.localizedDescription }
+                            })).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            Button("Edit") { edit = entry }.buttonStyle(WorkspaceButton())
+                        }
                         Button { removing = entry } label: { Image(systemName: "trash") }
                             .buttonStyle(IconButtonStyle(size: 24)).help("Remove server")
                     }
@@ -85,13 +100,18 @@ private struct SharedMCPEditor: View {
 
     var body: some View {
         let existing = catalog.servers.contains { $0.id == entry.id }
+        let review = entry.needsReview == true
         let issue = catalog.conflict(entry)
         VStack(spacing: 0) {
             HStack {
-                Text(existing ? "Edit shared MCP server" : "Add shared MCP server").font(.title3.bold())
+                Text(review ? "Review shared MCP server" : existing ? "Edit shared MCP server" : "Add shared MCP server").font(.title3.bold())
                 Spacer()
             }.padding(.horizontal, 20).padding(.top, 18)
             Form {
+                if review {
+                    Text("This definition is unverified. Check the complete command or URL, the agents and all project grants before enabling it.")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 Section("Connection") {
                     TextField("Name", text: $entry.name, prompt: Text("issue-tracker"))
                     Picker("Transport", selection: $entry.transport) {
@@ -123,7 +143,7 @@ private struct SharedMCPEditor: View {
                     }.toggleStyle(.checkbox)
                 }
                 Section("Local projects") {
-                    Toggle("All local projects, including future ones", isOn: $entry.allProjects)
+                    Toggle("All current and future local projects except HQ", isOn: $entry.allProjects)
                     if !entry.allProjects {
                         if projects.isEmpty { Text("Create a local project to grant individual access.").foregroundStyle(.secondary) }
                         ForEach(projects) { project in
@@ -147,9 +167,11 @@ private struct SharedMCPEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(existing ? "Save" : "Add server") {
-                    entry.arguments.removeAll(where: \.isEmpty)
-                    do { try catalog.save(entry); dismiss() } catch { failure = error.localizedDescription }
+                Button(review ? "Enable server" : existing ? "Save" : "Add server") {
+                    var updated = entry
+                    updated.arguments.removeAll(where: \.isEmpty)
+                    if review { updated.needsReview = nil; updated.enabled = true }
+                    do { try catalog.save(updated); dismiss() } catch { failure = error.localizedDescription }
                 }.disabled(issue != nil)
             }.padding(16)
         }.frame(width: 535, height: 576).background(WorkspaceStyle.background)

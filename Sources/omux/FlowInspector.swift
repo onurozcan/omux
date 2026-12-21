@@ -39,6 +39,12 @@ struct FlowInspector: View {
             }.panelHeader(height: 35)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                if let origin = step.coordinatorOrigin {
+                    Label(origin.label, systemImage: "person.2").font(.caption).foregroundStyle(WorkspaceStyle.accent)
+                }
+                if let decision = step.lastCoordinatorDecision {
+                    Label(decision.label, systemImage: "clock.arrow.circlepath").font(.caption).foregroundStyle(.secondary)
+                }
                 if !reviewFiles.isEmpty { previews }
                 if step.node == .approval, step.phase == .review { decision }
                 properties.disabled(step.locked || (step.node == .approval && step.phase == .review))
@@ -260,9 +266,11 @@ private extension FlowInspector {
                 DisclosureGroup(item.name) { Text(item.output).textSelection(.enabled).font(.caption) }
             }
             TextField("Feedback for the team", text: $feedback, axis: .vertical).lineLimit(2...5)
-            HStack {
-                Button("Approve") { step.decide(approve: true, feedback: feedback) }.buttonStyle(WorkspaceButton(primary: true))
-                Button("Request changes") { step.decide(approve: false, feedback: feedback) }
+            HStack(spacing: 6) {
+                Button("Request changes", systemImage: "arrow.uturn.backward") { step.decide(approve: false, feedback: feedback) }
+                    .buttonStyle(DecisionStyle(allow: false, compact: true))
+                Button("Approve", systemImage: "checkmark") { step.decide(approve: true, feedback: feedback) }
+                    .buttonStyle(DecisionStyle(allow: true, compact: true))
             }
             Text("Requesting changes keeps dependent tasks on hold. Rerun the source and queue this check again.").font(.caption).foregroundStyle(.secondary)
         }.padding(10).background(WorkspaceStyle.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))

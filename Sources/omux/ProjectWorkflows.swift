@@ -10,9 +10,10 @@ struct ProjectWorkflows: View {
     var summary = false
     @State private var designing = false
     @State private var showingAssets = false
+    @State private var removing: Flow?
 
     private var workflows: [Flow] { hub.flows.filter { $0.project == group.id }.reversed() }
-    private var target: WorkspacePage { home.page == .board ? .board : .canvas }
+    private var target: WorkspacePage { home.workflows.view(in: group.id) }
 
     var body: some View {
         let items = workflows
@@ -26,11 +27,12 @@ struct ProjectWorkflows: View {
                 }.padding(10).background(.orange.opacity(0.1))
             }
             if summary { list(items) }
-            else if home.page == .workflows || current == nil {
+            else if home.showWorkflowList || current == nil {
                 ScrollView { list(items).padding(18) }
             } else if let current {
-                FlowWorkspace(flow: binding(for: current), theme: theme, sidebar: .constant(false),
-                              embeddedPage: target, initialStep: home.step)
+                FlowWorkspace(flow: hub.binding(for: current), theme: theme, sidebar: .constant(false),
+                              removing: $removing, embeddedPage: target, initialStep: home.step,
+                              newWorkflow: group.workflowRoot == nil ? nil : { designing = true })
                     .id(current.id)
             }
         }.font(.system(size: 12)).controlSize(.small)
@@ -40,13 +42,19 @@ struct ProjectWorkflows: View {
         .sheet(isPresented: $showingAssets) {
             if let root = group.workflowRoot { FlowAssetLibraryView(root: root) }
         }
+        .workflowRemovalAlert($removing)
     }
 
-    // An index may go stale while the separate workflow window is open.
-    private func binding(for flow: Flow) -> Binding<Flow> {
-        Binding(get: { hub.flows.first { $0.id == flow.id } ?? flow }, set: { value in
-            if let i = hub.flows.firstIndex(where: { $0.id == flow.id }) { hub.flows[i] = value }
-        })
+    @ViewBuilder private func actions(for flow: Flow) -> some View {
+        Button("Duplicate as template") {
+            if let root = group.workflowRoot, var copy = flow.template(project: group.id, root: root) {
+                copy.name += " copy"
+                store.presentPlan(copy)
+            }
+        }.disabled(group.workflowRoot == nil)
+        Button("Open in separate window") { hub.selected = flow.id; hub.show() }
+        Divider()
+        RemoveWorkflowButton(flow: flow, removing: $removing)
     }
 
     private func list(_ items: [Flow]) -> some View {
@@ -78,7 +86,7 @@ struct ProjectWorkflows: View {
                     Text("Create tasks on a board or connect them on the canvas. They stay in Backlog until you queue them.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Button("Create " + (target == .canvas ? "canvas" : "board")) {
+                        Button("Create workflow") {
                             store.presentPlan(Flow(name: group.name, project: group.id, root: root), page: target)
                         }.buttonStyle(PromptButtonStyle(.primary))
                         Button("Try feature team") { store.presentPlan(.starter(project: group.id, root: root), page: target) }
@@ -97,22 +105,16 @@ struct ProjectWorkflows: View {
                         Text("\(flow.steps.filter { $0.phase == .done }.count) of \(flow.steps.count) done · \(flow.steps.filter { $0.locked }.count) queued or running")
                             .font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        .onTapGesture { store.browse(.canvas, in: group, flow: flow.id) }
+                        .onTapGesture { store.browse(.workflows, in: group, flow: flow.id) }
                     ForEach([WorkspacePage.board, .canvas]) { page in
                         Button { store.browse(page, in: group, flow: flow.id) } label: {
                             Image(systemName: page.icon)
                         }.buttonStyle(IconButtonStyle(size: 25)).help("Open " + page.rawValue)
                     }
-                    Menu {
-                        Button("Duplicate as template") {
-                            if let root = group.workflowRoot, var copy = flow.template(project: group.id, root: root) {
-                                copy.name += " copy"
-                                store.presentPlan(copy)
-                            }
-                        }.disabled(group.workflowRoot == nil)
-                        Button("Open in separate window") { hub.selected = flow.id; hub.show() }
-                    } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+                    Menu { actions(for: flow) } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Actions for \(flow.name)")
                 }.padding(16).workspacePanel()
+                    .contextMenu { actions(for: flow) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -136,6 +138,11 @@ struct WorkspaceSwitcher: View {
                 store.browse(.overview, in: group)
             }
         }
+        for page in [WorkspacePage.workspace, .inbox, .agents, .hq] {
+            results.append(Item(id: page.rawValue, title: page.rawValue, detail: "All projects", icon: page.icon) {
+                store.browse(page)
+            })
+        }
         let byProject = Dictionary(grouping: FlowHub.shared.flows, by: \.project)
         for group in groups {
             for tab in group.tabs {
@@ -144,7 +151,7 @@ struct WorkspaceSwitcher: View {
                     store.selectedTabID = tab.id
                 })
             }
-            for page in WorkspacePage.tools {
+            for page in WorkspacePage.tools + [.board, .canvas] {
                 results.append(Item(id: group.id.uuidString + page.rawValue, title: page.rawValue,
                                     detail: group.name + (page == .notes ? " · " + ProjectNotes.fileName : ""), icon: page.icon) {
                     store.browse(page, in: group)
@@ -152,7 +159,7 @@ struct WorkspaceSwitcher: View {
             }
             for flow in byProject[group.id] ?? [] {
                 results.append(Item(id: flow.id.uuidString, title: flow.name, detail: group.name + " · Workflow", icon: "arrow.triangle.branch") {
-                    store.browse(.canvas, in: group, flow: flow.id)
+                    store.browse(.workflows, in: group, flow: flow.id)
                 })
             }
         }

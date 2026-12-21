@@ -3,6 +3,66 @@ import XCTest
 import OmuxCore
 
 final class WorkflowTests: XCTestCase {
+    @MainActor
+    func testRemovingAWorkflowKeepsOtherSelectionsAndFiles() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Workflows.json")
+        let hub = FlowHub(file: file), home = HomeState()
+        let first = Flow.starter(project: UUID(), root: folder.path)
+        let next = Flow.starter(project: first.project, root: first.root)
+        let other = Flow.starter(project: UUID(), root: first.root)
+        hub.flows = [first, next, other]
+        hub.selected = next.id
+        hub.selectedStep = next.steps[0].id
+        home.workflow = [first.project: first.id, other.project: other.id]
+        home.step = other.steps[0].id
+        let editor = hub.binding(for: first)
+        let output = folder.appendingPathComponent("output.txt")
+        try "saved".write(to: output, atomically: true, encoding: .utf8)
+
+        hub.remove(first.id, home: home)
+        editor.wrappedValue.name = "Late edit"
+        XCTAssertEqual(hub.selected, next.id)
+        XCTAssertEqual(hub.selectedStep, next.steps[0].id)
+        XCTAssertEqual(home.workflow, [other.project: other.id])
+        XCTAssertEqual(home.step, other.steps[0].id)
+        XCTAssertEqual(hub.flows, [next, other])
+        XCTAssertEqual(FlowHub(file: file).flows, [next, other])
+        XCTAssertEqual(try String(contentsOf: output, encoding: .utf8), "saved")
+    }
+
+    @MainActor
+    func testRemovalChecksCurrentTasksAndClearsOnlyRemovedSelection() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hub = FlowHub(file: folder.appendingPathComponent("Workflows.json")), home = HomeState()
+        let flow = Flow.starter(project: UUID(), root: folder.path)
+        let fallback = Flow(name: "Next", project: flow.project, root: flow.root)
+        hub.add(fallback)
+        hub.add(flow)
+        hub.selectedStep = flow.steps[1].id
+        home.workflow[flow.project] = flow.id
+        home.step = hub.selectedStep
+        XCTAssertTrue(flow.canRemove)
+        for phase in [FlowPhase.queued, .running] {
+            hub.edit(flow.steps[1].id) { $0.phase = phase }
+            hub.remove(flow.id, home: home)
+            XCTAssertEqual(hub.flows.map(\.id), [fallback.id, flow.id])
+            XCTAssertEqual(hub.selected, flow.id)
+            XCTAssertEqual(home.step, flow.steps[1].id)
+        }
+        hub.edit(flow.steps[1].id) { $0.phase = .done }
+        hub.remove(flow.id, home: home)
+        XCTAssertEqual(hub.selected, fallback.id)
+        XCTAssertNil(hub.selectedStep)
+        XCTAssertNil(home.workflow[flow.project])
+        XCTAssertNil(home.step)
+        hub.remove(fallback.id, home: home)
+        XCTAssertTrue(hub.flows.isEmpty)
+        XCTAssertNil(hub.selected)
+    }
+
     func testDAG() {
         var f = Flow.starter(project: UUID(), root: "/tmp")
         XCTAssertEqual(f.layers()?.map(\.count), [1,1,2])

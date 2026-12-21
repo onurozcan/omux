@@ -17,11 +17,30 @@ struct HomeTodo: Identifiable, Codable, Equatable {
 
 @MainActor
 final class HomeState: ObservableObject {
-    static let shared = HomeState()
+    static let shared = HomeState(defaults: .standard)
     /// Home is on show in place of the session.
     @Published var shown = false
     @Published var page = WorkspacePage.workspace
-    @Published var workflow: [UUID: UUID] = [:]
+    private let defaults: UserDefaults?
+    private static let workflowKey = "workflowNavigation.v1"
+    @Published var workflows: WorkflowNavigation {
+        didSet {
+            if let defaults, workflows != oldValue, let data = try? JSONEncoder().encode(workflows) {
+                defaults.set(data, forKey: Self.workflowKey)
+            }
+        }
+    }
+    var workflow: [UUID: UUID] {
+        get { workflows.selected }
+        set { workflows.selected = newValue }
+    }
+    @Published var showWorkflowList = false
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        workflows = defaults?.data(forKey: Self.workflowKey)
+            .flatMap { try? JSONDecoder().decode(WorkflowNavigation.self, from: $0) } ?? WorkflowNavigation()
+    }
     @Published var step: UUID?
     @Published var editingLayout = false
     // Keep the decoded layout in memory throughout drags and window resizes.
@@ -950,6 +969,7 @@ private struct HomeEmpty: View {
 private struct HomeWorkflows: View {
     @EnvironmentObject private var store: Store
     @ObservedObject private var hub = FlowHub.shared
+    @State private var removing: Flow?
     var body: some View {
         HomeCard(title: "Workflows", icon: "point.3.connected.trianglepath.dotted", count: hub.flows.count, tint: Palette.agent) {
             if hub.flows.isEmpty {
@@ -958,7 +978,7 @@ private struct HomeWorkflows: View {
             ForEach(hub.flows.suffix(4).reversed()) { flow in
                 Button {
                     if let group = store.groups.first(where: { $0.id == flow.project }) {
-                        store.browse(.canvas, in: group, flow: flow.id)
+                        store.browse(.workflows, in: group, flow: flow.id)
                     } else { hub.selected = flow.id; hub.show() }
                 } label: {
                     VStack(spacing: 7) {
@@ -976,8 +996,10 @@ private struct HomeWorkflows: View {
                         }
                     }.padding(.vertical, 5).contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                    .contextMenu { RemoveWorkflowButton(flow: flow, removing: $removing) }
             }
         }
+        .workflowRemovalAlert($removing)
     }
     private func status(_ flow: Flow) -> String {
         for phase in [FlowPhase.failed, .review, .running, .queued, .backlog, .done] {

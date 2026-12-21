@@ -391,33 +391,3 @@ struct BranchChip: View {
         .help("Changes on \(worktree.branch) since \(worktree.base) (⌥⌘2)")
     }
 }
-
-/// Allow / Deny for Claude Code's permission prompt, without switching to the session.
-struct PermissionButtons: View {
-    @EnvironmentObject var store: Store
-    let tabID: UUID
-    @ObservedObject private var codex = CodexManager.shared
-    @State private var details = false
-
-    var body: some View {
-        let shown = codex.approval(for: tabID)
-        let gemini = store.gemini[tabID]?.approvals.first
-        HStack(spacing: 6) {
-            if let approval = shown {
-                Button { details.toggle() } label: { Image(systemName: "info.circle") }
-                    .help(approval.detail)
-                    .popover(isPresented: $details) {
-                        ScrollView { Text(approval.detail).font(.system(.body, design: .monospaced)).textSelection(.enabled).padding() }
-                            .frame(width: 420, height: 180)
-                    }
-            }
-            Button("Allow") { store.answerPermission(tabID, allow: true, codexApproval: shown, geminiApproval: gemini?.id) }
-                .buttonStyle(.borderedProminent)
-                .disabled(gemini.map { !$0.options.contains { $0.kind == "allow_once" } } ?? false)
-            Button("Deny") { store.answerPermission(tabID, allow: false, codexApproval: shown, geminiApproval: gemini?.id) }
-                .buttonStyle(.bordered)
-        }
-        .controlSize(.small)
-        .disabled(codex.approval(for: tabID).map { codex.answering.contains($0) } ?? false)
-    }
-}

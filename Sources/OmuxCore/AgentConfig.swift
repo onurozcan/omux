@@ -328,7 +328,50 @@ public enum AgentConfig {
     }
 
     public static func validName(_ name: String) -> Bool {
-        name.range(of: #"^[\w.-]{1,64}$"#, options: .regularExpression) != nil
+        name.range(of: #"^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd}_.-]{0,63}\z"#, options: .regularExpression) != nil
+    }
+
+    /// Parse a single command into literal arguments. Handle quoting and escaping
+    /// without invoking a shell, expanding variables or evaluating substitutions.
+    public static func mcpCommand(_ text: String) -> [String]? {
+        var words = [String](), word = ""
+        var quote: Unicode.Scalar?
+        var escaped = false, started = false
+        for c in text.unicodeScalars {
+            guard c == "\t" || (!CharacterSet.controlCharacters.contains(c) && !CharacterSet.newlines.contains(c)) else { return nil }
+            if escaped {
+                if quote == "\"", c != "\"", c != "\\", c != "$", c != "`" { word.append("\\") }
+                word.unicodeScalars.append(c)
+                escaped = false
+            } else if c == "\\", quote != "'" {
+                escaped = true
+                started = true
+            } else if let delimiter = quote {
+                if c == delimiter { quote = nil } else { word.unicodeScalars.append(c) }
+            } else if c == "'" || c == "\"" {
+                quote = c
+                started = true
+            } else if c == " " || c == "\t" {
+                if started { words.append(word); word = ""; started = false }
+            } else {
+                word.unicodeScalars.append(c)
+                started = true
+            }
+        }
+        guard quote == nil, !escaped else { return nil }
+        if started { words.append(word) }
+        // Confirm only literal arguments. Claude can expand variable references
+        // in MCP definitions after the CLI has stored them.
+        guard let executable = words.first, !executable.isEmpty, executable.unicodeScalars.first != "-",
+              !words.contains(where: { $0.range(of: "${", options: .literal) != nil }) else { return nil }
+        return words
+    }
+
+    /// The native confirmation uses the same argument boundaries as the CLI.
+    public static func mcpCommandPreview(_ words: [String]) -> String {
+        words.map { word in
+            word.range(of: #"^[a-zA-Z0-9_./:@%+=,-]+\z"#, options: .regularExpression) != nil ? word : Git.quote(word)
+        }.joined(separator: " ")
     }
 
     /// Adds or removes a permission rule in a settings file, keeping everything else in it.

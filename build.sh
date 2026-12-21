@@ -114,7 +114,7 @@ if [[ "$MODE" == "install" ]]; then
   IDENTITY=$(echo "$IDENTITIES" | awk '/Developer ID Application/ && !found { print $2; found = 1 }')
   [[ -z "$IDENTITY" ]] && IDENTITY=$(echo "$IDENTITIES" | awk '/Apple Development/ && !found { print $2; found = 1 }')
   sign_sparkle "${IDENTITY:--}"
-  codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/omux" 2>&1 | without "replacing existing signature"
+  codesign --force --options runtime --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/omux" 2>&1 | without "replacing existing signature"
   codesign --force --sign "${IDENTITY:--}" "$APP" 2>&1 | without "replacing existing signature"
   if (( BETA_MAIN )); then
     echo "Staged $APP for the main profile with automatic updates off"

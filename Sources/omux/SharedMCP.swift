@@ -13,12 +13,23 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
     var arguments: [String] = []
     var tokenVariable = ""
     var enabled = true
+    var needsReview: Bool?
     var agents: Set<SessionProvider> = []
     var projects: Set<UUID> = []
     var allProjects = false
+    // Only the bundled per-session coordinator gets these, never saved or
+    // imported via SharedMCP.json, command arguments or Claude's launch file.
+    var sessionEnvironment: [String: String]?
+    private enum CodingKeys: String, CodingKey {
+        case id, name, transport, target, arguments, tokenVariable, enabled, needsReview, agents, projects, allProjects
+    }
 
     static let providers: [SessionProvider] = [.claude, .codex, .gemini]
     var identifier: String { "omux-" + name }
+
+    private static func validTokenVariable(_ key: String) -> Bool {
+        !key.hasPrefix("OMUX_") && key.range(of: #"^[A-Za-z_][A-Za-z0-9_]*\z"#, options: .regularExpression) != nil
+    }
 
     var problem: String? {
         guard name.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,42}\z"#, options: .regularExpression) != nil else {
@@ -27,13 +38,17 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
         guard !target.isEmpty, !target.contains("\0"), !target.contains(where: \.isNewline) else {
             return transport == .stdio ? "Enter an executable name or path." : "Enter the server URL."
         }
+        guard !([target] + arguments).contains(where: { $0.range(of: "${", options: .literal) != nil }) else {
+            return "Use literal commands, arguments and URLs. Set the bearer token variable separately."
+        }
         if transport == .http {
+            if tokenVariable.hasPrefix("OMUX_") { return "Omux session variables are private to this Mac." }
             guard let url = URLComponents(string: target), let host = url.host?.lowercased(), !host.isEmpty,
                   url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host)),
                   url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
                 return "Use HTTPS or a local HTTP server. Keep credentials and query parameters out of the URL."
             }
-            guard tokenVariable.isEmpty || tokenVariable.range(of: #"^[A-Za-z_][A-Za-z0-9_]*\z"#, options: .regularExpression) != nil else {
+            guard tokenVariable.isEmpty || Self.validTokenVariable(tokenVariable) else {
                 return "Enter the name of a bearer token environment variable."
             }
         } else {
@@ -48,18 +63,43 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
     }
 
     func allows(_ provider: SessionProvider, group: TabGroup) -> Bool {
-        enabled && !group.isRemote && Self.providers.contains(provider) && agents.contains(provider)
+        enabled && needsReview != true && !group.isRemote && Self.providers.contains(provider) && agents.contains(provider)
             && (allProjects || projects.contains(group.id)) && problem == nil
     }
 
     var claude: [String: Any] {
-        if transport == .stdio { return ["type": "stdio", "command": target, "args": arguments] }
+        if transport == .stdio {
+            var value: [String: Any] = ["type": "stdio", "command": target, "args": arguments]
+            // Claude inherits the tab environment into stdio children. Only our
+            // bundled coordinator should inherit the values for the CLI socket.
+            if sessionEnvironment == nil {
+                value["env"] = ["OMUX_TOKEN": "", "OMUX_SOCKET": "", "OMUX_TAB_ID": ""]
+            }
+            return value
+        }
         var value: [String: Any] = ["type": "http", "url": target]
         if !tokenVariable.isEmpty { value["headers"] = ["Authorization": "Bearer ${\(tokenVariable)}"] }
         return value
     }
 
+    /// Claude runs in the interactive login shell. Check exported names there,
+    /// after startup files have run, without copying a secret into the command.
+    static func guardClaudeTokens(_ command: String, servers: [Self]) -> String {
+        let keys = Set(servers.filter { $0.transport == .http }.map(\.tokenVariable)).subtracting([""])
+        guard !keys.isEmpty else { return command }
+        guard keys.allSatisfy(validTokenVariable) else {
+            return "echo 'omux: Fix the bearer token variable in MCP settings before starting Claude.' >&2"
+        }
+        let checks = keys.sorted().map { key in
+            #"case "${\#(key):-}" in ""|*[[:cntrl:]]*) echo "omux: Export a valid \#(key) or disable its shared MCP server before starting Claude." >&2; exit 1;; esac"#
+        }
+        return "/bin/sh -c " + Git.quote(checks.joined(separator: "; ")) + " && " + command
+    }
+
     var codex: [String: Any] {
+        if let sessionEnvironment {
+            return ["command": target, "args": arguments, "env_vars": sessionEnvironment.keys.sorted()]
+        }
         if transport == .stdio { return ["command": target, "args": arguments] }
         var value: [String: Any] = ["url": target]
         if !tokenVariable.isEmpty { value["bearer_token_env_var"] = tokenVariable }
@@ -68,7 +108,8 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
 
     func gemini(environment: [String: String]) throws -> [String: Any] {
         if transport == .stdio {
-            return ["name": identifier, "command": target, "args": arguments, "env": [[String: String]]()]
+            let variables = (sessionEnvironment ?? [:]).map { ["name": $0.key, "value": $0.value] }
+            return ["name": identifier, "command": target, "args": arguments, "env": variables]
         }
         var headers = [[String: String]]()
         if !tokenVariable.isEmpty {
@@ -121,21 +162,68 @@ struct SharedMCPError: LocalizedError {
 
 @MainActor
 final class SharedMCP: ObservableObject {
-    static let shared = SharedMCP(directory: Persistence.directory)
+    // The workspace itself can predate private settings directories. Keep it
+    // untouched and only read the old file as a source of disabled drafts.
+    static let shared = SharedMCP(directory: Persistence.directory.appendingPathComponent("MCP", isDirectory: true),
+                                  legacyDirectory: Persistence.directory)
     private let directory: URL
-    private var file: URL { directory.appendingPathComponent("SharedMCP.json") }
+    private let storage: AuthenticatedSettingsFile
+    private var archiveOnRecovery = false
+    private(set) var drafts: [SharedMCPServer]?
     @Published private(set) var servers: [SharedMCPServer] = []
     @Published private(set) var issue: String?
 
-    init(directory: URL) {
+    init(directory: URL, legacyDirectory: URL? = nil, key: SettingsSigningKey = .keychain) {
         self.directory = directory
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        storage = AuthenticatedSettingsFile(directory.appendingPathComponent("SharedMCP.json"), key: key)
         do {
-            let entries = try JSONDecoder().decode([SharedMCPServer].self, from: Data(contentsOf: file))
-            guard Set(entries.map(\.id)).count == entries.count,
-                  Set(entries.map { $0.name.lowercased() }).count == entries.count else { throw CocoaError(.fileReadCorruptFile) }
-            servers = entries
-        } catch { issue = "Could not read SharedMCP.json. The original file has been preserved." }
+            if let data = try storage.read() {
+                servers = try Self.entries(data)
+            } else if let legacyDirectory {
+                let old = PrivateSettingsFile(url: legacyDirectory.appendingPathComponent("SharedMCP.json"))
+                // An unsafe legacy file can be left in place. The new catalog
+                // lives in a different folder and starts empty in that case.
+                do {
+                    if let data = try old.read(legacy: true) { prepareReview(data) }
+                } catch { prepareReview(nil) }
+            }
+        } catch SettingsFileError.changed {
+            archiveOnRecovery = true
+            prepareReview(try? storage.unverifiedDrafts())
+        } catch {
+            issue = "Shared servers disabled. \(error.localizedDescription) Original settings preserved."
+        }
+        clearStaleLaunchFiles()
+    }
+
+    private static func entries(_ data: Data) throws -> [SharedMCPServer] {
+        let entries = try JSONDecoder().decode([SharedMCPServer].self, from: data)
+        guard Set(entries.map(\.id)).count == entries.count,
+              Set(entries.map { $0.name.lowercased() }).count == entries.count else { throw CocoaError(.fileReadCorruptFile) }
+        return entries
+    }
+
+    private func prepareReview(_ data: Data?) {
+        let entries = data.flatMap { try? Self.entries($0) } ?? []
+        drafts = entries.map { original in
+            var entry = original
+            entry.enabled = false
+            entry.needsReview = true
+            return entry
+        }
+        issue = "omux couldn’t verify SharedMCP.json. All shared servers are off. The original file will be kept."
+    }
+
+    func recoverDisabled() throws {
+        guard let drafts else { return }
+        if archiveOnRecovery {
+            try storage.archive()
+            archiveOnRecovery = false
+        }
+        try storage.write(JSONEncoder().encode(drafts))
+        servers = drafts
+        self.drafts = nil
+        issue = nil
     }
 
     func conflict(_ entry: SharedMCPServer) -> String? {
@@ -156,32 +244,41 @@ final class SharedMCP: ObservableObject {
 
     private func persist(_ updated: [SharedMCPServer]) throws {
         if let issue { throw SharedMCPError(issue) }
-        try write(JSONEncoder().encode(updated), to: file)
+        try storage.write(JSONEncoder().encode(updated))
         servers = updated
-    }
-
-    private func write(_ data: Data, to url: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     func granted(to provider: SessionProvider, in group: TabGroup) -> [SharedMCPServer] {
         servers.filter { $0.allows(provider, group: group) }
     }
 
-    private func path(_ tab: UUID) -> URL { directory.appendingPathComponent("MCP-\(tab.uuidString).json") }
+    private func path(_ tab: UUID) -> URL {
+        directory.appendingPathComponent("MCP-\(getpid())-\(tab.uuidString).json")
+    }
+
+    // A second instance can use the same workspace. Only remove our launch
+    // format for a process known to have exited, never a live session's file.
+    private func clearStaleLaunchFiles() {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix("MCP-") && name.hasSuffix(".json") {
+            let fields = name.dropFirst(4).dropLast(5).split(separator: "-", maxSplits: 1)
+            guard fields.count == 2, let pid = pid_t(fields[0]), pid > 0,
+                  UUID(uuidString: String(fields[1])) != nil,
+                  kill(pid, 0) != 0, errno == ESRCH else { continue }
+            try? PrivateSettingsFile(url: directory.appendingPathComponent(name)).remove()
+        }
+    }
 
     /// A single file argument avoids putting server commands in the terminal
     /// scrollback. Never edit the provider's own settings or project files.
-    func claudeArgument(tab: UUID, group: TabGroup) throws -> String? {
-        let entries = granted(to: .claude, in: group)
+    func claudeArgument(tab: UUID, group: TabGroup, servers: [SharedMCPServer]? = nil) throws -> String? {
+        let entries = servers ?? granted(to: .claude, in: group)
         guard !entries.isEmpty else { clearLaunchFile(tab); return nil }
         let servers = Dictionary(uniqueKeysWithValues: entries.map { ($0.identifier, $0.claude) })
         let url = path(tab)
-        try write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]), to: url)
+        try PrivateSettingsFile(url: url).write { try JSONSerialization.data(withJSONObject: ["mcpServers": servers]) }
         return "--mcp-config " + Git.quote(url.path)
     }
 
-    func clearLaunchFile(_ tab: UUID) { try? FileManager.default.removeItem(at: path(tab)) }
+    func clearLaunchFile(_ tab: UUID) { try? PrivateSettingsFile(url: path(tab)).remove() }
 }

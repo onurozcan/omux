@@ -10,13 +10,15 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
     exit(code)
 }
 
-func connect(_ path: String) -> Int32 {
+func connect(_ path: String) throws -> Int32 {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { fail("couldn't create a socket") }
+    guard fd >= 0 else { throw CLIUsageError("couldn't create a socket") }
+    var connected = false
+    defer { if !connected { close(fd) } }
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
     let bytes = Array(path.utf8)
-    guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { fail("socket path too long") }
+    guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { throw CLIUsageError("socket path too long") }
     withUnsafeMutableBytes(of: &addr.sun_path) { raw in
         raw.copyBytes(from: bytes)
         raw[bytes.count] = 0
@@ -25,19 +27,20 @@ func connect(_ path: String) -> Int32 {
     let ok = withUnsafePointer(to: &addr) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, len) }
     }
-    guard ok == 0 else { fail("omux isn't listening (is the command line tool turned on in Settings › Sessions?)", code: 2) }
+    guard ok == 0 else { throw CLIUsageError("omux isn't listening (is the command line tool turned on in Settings › Sessions?)") }
+    connected = true
     return fd
 }
 
-func exchange(_ request: CLIRequest, socketPath: String) -> CLIResponse {
-    let fd = connect(socketPath)
+func checkedExchange(_ request: CLIRequest, socketPath: String) throws -> CLIResponse {
+    let fd = try connect(socketPath)
     defer { close(fd) }
-    guard var data = try? JSONEncoder().encode(request) else { fail("couldn't encode the request") }
+    guard var data = try? JSONEncoder().encode(request) else { throw CLIUsageError("couldn't encode the request") }
     data.append(UInt8(ascii: "\n"))
     var sent = 0
     while sent < data.count {
         let n = data.withUnsafeBytes { raw in write(fd, raw.baseAddress! + sent, data.count - sent) }
-        guard n > 0 else { fail("omux closed the connection") }
+        guard n > 0 else { throw CLIUsageError("omux closed the connection") }
         sent += n
     }
     shutdown(fd, SHUT_WR)
@@ -45,16 +48,24 @@ func exchange(_ request: CLIRequest, socketPath: String) -> CLIResponse {
     var buffer = [UInt8](repeating: 0, count: 65536)
     var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
     // One line of JSON ends the reply; no need to wait for the connection to close.
-    while !reply.contains(UInt8(ascii: "\n")) {
+    while true {
         // The app answers from its main thread; a dialog there can hold it up, not forever.
-        guard poll(&poller, 1, 15_000) > 0 else { fail("omux didn't answer within 15 seconds (is a dialog open?)", code: 2) }
+        guard poll(&poller, 1, 15_000) > 0 else { throw CLIUsageError("omux didn't answer within 15 seconds (is a dialog open?)") }
         let n = read(fd, &buffer, buffer.count)
         if n <= 0 { break }
-        reply.append(buffer, count: n)
-        if reply.count > 4 << 20 { fail("reply too large") }
+        let end = buffer[..<n].firstIndex(of: 10)
+        let count = end ?? n
+        guard reply.count + count <= 4 << 20 else { throw CLIUsageError("reply too large") }
+        reply.append(buffer, count: count)
+        if end != nil { break }
     }
-    guard let response = try? JSONDecoder().decode(CLIResponse.self, from: reply) else { fail("couldn't read omux's reply") }
+    guard let response = try? JSONDecoder().decode(CLIResponse.self, from: reply) else { throw CLIUsageError("couldn't read omux's reply") }
     return response
+}
+
+func exchange(_ request: CLIRequest, socketPath: String) -> CLIResponse {
+    do { return try checkedExchange(request, socketPath: socketPath) }
+    catch { fail(String(describing: error), code: 2) }
 }
 
 func describe(_ session: CLISession) -> String {
@@ -77,8 +88,16 @@ func print(_ response: CLIResponse, json: Bool) {
     if let screen = response.screen { Swift.print(screen.joined(separator: "\n")) }
 }
 
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments == ["mcp"] { CoordinatorServer.run(); exit(0) }
+if let tool = CoordinatorTool(rawValue: (arguments.first == "--json" ? arguments.dropFirst().first : arguments.first)?.replacingOccurrences(of: "-", with: "_") ?? "") {
+    do { try CoordinatorServer.command(tool, arguments: arguments) }
+    catch { fail(String(describing: error)) }
+    exit(0)
+}
+
 let parsed: (command: CLICommand, json: Bool)
-switch CLIArguments.parse(Array(CommandLine.arguments.dropFirst())) {
+switch CLIArguments.parse(arguments) {
 case .failure(let error): fail(error.message + "\n" + CLIArguments.usage, code: 64)
 case .success(let value): parsed = value
 }

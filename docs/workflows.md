@@ -2,9 +2,19 @@
 
 ## Workspace and projects
 
-**Workspace**, **Inbox** and **Agents** stay at the top of the rail when you hide the sidebar. The project icons scroll independently. Select a project to see its **Overview**, **Board**, **Canvas**, **Notes** and **Workflows**. Switching projects keeps the current project tool open when available. Press **⌘K** and type a project name and a tool, session or workflow to jump there directly. The profile menu at the bottom of the rail contains appearance, settings, statistics and recent conversations.
+**Workspace**, **Inbox** and **HQ** stay at the top of the rail when you hide the sidebar. Open **Workspace → Agents** to see sessions across projects. The project icons scroll independently. Select a project to see **Overview**, **Workflows** and **Notes**. Switching projects keeps the current project tool open when available. Press **⌘K** to jump to a project, session, tool or workflow by name. The profile menu at the bottom of the rail contains appearance, settings, statistics and recent conversations.
+
+**Workflows** remembers the last workflow and **Board** or **Canvas** view for each project. Both views show the same tasks. Use the list menu beside the workflow name to switch workflows, create one or open **All workflows…**. In a narrow window, use **View and export** to switch views.
 
 Drag projects within the pinned or unpinned part of the rail. Use the sliders beside the project name to show names, edit the project icon or hide individual tools. Right-click a session to pin or archive it. Archived sessions can keep running. Expand **Archived** to restore one. Use the sliders in the Workspace header to move, resize or hide widgets.
+
+## HQ
+
+Open **HQ** for a dedicated conversation across local projects. Choose Claude Code, Codex or Gemini and click **Connect projects…**. Each project starts **Off**. Choose **Read** to share status, conversations, notes and workflows, or **Control** to also delegate tasks and edit workflows. Click **Save access**, then **Start HQ** when you're ready.
+
+Try asking “Which projects need my attention?” The side panel shows connected projects and recent delegated prompts. Open **Access** to change permissions, set limits or review activity. **Stop HQ** ends the agent process. **Revoke all** also removes access and queued prompts. Work already sent to another session can continue. See [Coordinator tools and limits](cli.md#coordinate-local-projects-from-one-session).
+
+Expand **Agent permissions** under a controlled project to see each target’s mode. Select a pending prompt in **Activity** to review it. For automatic approvals and full access, choose **Allow once** or **Deny**. If Omux cannot verify the mode, check the target’s settings before requeueing. Workflow changes show a notice and identify the coordinator that made them.
 
 ## Working with Claude Code, Codex or Gemini
 
@@ -13,6 +23,8 @@ Write a draft in Workspace and open **Auto team**. Under **Open a session with t
 Use the puzzle piece in either composer to browse local agent tools. You can also type `/permissions`, `/plugins`, `/skills`, `/mcp`, `/hooks` or `/agents` on its own. Choose **Use** on a skill to insert a Claude Code `/skill`, a Codex `$skill` or a request for Gemini to use the named skill. Use the button below the list to open the corresponding management card in chat.
 
 Workspace reads the selected project and user configuration. A connected Codex session can also report installed plugins, available skills, MCP connections and current permissions. Opening the Claude Code MCP card in chat checks server health. Remote sessions use the agent tools on the remote machine.
+
+Review tool requests in the conversation or **Inbox**. **Allow once** approves only the displayed request. **Deny** declines it. When the agent offers additional options, open **More permission choices** (•••) and check how long the permission lasts.
 
 ### Gemini in local projects
 
@@ -53,10 +65,13 @@ Opening a result expands the matching card when the message is in the loaded tra
 
 ## Shared MCP servers
 
-Open **Settings → Shared MCP → Add server** or choose **Shared MCP** in the composer's MCP panel. Name the server, choose **Command** or **HTTP**, then grant access to individual agents and local projects. Enabling all local projects includes future projects.
+Open **Settings → Shared MCP → Add server** or choose **Shared MCP** in the composer's MCP panel. Name the server, choose **Command** or **HTTP**, then grant access to individual agents and local projects. Enabling all local projects includes future projects and excludes HQ.
 
 - For a command, provide a trusted executable name or absolute path and one argument per line. The agent can start this program with your permissions. Arguments are stored as plain text, so keep secrets out of them.
 - For HTTP, use HTTPS or a localhost HTTP endpoint. For bearer authentication, enter the **name** of an environment variable exported by the login shell. Omit the token itself. OAuth sign-in remains in each provider's native tools.
+- Use literal commands, arguments and URLs. Omux rejects environment variable references in those fields. Importing from Claude to Codex asks for confirmation and skips servers with custom headers or environment values. Configure those directly in Codex.
+
+Unsigned or externally modified settings disable shared servers. Open **Settings → Shared MCP** to recover any readable definitions as disabled drafts. Review each command, URL and project grant before enabling it again.
 
 New and restarted local Claude Code, Codex and Gemini sessions receive enabled servers under the prefix `omux-`. Restart affected sessions to apply edits or revoke access. These grants do not change the providers' own settings. Separately installed servers may still be available through those settings. SSH sessions, plain terminals and standalone workflow commands use their own configuration.
 
@@ -72,7 +87,7 @@ Choose a local project in the Workspace composer and describe a task. **Plan tas
 
 ## Creative workflows
 
-Open **Workflows → Templates** in a local project. Pick a starting point, replace the example brief and check the task list. **Create workflow** opens the editable plan. Its tasks stay in Backlog. To start from Workspace, use **Auto team → From a brief or template** with a draft.
+Choose **Templates** in the project's workflow list or **New workflow…** from the list menu in the editor. Pick a starting point, replace the example brief and check the task list. **Create workflow** opens the editable plan. Its tasks stay in Backlog. To start from Workspace, use **Auto team → From a brief or template** with a draft.
 
 - **Marketing campaign** takes an audience and offer through positioning, copy, a channel calendar, an ad and a launch review. Publishing stays manual.
 - **Short drama** starts with a series bible and a season arc. Set the episode count before creating the workflow. After approval each episode gets a script, a voice track and a portrait preview. The script review pauses the batch before rendering. The continuity report covers the whole season.
@@ -93,7 +108,7 @@ Open the **Asset library** from the Workflows header or the canvas. Imports are 
 
 ## Running a workflow
 
-Open the project's **Workflows** page or choose **Session → Workflows** for the separate manager. Select **New workflow → Feature team** to try a four-role example. Write the goal in the shared brief. Creating a team leaves it in Backlog.
+Open the project's **Workflows** page or choose **Session → Workflows** for the separate manager. In the project workflow list, choose **New workflow → Feature team** to try a four-role example. Write the goal in the shared brief. Creating a team leaves it in Backlog.
 
 - In **Canvas**, select a task and check the roles it must wait for. The graph arranges itself. Successful tasks pass their output downstream immediately unless an Approval is in the way. A failure holds dependents until you rerun the step successfully.
 - In **Board**, drag a card to Queued or Working to authorize a run, or use **Queue task**. **Queue all** starts the backlog. Pause returns queued cards to Backlog. Active commands continue. A scheduled card must be queued. Missed schedules run when omux next opens.
@@ -113,6 +128,12 @@ A link passes the upstream result and folder path. For example, have an architec
 
 In **Board**, drag to reorder a column or right-click for move actions. Queuing authorizes an agent run. Dropping on Working queues the task until its prerequisites, start time and a runner slot are available. Return a queued task to Backlog to hold it. Working and Needs you reflect actual execution. Move a successful result from Review to Done to accept it, or back to Review to reconsider. A successful exit does not certify correctness.
 
+## Removing a workflow
+
+Open the list menu beside the workflow name on **Board** or **Canvas** and choose **Remove workflow…**. You can also use **•••** beside a workflow in the project workflow list or right-click its row in the Workspace widget.
+
+If removal is disabled, use **Pause queue** and wait for running tasks to finish. Check the workflow name before confirming **Remove**. Omux removes the tasks and their saved results from the app. Files in the project, Git worktrees and checkpoints stay on disk.
+
 ## Navigating the graph
 
 Drag the blue handle on a task onto a downstream card. The highlighted destination waits for the source task and receives its result. Drag the background to pan, pinch or use the plus and minus controls to zoom, and use Fit to bring every card back into view. Click the percentage to reset the camera. Auto-arrange clears manual positions.
@@ -121,4 +142,4 @@ Use the curved arrows alongside the shared brief to undo and redo edits in the o
 
 On running tasks, click the terminal icon to expand the latest 16 KiB of CLI output. Some CLIs buffer output. When the command exits, the panel switches to its saved result. Queued tasks show the dependency, schedule or runner they are waiting on.
 
-The Workspace widget shows up to four recent workflows. Select a row to open it, or open **Workflows** in the project sidebar for the full project list.
+The Workspace widget shows up to four recent workflows. Select a row to open it, then choose **All workflows…** from the list menu to see the full project list.

@@ -2,22 +2,38 @@ import SwiftUI
 import OmuxCore
 
 enum WorkspacePage: String, CaseIterable, Identifiable, Codable {
-    case workspace = "Workspace", inbox = "Inbox", agents = "Agents"
+    case workspace = "Workspace", inbox = "Inbox", agents = "Agents", hq = "HQ"
     case overview = "Overview", board = "Board", canvas = "Canvas", notes = "Notes", workflows = "Workflows"
     var id: Self { self }
-    static let tools: [Self] = [.board, .canvas, .notes, .workflows]
-    var global: Bool { self == .workspace || self == .inbox || self == .agents }
+    static let tools: [Self] = [.workflows, .notes]
+    var global: Bool { self == .workspace || self == .inbox || self == .agents || self == .hq }
+    var destination: Self { self == .board || self == .canvas ? .workflows : self }
     var icon: String {
         switch self {
         case .workspace: "square.grid.2x2"
         case .inbox: "tray"
         case .agents: "square.3.layers.3d"
+        case .hq: "building.2"
         case .overview: "house"
         case .board: "rectangle.split.3x1"
         case .canvas: "point.3.connected.trianglepath.dotted"
         case .notes: "note.text"
         case .workflows: "arrow.triangle.branch"
         }
+    }
+}
+
+/// The editor and the library share one sidebar destination. Explicit links
+/// (e.g. a task in Inbox) can still request a particular view.
+struct WorkflowNavigation: Codable, Equatable {
+    var selected: [UUID: UUID] = [:]
+    private var views: [UUID: WorkspacePage] = [:]
+
+    func view(in project: UUID) -> WorkspacePage { views[project] == .canvas ? .canvas : .board }
+
+    mutating func visit(_ page: WorkspacePage, project: UUID, flow: UUID?) {
+        if let flow { selected[project] = flow }
+        if page == .board || page == .canvas { views[project] = page }
     }
 }
 
@@ -126,9 +142,12 @@ extension Store {
         let rail = RailState.shared, home = HomeState.shared
         if let group { rail.shownGroupID = group.id }
         rail.open = false
-        if let flow, let id = (group ?? workspaceGroup)?.id { home.workflow[id] = flow }
+        if page.destination == .workflows, let id = (group ?? workspaceGroup)?.id {
+            home.workflows.visit(page, project: id, flow: flow)
+        }
+        home.showWorkflowList = false
         home.step = step
-        home.page = page
+        home.page = page.destination
         home.shown = true
         showStats = false
     }

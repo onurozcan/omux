@@ -25,7 +25,7 @@ struct QuestionPanel<Content: View, Footer: View>: View {
                 Spacer(minLength: 0)
                 if agent != .gemini {
                     Button {
-                        store.selectedTabID = tabID
+                        store.showConversation(tabID)
                         TerminalPeek.shared.show(tabID, store: store)
                     } label: { Image(systemName: "terminal") }
                     .buttonStyle(IconButtonStyle(size: 24)).foregroundStyle(WorkspaceStyle.muted)

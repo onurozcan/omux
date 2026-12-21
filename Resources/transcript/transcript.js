@@ -152,6 +152,21 @@
   };
   // The classes highlight.js writes: hljs-keyword, language-xml, function_.
   const codeClass = /^(?:hljs[\w-]*|language-[\w+#.-]+|\w+_)$/;
+
+  // Markdown destinations are URLs. Only the local path goes to the session's
+  // previewer, never a file: navigation in WebKit or an external app launch.
+  function previewPath(href) {
+    let path = href.split(/[?#]/, 1)[0];
+    if (/^file:/i.test(path)) {
+      const local = /^file:(?:\/\/(?:localhost)?)?(\/(?!\/).+)$/i.exec(path);
+      if (!local) return null;
+      path = local[1];
+    }
+    try { path = decodeURIComponent(path); } catch { return null; }
+    if (!path || path.startsWith('//') || /[\\\x00-\x1f\x7f]/.test(path) || /^[^/]*:/.test(path)) return null;
+    return path.replace(/:\d+(?::\d+)?$/, '');
+  }
+
   function sanitize(html) {
     // A template's content is inert: nothing in it loads or runs while it is looked over.
     const t = document.createElement('template');
@@ -173,9 +188,19 @@
       for (const name of node.getAttributeNames()) {
         const value = node.getAttribute(name);
         const keep = allowed.includes(name)
-          && (name !== 'class' || tag === 'BUTTON' || value.split(/\s+/).filter(Boolean).every(c => codeClass.test(c)))
-          && (name !== 'href' || /^(?:https?:|mailto:)/i.test(value));
+          && (name !== 'class' || tag === 'BUTTON' || value.split(/\s+/).filter(Boolean).every(c => codeClass.test(c)));
         if (!keep) node.removeAttribute(name);
+      }
+      if (tag === 'A') {
+        const href = node.getAttribute('href') || '';
+        if (!/^(?:https?:|mailto:)/i.test(href)) {
+          const path = previewPath(href);
+          if (!path) { node.replaceWith(...node.childNodes); continue; }
+          // Keep a keyboard-accessible link, with no navigable local URL.
+          node.setAttribute('href', '#');
+          node.dataset.path = path;
+          if (!node.title) node.title = path;
+        }
       }
       if (tag === 'INPUT') node.setAttribute('disabled', '');
     }
@@ -198,7 +223,8 @@
       acceptNode(node) {
         const p = node.parentElement;
         if (!p || p.closest('a, pre, .path')) return NodeFilter.FILTER_REJECT;
-        return pathPattern.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        // A global regexp's test() would resume at the previous text node's match.
+        return node.nodeValue.search(pathPattern) >= 0 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       }
     });
     const nodes = [];
@@ -1233,10 +1259,10 @@
       if (readingMode && act.dataset.act === 'reuse') post({ type: 'reuse', id: block.id, session: sessionID });
       return;
     }
+    const path = e.target.closest('[data-path]');
+    if (path) { e.preventDefault(); post({ type: 'path', path: path.dataset.path }); return; }
     const link = e.target.closest('a[href]');
     if (link) { e.preventDefault(); post({ type: 'open', href: link.getAttribute('href') }); return; }
-    const path = e.target.closest('.path');
-    if (path) { post({ type: 'path', path: path.dataset.path }); return; }
     const agent = e.target.closest('[data-agent]');
     if (agent) { e.stopPropagation(); post({ type: 'agent', id: agent.dataset.agent, session: sessionID }); return; }
     if (e.target.closest('[data-changes]')) { e.stopPropagation(); post({ type: 'changes' }); return; }

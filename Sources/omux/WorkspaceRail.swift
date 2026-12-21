@@ -67,7 +67,7 @@ struct WorkspaceRail: View {
             VStack(spacing: 4) {
                 if enabled { link(.workspace) }
                 link(.inbox)
-                link(.agents)
+                link(.hq)
             }.padding(.top, 10).padding(.bottom, 9)
             WorkspaceStyle.hairline.frame(height: 1).padding(.horizontal, 11)
             if layout == "rail" || !sidebar {
@@ -119,7 +119,7 @@ struct WorkspaceRail: View {
     }
 
     private func link(_ page: WorkspacePage) -> some View {
-        let selected = home.shown && home.page == page && !store.showStats
+        let selected = home.shown && (home.page == page || (page == .workspace && home.page == .agents)) && !store.showStats
         return Button { store.browse(page) } label: {
             HStack(spacing: 8) {
                 Image(systemName: page.icon).font(.system(size: 16, weight: selected ? .medium : .regular))

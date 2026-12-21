@@ -65,7 +65,7 @@ enum HarnessCatalog {
                 !$0.isRemote && $0.workflowRoot == project
             }
             if let group {
-                local = withShared(current, servers: SharedMCP.shared.granted(to: provider, in: group))
+                local = withShared(current, servers: SharedMCP.shared.projectServers(for: provider, group: group, headquarters: store.headquarters))
             }
         }
         if provider == .gemini, kind == "permissions", var info = local, let tab,

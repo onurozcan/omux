@@ -16,6 +16,10 @@ final class GeminiConnection {
     var onPermission: ((Any, JSON) -> Void)?
     var onExit: ((String) -> Void)?
     private var child: Process?
+    var launcherPID: pid_t? {
+        guard let child, child.isRunning else { return nil }
+        return child.processIdentifier
+    }
     private var input: FileHandle?
     private var output: FileHandle?
     private var receiveTask: Task<Void, Never>?

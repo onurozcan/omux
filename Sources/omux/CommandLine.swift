@@ -33,9 +33,47 @@ enum CLIScope {
     static func maySteer(_ target: UUID, caller: UUID, children: Set<UUID>) -> Bool {
         target == caller || children.contains(target)
     }
+
+    /// A bundled tool launched by a sibling MCP server is not an agent child.
+    /// Match only the known launcher arrangements, never arbitrary descendants.
+    static func coordinatorParent(_ parent: pid_t, provider: SessionProvider, launcher: pid_t?,
+                                  process: (pid_t) -> CoordinatorPeer.ProcessInfo? = CoordinatorPeer.process) -> Bool {
+        guard let launcher, parent > 1, launcher > 1 else { return false }
+        switch provider {
+        case .claude, .shell: return parent == launcher
+        case .codex:
+            // The watcher runs either the native codex app-server or its npm launcher.
+            guard let server = process(parent), server.name == "codex" else { return false }
+            if server.parent == launcher { return true }
+            guard let wrapper = process(server.parent), ["node", "bun"].contains(wrapper.name) else { return false }
+            return wrapper.parent == launcher
+        case .gemini:
+            // Gemini can relaunch itself under node with updated memory settings.
+            if parent == launcher { return true }
+            guard let worker = process(parent), worker.parent == launcher,
+                  ["gemini", "node", "bun"].contains(worker.name) else { return false }
+            return process(launcher)?.name == worker.name
+        default: return false
+        }
+    }
 }
 
 extension Store {
+    func isCoordinatorParent(_ parent: pid_t, of id: UUID) -> Bool {
+        guard let tab = tab(id) else { return false }
+        let shell = terminal(ifRunning: id)?.process.shellPid
+        if CLIScope.coordinatorParent(parent, provider: .shell, launcher: shell) { return true }
+        let provider = provider(of: tab)
+        let launcher: pid_t?
+        switch provider {
+        case .claude: launcher = foregroundClaude(id)
+        case .codex: launcher = CodexManager.shared.localWatcherPID(id)
+        case .gemini: launcher = gemini[id]?.launcherPID
+        default: return false
+        }
+        return CLIScope.coordinatorParent(parent, provider: provider, launcher: launcher)
+    }
+
     /// Whether sessions get the `omux` tool at all. Settings › Sessions.
     static var cliEnabled: Bool { UserDefaults.standard.object(forKey: Prefs.cliEnabled) as? Bool ?? true }
 
@@ -55,6 +93,17 @@ extension Store {
         guard let caller = UUID(uuidString: request.from), let group = group(containing: caller), let callerTab = tab(caller) else {
             return .failure("this session isn't known to omux any more")
         }
+        guard !group.isRemote else { return .failure("the command line tool requires a local session") }
+        if request.command == "coordinate" {
+            return CoordinatorHub.shared.handle(request, owner: caller, store: self)
+        }
+        if headquarters?.tab.id == caller {
+            return .failure("Use HQ’s project tools to access connected projects.")
+        }
+        if ["new", "send", "close"].contains(request.command),
+           CoordinatorHub.shared.state.jobs.contains(where: { $0.session == caller && $0.state.active }) {
+            return .failure("delegated prompts cannot delegate again")
+        }
         let siblings = group.tabs.map { (id: $0.id, name: $0.name) }
         let children = cliChildren[caller] ?? []
         func info(_ id: UUID) -> CLISession? {
@@ -64,8 +113,9 @@ extension Store {
             if rt.exited || terminal(ifRunning: id) == nil { state = "stopped" }
             else if let s = rt.statusState { state = s.rawValue }
             else { state = "running" }
+            let privateSession = id != caller && CoordinatorHub.shared.state.access[id] != nil
             return CLISession(id: id.uuidString, name: tab.name, provider: provider(of: tab).rawValue, state: state,
-                              kind: rt.statusKind, message: rt.statusDetail, directory: rt.cwd ?? directory(of: tab),
+                              kind: rt.statusKind, message: privateSession ? nil : rt.statusDetail, directory: rt.cwd ?? directory(of: tab),
                               isSelf: id == caller, isChild: children.contains(id))
         }
         func target() -> Result<UUID, CLIUsageError> { CLIScope.resolve(request.target, caller: caller, sessions: siblings) }
@@ -82,6 +132,9 @@ extension Store {
             switch target() {
             case .failure(let e): return .failure(e.message)
             case .success(let id):
+                guard id == caller || CoordinatorHub.shared.state.access[id] == nil else {
+                    return .failure("a coordinator session’s screen is private")
+                }
                 guard let view = terminal(ifRunning: id) else { return .failure("that session isn't running") }
                 let lines = min(max(request.lines ?? CLICommand.defaultScreenLines, 1), CLICommand.maxScreenLines)
                 return CLIResponse(ok: true, session: info(id), screen: view.lastLines(lines))
@@ -90,7 +143,8 @@ extension Store {
             switch target() {
             case .failure(let e): return .failure(e.message)
             case .success(let id):
-                guard CLIScope.maySteer(id, caller: caller, children: children) else {
+                guard CLIScope.maySteer(id, caller: caller, children: children),
+                      id == caller || CoordinatorHub.shared.state.access[id] == nil else {
                     return .failure("a session can only send text to sessions it started with omux new")
                 }
                 guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
@@ -128,7 +182,9 @@ extension Store {
             switch target() {
             case .failure(let e): return .failure(e.message)
             case .success(let id):
-                guard id != caller, children.contains(id) else { return .failure("a session can only close sessions it started with omux new") }
+                guard id != caller, children.contains(id), CoordinatorHub.shared.state.access[id] == nil else {
+                    return .failure("a session can only close non-coordinators it started with omux new")
+                }
                 let name = tab(id)?.name ?? "session"
                 closeTab(id)
                 Notices.shared.post("\(callerTab.name) closed \(name)", detail: "", isError: false)
@@ -137,5 +193,28 @@ extension Store {
         default:
             return .failure("unknown command \(request.command)")
         }
+    }
+}
+
+extension SharedMCP {
+    /// HQ's synthetic group is never a local project, including for "all projects".
+    func projectServers(for provider: SessionProvider, group: TabGroup, headquarters: Headquarters?) -> [SharedMCPServer] {
+        guard group.id != headquarters?.id else { return [] }
+        return granted(to: provider, in: group)
+    }
+}
+
+extension Store {
+    func sessionServers(for id: UUID, provider: SessionProvider, group: TabGroup) -> [SharedMCPServer] {
+        var entries = SharedMCP.shared.projectServers(for: provider, group: group, headquarters: headquarters)
+        guard !group.isRemote, CoordinatorHub.shared.access(id, in: self) != nil,
+              let bin = CommandServer.binDirectory else { return entries }
+        var env = cliEnvironment(for: id, path: "")
+        env.removeValue(forKey: "PATH")
+        guard env["OMUX_TOKEN"] != nil else { return entries }
+        var name = "coordinator"
+        while entries.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { name += "-local" }
+        entries.append(SharedMCPServer(name: name, target: bin + "/omux", arguments: ["mcp"], sessionEnvironment: env))
+        return entries
     }
 }

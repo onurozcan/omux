@@ -29,6 +29,11 @@ enum InboxTarget: Hashable {
 }
 
 extension Store {
+    var inboxTabs: [(tab: TabItem, group: TabGroup)] {
+        guard let hq = headquarters else { return allTabs }
+        return allTabs + [(hq.tab, hq.group)]
+    }
+
     var recentThreads: [UUID] {
         let layout = WorkspaceSettings.shared.layout
         return ThreadOrder.recent(current: selectedTabID, recent: layout.recent, sessions: allTabs.map(\.tab.id), archived: layout.archived)
@@ -39,7 +44,7 @@ extension Store {
         switch target {
         case .session(let id):
             guard tab(id) != nil else { return }
-            selectedTabID = id
+            showConversation(id)
             showStats = false
         case let .task(flow, step):
             guard let item = hub.flows.first(where: { $0.id == flow }), item.step(step) != nil else { return }
@@ -58,7 +63,9 @@ extension Store {
         let home = HomeState.shared, hub = FlowHub.shared
         var current = origin
         if current == nil {
-            if hub.isKeyWindow, let flow = hub.selected, let step = hub.selectedStep {
+            if viewingHQ, let id = headquarters?.tab.id {
+                current = .session(id)
+            } else if hub.isKeyWindow, let flow = hub.selected, let step = hub.selectedStep {
                 current = .task(flow: flow, step: step)
             } else if home.shown, let step = home.step, let group = workspaceGroup,
                       let flow = hub.flows.first(where: { $0.project == group.id && $0.step(step) != nil }) {
@@ -67,7 +74,7 @@ extension Store {
                 current = selectedTabID.map(InboxTarget.session)
             }
         }
-        if let next = InboxTarget.next(after: current, flows: hub.flows, sessions: allTabs.map(\.tab.id),
+        if let next = InboxTarget.next(after: current, flows: hub.flows, sessions: inboxTabs.map(\.tab.id),
                                         waiting: { runtime[$0]?.needsDecision == true }) {
             openInboxTarget(next)
         } else {
@@ -76,7 +83,7 @@ extension Store {
     }
 
     func advanceAfterSending(from id: UUID) {
-        guard Persistence.workspaceEnabled, selectedTabID == id, !HomeState.shared.shown else { return }
+        guard Persistence.workspaceEnabled, foregroundSessionID == id, !HomeState.shared.shown || viewingHQ else { return }
         nextInboxItem(after: .session(id))
     }
 }

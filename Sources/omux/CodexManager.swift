@@ -3,10 +3,13 @@ import SwiftUI
 
 struct CodexApproval: Hashable, Identifiable {
     let id: CodexRequestID
+    private let instance = UUID()
     let threadID: String
     let turnID: String
     let method: String
     let detail: String
+    let reason: String?
+    private let offered: Set<String>?
 
     init?(message: [String: Any]) {
         guard let method = message["method"] as? String,
@@ -16,7 +19,18 @@ struct CodexApproval: Hashable, Identifiable {
               let thread = params["threadId"] as? String,
               let turn = params["turnId"] as? String else { return nil }
         self.id = id; threadID = thread; turnID = turn; self.method = method
-        detail = params["command"] as? String ?? params["reason"] as? String ?? "Approve file changes in Codex"
+        reason = params["reason"] as? String
+        detail = params["command"] as? String ?? reason ?? "Approve file changes in Codex"
+        offered = (params["availableDecisions"] as? [Any]).map { Set($0.compactMap { $0 as? String }) }
+    }
+
+    func decision(_ choice: PermissionChoice) -> String? {
+        switch choice {
+        case .allow: return offered?.contains("accept") == false ? nil : "accept"
+        case .deny: return offered?.contains("decline") == false ? nil : "decline"
+        case .other("acceptForSession") where offered?.contains("acceptForSession") == true: return "acceptForSession"
+        default: return nil
+        }
     }
 }
 
@@ -105,6 +119,7 @@ final class CodexManager: ObservableObject {
     func prepare(tabID: UUID, threadID: String?, cwd: String, name: String, model: String? = nil, effort: String? = nil, host: String? = nil,
                  continuing: Bool = false, taken: Set<String> = [], sharedServers: [SharedMCPServer] = []) async throws -> (threadID: String, command: String) {
         let connection = connection(for: tabID, host: host)
+        connection.sessionEnvironment = host == nil ? sharedServers.compactMap(\.sessionEnvironment).first : nil
         // Taken out before the wait: a slow shutdown is reported once, not on every restart.
         if let previous = retiring.removeValue(forKey: tabID) {
             try await previous.value
@@ -199,6 +214,7 @@ final class CodexManager: ObservableObject {
 
     func thread(for tabID: UUID) -> String? { threads[tabID] }
     func isConnected(_ tabID: UUID) -> Bool { connections[tabID]?.isReady == true }
+    func localWatcherPID(_ tabID: UUID) -> pid_t? { connections[tabID]?.localWatcherPID }
 
     func approval(for tabID: UUID) -> CodexApproval? {
         if let root = threads[tabID], let approval = approvals[root]?.first { return approval }
@@ -233,14 +249,29 @@ final class CodexManager: ObservableObject {
     /// Answers `approval`, the one the user was shown, and nothing else: once it's answered the
     /// next one moves up, and a second click (a double-click) must not accept that unseen.
     func answer(_ approval: CodexApproval, tabID: UUID, allow: Bool) async throws {
-        guard self.approval(for: tabID) == approval, !answering.contains(approval) else { return }
+        try await answer(approval, tabID: tabID, choice: allow ? .allow : .deny)
+    }
+
+    func answer(_ approval: CodexApproval, tabID: UUID, choice: PermissionChoice) async throws {
+        guard self.approval(for: tabID) == approval, !answering.contains(approval),
+              let decision = approval.decision(choice) else { return }
         answering.insert(approval)
         defer { answering.remove(approval) }
-        try await connection(for: tabID).respond(to: approval.id, result: ["decision": allow ? "accept" : "decline"])
+        try await connection(for: tabID).respond(to: approval.id, result: ["decision": decision])
+        guard self.approval(for: tabID) == approval else { return }
         // Either client can resolve a request. Do not keep a clickable stale button
         // while waiting for the server's resolved notification.
         removeApproval(approval.id, owner: tabID)
         publish(approval.threadID, CodexStatus(state: turns[approval.threadID] == nil ? .idle : .working))
+    }
+
+    /// Deliver to the exact connected thread without typing into a terminal.
+    func coordinatorPrompt(_ text: String, tabID: UUID) async throws {
+        guard let root = threads[tabID], let client = connections[tabID], client.isReady,
+              turns[root] == nil, question(for: tabID) == nil, approval(for: tabID) == nil else {
+            throw CodexError.server("Codex is not ready for a new turn.")
+        }
+        _ = try await client.request("turn/start", params: ["threadId": root, "input": [["type": "text", "text": text]]])
     }
 
     func interrupt(_ tabID: UUID) async throws {

@@ -3,6 +3,7 @@ import OmuxCore
 
 struct GeminiControls: View {
     @ObservedObject var session: GeminiSession
+    var canSwitch = true
     let switchAgent: (SessionProvider) -> Void
     @State private var confirmFull = false
 
@@ -16,16 +17,18 @@ struct GeminiControls: View {
                     })).disabled(session.working || !session.ready || session.changing)
                 }
             }
-            Section("Switch agent") {
-                Button("Claude Code") { switchAgent(.claude) }
-                Button("Codex") { switchAgent(.codex) }
-            }.disabled(session.working)
+            if canSwitch {
+                Section("Switch agent") {
+                    Button("Claude Code") { switchAgent(.claude) }
+                    Button("Codex") { switchAgent(.codex) }
+                }.disabled(session.working)
+            }
         } label: {
             ChipLabel(text: "Gemini · " + (session.models.first { $0.id == session.model }?.name ?? session.model)
                 .replacingOccurrences(of: "gemini-", with: ""), icon: "sparkle")
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Choose a Gemini model or switch agents")
+        .help(canSwitch ? "Choose a Gemini model or switch agents" : "Choose a Gemini model")
 
         if session.ready {
             Menu {
@@ -75,10 +78,8 @@ struct GeminiStatusCard: View {
                     }
                 }
             } footer: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { options(approval) }
-                    VStack(alignment: .leading, spacing: 6) { options(approval) }
-                }.padding(.horizontal, 14).padding(.bottom, 12)
+                PermissionButtons(tabID: tabID, expanded: true)
+                    .padding(.horizontal, 14).padding(.bottom, 12)
             }
             .id(approval.id)
         } else if let error = session.error {
@@ -97,17 +98,6 @@ struct GeminiStatusCard: View {
                 ProgressView().controlSize(.small)
                 Text(session.sessionID == nil ? "Connecting to Gemini…" : "Resuming Gemini…").font(.callout)
             }.foregroundStyle(.secondary).padding(.vertical, 8)
-        }
-    }
-
-    @ViewBuilder
-    private func options(_ approval: GeminiApproval) -> some View {
-        ForEach(approval.options) { option in
-            Button(option.name) { session.answer(approval.id, option: option.id) }
-                .buttonStyle(PromptButtonStyle(option.kind == "allow_once" ? .primary : .ghost))
-        }
-        if !approval.options.contains(where: { $0.kind.hasPrefix("reject") }) {
-            Button("Cancel") { session.answer(approval.id, option: nil) }.buttonStyle(PromptButtonStyle(.ghost))
         }
     }
 }

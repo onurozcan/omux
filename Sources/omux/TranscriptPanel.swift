@@ -1,6 +1,64 @@
 import AppKit
 import SwiftUI
 
+/// Snapshot the exact additions before asking the user. Reading the source
+/// again after confirmation could import a different set of commands.
+struct MCPImportPlan {
+    struct Entry {
+        let name: String
+        let preview: String
+        let arguments: [String]
+    }
+    let entries: [Entry]
+    let skipped: [String]
+
+    init(_ servers: [(name: String, server: [String: Any])]) {
+        var entries = [Entry](), skipped = [String]()
+        for (name, server) in servers {
+            guard AgentConfig.validName(name) else { skipped.append("Invalid server name"); continue }
+            // Codex CLI takes environment values in process arguments. Never
+            // copy these, or silently drop credentials and import a broken server.
+            if ["env", "headers"].contains(where: { key in
+                server[key] != nil && (server[key] as? [String: Any])?.isEmpty != true
+            }) {
+                skipped.append("\(name) · environment variables or headers")
+                continue
+            }
+            let base = ["mcp", "add", name]
+            if let url = server["url"] as? String, Self.validAddress(url) {
+                entries.append(Entry(name: name, preview: url, arguments: base + ["--url", url]))
+            } else if server["url"] == nil, let command = server["command"] as? String,
+                      let args = (server["args"] ?? [String]()) as? [String] {
+                let words = [command] + args
+                let preview = AgentConfig.mcpCommandPreview(words)
+                guard AgentConfig.mcpCommand(preview) == words else {
+                    skipped.append("\(name) · invalid command")
+                    continue
+                }
+                entries.append(Entry(name: name, preview: preview, arguments: base + ["--"] + words))
+            } else {
+                skipped.append("\(name) · unsupported configuration")
+            }
+        }
+        self.entries = entries
+        self.skipped = skipped
+    }
+
+    static func validAddress(_ text: String) -> Bool {
+        guard text.range(of: "${", options: .literal) == nil,
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0) }),
+              let url = URLComponents(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    var review: String {
+        var lines = entries.map { "\($0.name)\n\($0.preview)" }
+        if !skipped.isEmpty { lines.append("Skipped · configure separately\n" + skipped.joined(separator: "\n")) }
+        return lines.joined(separator: "\n\n")
+    }
+}
+
 // The transcript view: a session's conversation as chat, with a compose box that types
 // into the terminal. The page is WebKit (TranscriptWebView); the cards that answer the agent
 // (TranscriptCards.swift) and the compose box (TranscriptCompose.swift) are native.
@@ -204,7 +262,8 @@ struct TranscriptPanel: View {
         .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.background))
         .onAppear {
             TranscriptModels.shared.show(model)
-            let ids = Set(store.allTabs.map { $0.tab.id })
+            var ids = Set(store.allTabs.map { $0.tab.id })
+            if let hq = store.headquarters { ids.insert(hq.tab.id) }
             TranscriptModels.shared.prune(keeping: ids, store: store)
             TranscriptPages.shared.prune(keeping: Set(ids.map(\.uuidString)).union(["single"]))
         }
@@ -399,7 +458,7 @@ struct TranscriptPanel: View {
 
     /// A click or focus in this pane makes it the selected session, so its border lights up.
     private func select() {
-        if store.selectedTabID != tabID { store.selectedTabID = tabID }
+        if store.foregroundSessionID != tabID { store.showConversation(tabID) }
     }
 
     /// The page's own column: Settings › Appearance › Transcript › Width.
@@ -463,6 +522,12 @@ struct TranscriptPanel: View {
                   message["session"] as? String == tabID.uuidString,
                   model.blocks.indices.contains(id), let group = store.group(containing: tabID) else { return }
             let block = model.blocks[id]
+            if store.headquarters?.tab.id == tabID {
+                if message["type"] as? String == "reuse", block.kind == .user {
+                    PromptShelf.shared.reuse(block.text, in: tabID)
+                } else { sendNotice = "Open a project to review changes or save notes." }
+                return
+            }
             select()
             RailState.shared.noteSelection(in: store)
             inspector.select(group.id)
@@ -570,11 +635,26 @@ struct TranscriptPanel: View {
             let target = (fields["target"] ?? "").trimmingCharacters(in: .whitespaces)
             let scope = scopes.contains(fields["scope"] ?? "") ? fields["scope"]! : "user"
             guard AgentConfig.validName(name), !target.isEmpty, ["stdio", "http", "sse"].contains(transport) else {
-                model.note("Add server: a name of letters, digits, dots and dashes, and a command or URL, are needed"); return
+                model.note("Enter a command or URL and a server name beginning with a letter, digit or underscore."); return
+            }
+            let words: [String]
+            let preview: String
+            if transport == "stdio" {
+                guard let parsed = AgentConfig.mcpCommand(target) else {
+                    model.note("Check the command and its quotes. Use literal arguments without variable references."); return
+                }
+                words = parsed
+                preview = AgentConfig.mcpCommandPreview(words)
+            } else {
+                guard MCPImportPlan.validAddress(target) else {
+                    model.note("Enter an HTTP or HTTPS address without embedded credentials or variable references."); return
+                }
+                words = [target]
+                preview = target
             }
             // Asked in omux's own window, which the page can't draw on or click: a server is a
             // command that runs every time the agent starts, so nothing on the page adds one alone.
-            let question = Self.addServerQuestion(name: name, transport: transport, target: target, scope: scope, agent: provider.label)
+            let question = Self.addServerQuestion(name: name, transport: transport, target: preview, scope: scope, agent: provider.label)
             let alert = NSAlert()
             alert.messageText = question.title
             alert.informativeText = question.detail
@@ -583,13 +663,8 @@ struct TranscriptPanel: View {
             // Return doesn't add it: the choice has to be made.
             alert.buttons.first?.keyEquivalent = ""
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            let words = target.split(separator: " ").map(String.init)
             if tool == "gemini" {
-                guard let head = words.first, !head.hasPrefix("-"), !name.hasPrefix("-") else {
-                    model.note("Gemini requires a server name and command or URL without a leading dash.")
-                    return
-                }
-                let targetArgs = transport == "stdio" ? [head, "--"] + words.dropFirst() : [target]
+                let targetArgs = transport == "stdio" ? [words[0], "--"] + words.dropFirst() : [target]
                 work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", transport, name] + targetArgs, tool: tool, project: project) }
             } else if tool == "codex" {
                 work = { await AgentConfig.run(transport == "stdio" ? ["mcp", "add", name, "--"] + words : ["mcp", "add", name, "--url", target], tool: "codex", project: project) }
@@ -623,27 +698,18 @@ struct TranscriptPanel: View {
             guard AgentConfig.validName(name) else { return }
             work = { await AgentConfig.run(["mcp", "logout", name], tool: tool, project: project) }
         case "mcp-import":
-            // Claude Code's user servers added to Codex one by one: stdio ones with their command,
-            // env and args; HTTP ones by URL. Headers can't be carried over, so those are named.
             guard tool == "codex" else { return }
-            let servers = AgentConfig.claudeUserServers()
-            model.note("Adding \(servers.count) server\(servers.count == 1 ? "" : "s") to Codex…")
+            let plan = MCPImportPlan(AgentConfig.claudeUserServers())
+            guard Self.confirmImport(plan) else { return }
+            model.note("Adding \(plan.entries.count) server\(plan.entries.count == 1 ? "" : "s") to Codex…")
             work = {
-                var added: [String] = [], skipped: [String] = [], failed: [String] = []
-                for (name, server) in servers where AgentConfig.validName(name) {
-                    var arguments = ["mcp", "add", name]
-                    if let url = server["url"] as? String {
-                        if let headers = server["headers"] as? [String: Any], !headers.isEmpty { skipped.append(name); continue }
-                        arguments += ["--url", url]
-                    } else if let command = server["command"] as? String {
-                        for (key, value) in server["env"] as? [String: String] ?? [:] { arguments += ["--env", "\(key)=\(value)"] }
-                        arguments += ["--"] + [command] + (server["args"] as? [String] ?? [])
-                    } else { skipped.append(name); continue }
-                    let (ok, _) = await AgentConfig.run(arguments, tool: "codex", timeout: 30, project: project)
-                    if ok { added.append(name) } else { failed.append(name) }
+                var failed = [String]()
+                for entry in plan.entries {
+                    let (ok, _) = await AgentConfig.run(entry.arguments, tool: "codex", timeout: 30, project: project)
+                    if !ok { failed.append(entry.name) }
                 }
-                var parts = ["Added \(added.count) to Codex"]
-                if !skipped.isEmpty { parts.append("skipped \(skipped.joined(separator: ", ")) (custom headers; add by hand)") }
+                var parts = ["Added \(plan.entries.count - failed.count) to Codex"]
+                if !plan.skipped.isEmpty { parts.append("skipped \(plan.skipped.count)") }
                 if !failed.isEmpty { parts.append("failed: \(failed.joined(separator: ", "))") }
                 return (failed.isEmpty, parts.joined(separator: " · ") + ". Codex sessions started afterwards get them.")
             }
@@ -686,6 +752,28 @@ struct TranscriptPanel: View {
             model.note((ok ? "" : "Failed: ") + (firstLine.count > 200 ? String(firstLine.prefix(200)) + "…" : firstLine))
             refresh(overviewKind, block: blockID, project: project)
         }
+    }
+
+    static func confirmImport(_ plan: MCPImportPlan, present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> Bool {
+        let alert = NSAlert()
+        let count = plan.entries.count
+        alert.messageText = count == 0 ? "No servers to copy" : "Copy \(count) MCP server\(count == 1 ? "" : "s") to Codex?"
+        alert.informativeText = count == 0 ? "Configure skipped servers directly in Codex." :
+            "Codex can run these commands or connect to these addresses in all your projects. Check each one before copying."
+        if !plan.review.isEmpty {
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 200)
+            guard let text = scroll.documentView as? NSTextView else { return false }
+            text.isEditable = false
+            text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            text.textContainerInset = NSSize(width: 6, height: 6)
+            text.string = plan.review
+            alert.accessoryView = scroll
+        }
+        if count > 0 { alert.addButton(withTitle: count == 1 ? "Copy Server" : "Copy Servers") }
+        alert.addButton(withTitle: count == 0 ? "OK" : "Cancel")
+        if count > 0 { alert.buttons.first?.keyEquivalent = "" }
+        return present(alert) == .alertFirstButtonReturn && count > 0
     }
 
     /// What is asked before an MCP server is added: the command or address in full, as it will

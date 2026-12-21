@@ -434,13 +434,23 @@ struct ContentView: View {
         .sheet(isPresented: $store.showRemoteProject) { RemoteProjectSheet().environmentObject(store) }
         .sheet(isPresented: $store.showWelcome) { WelcomeSheet().environmentObject(store) }
         .sheet(item: $store.editingTabID) { TabEditSheet(tabID: $0).environmentObject(store) }
+        .sheet(item: $store.coordinatingID) { id in
+            if let tab = store.tab(id), let group = store.group(containing: id),
+               let access = CoordinatorAccess(tab: tab, group: group) {
+                CoordinatorSheet(tab: tab, group: group, initial: access, activity: store.coordinatorActivityID == id)
+                    .environmentObject(store)
+                    .onDisappear { store.coordinatorActivityID = nil }
+            }
+        }
         .sheet(item: $store.editingGroupID) { GroupEditSheet(groupID: $0).environmentObject(store) }
         .onAppear {
             AppDelegate.openWindow = openWindow
             if Persistence.workspaceEnabled {
                 WorkspaceSettings.shared.layout.prune(groups: store.groups)
                 FlowHub.shared.start()
-                if CommandLine.arguments.contains("--home") || (store.selectedTabID == nil && UserDefaults.standard.object(forKey: Prefs.homeEnabled) as? Bool != false) {
+                if CommandLine.arguments.contains("--hq") {
+                    store.browse(.hq)
+                } else if CommandLine.arguments.contains("--home") || (store.selectedTabID == nil && UserDefaults.standard.object(forKey: Prefs.homeEnabled) as? Bool != false) {
                     store.browse(.workspace)
                 }
                 if CommandLine.arguments.contains("--workflows") { FlowHub.shared.show() }
@@ -786,6 +796,8 @@ extension FocusedValues {
 }
 
 struct AppCommands: Commands {
+    @ObservedObject private var home = HomeState.shared
+    private var hq: Bool { home.shown && home.page == .hq && !store.showStats }
     @ObservedObject var store: Store
     @FocusedValue(\.sendAndAdvance) private var sendAndAdvance
 
@@ -811,7 +823,7 @@ struct AppCommands: Commands {
         }
         CommandGroup(replacing: .saveItem) {
             Button("Close Session") { if let id = store.selectedTabID { store.requestClose(id) } }
-                .keyboardShortcut("w")
+                .keyboardShortcut("w").disabled(hq)
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
         }
@@ -835,7 +847,7 @@ struct AppCommands: Commands {
                 Button("Notes") { store.showPanel(.notes) }.keyboardShortcut("5", modifiers: [.command, .option])
             }
             Button("Terminal Behind Transcript") {
-                guard let id = store.selectedTabID else { return }
+                guard let id = store.foregroundSessionID else { return }
                 if TerminalPeek.shared.tabs.contains(id) { TerminalPeek.shared.hide(id) } else { TerminalPeek.shared.show(id, store: store) }
             }
             .keyboardShortcut("p", modifiers: [.command, .option])
@@ -887,26 +899,28 @@ struct AppCommands: Commands {
             if Persistence.workspaceEnabled {
                 Button("Workflows…") { FlowHub.shared.show() }
                     .keyboardShortcut("w", modifiers: [.command, .option, .shift])
+                Button("Coordinate projects…") { store.coordinatingID = store.selectedTabID }
+                    .disabled(hq || store.selectedGroup?.workflowRoot == nil || store.selectedTab.map { store.provider(of: $0) == .custom } != false)
                 Button("Review Session with Another Agent") {
                     FlowHub.shared.reviewSession(store)
                     FlowHub.shared.show()
-                }.disabled(store.selectedTab == nil || store.selectedGroup?.isRemote == true)
+                }.disabled(hq || store.selectedTab == nil || store.selectedGroup?.isRemote == true)
             }
-            Button("Rename") { store.renamingID = store.selectedTabID }.keyboardShortcut("r")
-            Button("Edit Session…") { store.editingTabID = store.selectedTabID }.keyboardShortcut("i")
-            Button("Restart Session") { if let id = store.selectedTabID { store.restart(id) } }
+            Button("Rename") { store.renamingID = store.selectedTabID }.keyboardShortcut("r").disabled(hq)
+            Button("Edit Session…") { store.editingTabID = store.selectedTabID }.keyboardShortcut("i").disabled(hq)
+            Button("Restart Session") { if let id = store.foregroundSessionID { store.restart(id) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-            Button("Interrupt (Ctrl-C)") { if let id = store.selectedTabID { store.stop(id) } }
+            Button("Interrupt (Ctrl-C)") { if let id = store.foregroundSessionID { store.stop(id) } }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
-            Button("Clear Terminal") { store.selectedTabID.flatMap(store.terminal(ifRunning:))?.clearHistory() }
+            Button("Clear Terminal") { store.foregroundSessionID.flatMap(store.terminal(ifRunning:))?.clearHistory() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
-                .disabled(store.selectedTabID.flatMap(store.terminal(ifRunning:)) == nil)
-            Button("Kill Session") { if let id = store.selectedTabID { store.kill(id) } }
+                .disabled(store.foregroundSessionID.flatMap(store.terminal(ifRunning:)) == nil)
+            Button("Kill Session") { if let id = store.foregroundSessionID { store.kill(id) } }
             if let sendAndAdvance {
                 Button("Send and Go to Next Inbox Item", action: sendAndAdvance)
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
             } else {
-                Button("Start or Continue Session") { if let id = store.selectedTabID { store.start(id) } }
+                Button("Start or Continue Session") { if let id = store.foregroundSessionID { store.start(id) } }
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
             }
             Divider()

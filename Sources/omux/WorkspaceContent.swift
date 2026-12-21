@@ -12,7 +12,9 @@ struct WorkspaceHeader: View {
             if !showSidebar { SidebarControls().padding(.leading, 12) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    if home.page == .workspace {
+                    if home.page == .hq {
+                        Image(systemName: home.page.icon).foregroundStyle(WorkspaceStyle.accent)
+                    } else if home.page == .workspace {
                         HStack(spacing: 7) {
                             WorkspaceMark().frame(width: 25, height: 25)
                             Text("omux").font(.system(size: 18, weight: .bold)).tracking(-0.78)
@@ -39,34 +41,41 @@ struct WorkspaceHeader: View {
                 }
             }
             Spacer(minLength: 0)
-            if home.page == .workspace {
-                Button { home.editingLayout.toggle() } label: {
-                    Image(systemName: home.editingLayout ? "checkmark.circle.fill" : "slider.horizontal.3")
-                }.buttonStyle(IconButtonStyle(size: 26)).foregroundStyle(WorkspaceStyle.muted)
-                    .help(home.editingLayout ? "Finish customizing" : "Customize Home widgets")
-            }
-            Button { home.briefing.toggle() } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
+            if home.page == .hq {
+                HQControls()
+            } else {
+                if home.page == .workspace {
+                    Button { store.browse(.agents) } label: {
+                        Label("Agents", systemImage: WorkspacePage.agents.icon)
+                    }.buttonStyle(.plain).help("All agents")
+                    Button { home.editingLayout.toggle() } label: {
+                        Image(systemName: home.editingLayout ? "checkmark.circle.fill" : "slider.horizontal.3")
+                    }.buttonStyle(IconButtonStyle(size: 26)).foregroundStyle(WorkspaceStyle.muted)
+                        .help(home.editingLayout ? "Finish customizing" : "Customize Home widgets")
+                }
+                Button { home.briefing.toggle() } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles").foregroundStyle(WorkspaceStyle.accent)
+                            Text("Catch me up").fontWeight(.regular).foregroundStyle(WorkspaceStyle.text)
+                        }.fixedSize().padding(.horizontal, 5)
                         Image(systemName: "sparkles").foregroundStyle(WorkspaceStyle.accent)
-                        Text("Catch me up").fontWeight(.regular).foregroundStyle(WorkspaceStyle.text)
-                    }.fixedSize().padding(.horizontal, 5)
-                    Image(systemName: "sparkles").foregroundStyle(WorkspaceStyle.accent)
+                    }
+                }.buttonStyle(.plain).help("Catch me up").popover(isPresented: $home.briefing) {
+                    WorkspaceBrief(project: home.page.global ? nil : project)
                 }
-            }.buttonStyle(.plain).help("Catch me up").popover(isPresented: $home.briefing) {
-                WorkspaceBrief(project: home.page.global ? nil : project)
+                Button {
+                    if let project { store.newTab(in: project.id) } else { store.openFolderPanel() }
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "plus").font(.system(size: 11))
+                            Text(project == nil ? "Open folder" : "New session")
+                        }.fixedSize()
+                        Image(systemName: "plus")
+                    }
+                }.buttonStyle(WorkspaceButton()).help(project.map { "New session in " + $0.name } ?? "Open folder")
             }
-            Button {
-                if let project { store.newTab(in: project.id) } else { store.openFolderPanel() }
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "plus").font(.system(size: 11))
-                        Text(project == nil ? "Open folder" : "New session")
-                    }.fixedSize()
-                    Image(systemName: "plus")
-                }
-            }.buttonStyle(WorkspaceButton()).help(project.map { "New session in " + $0.name } ?? "Open folder")
         }.font(.system(size: 13, weight: .medium)).lineLimit(1).foregroundStyle(WorkspaceStyle.ink)
             .padding(.horizontal, 22).workspaceHeader()
     }
@@ -81,6 +90,7 @@ struct WorkspaceContent: View {
         Group {
             switch home.page {
             case .workspace: HomeView(theme: theme)
+            case .hq: HeadquartersView(theme: theme)
             case .inbox, .agents:
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -189,7 +199,7 @@ struct WorkspaceActivity: View {
     }
 
     var body: some View {
-        let tabs = project.map { g in g.tabs.map { (tab: $0, group: g) } } ?? store.allTabs
+        let tabs = project.map { g in g.tabs.map { (tab: $0, group: g) } } ?? (inbox ? store.inboxTabs : store.allTabs)
         let entries = sessions(tabs)
         let jobs = hub.flows.filter { project == nil || $0.project == project?.id }.flatMap { f in
             f.steps.filter { inbox ? $0.phase.needsDecision : $0.locked }
@@ -340,8 +350,8 @@ private struct WorkspaceSession: View {
                 if let date = rt.lastActivity {
                     Text(date, style: .relative).font(.caption.monospacedDigit()).foregroundStyle(WorkspaceStyle.muted)
                 }
-                if inlineRequests, rt.awaitsPermission, provider == .gemini {
-                    ReviewAction(title: "Open session")
+                if inlineRequests, rt.awaitsPermission {
+                    ReviewAction(title: tab.id == store.headquarters?.tab.id ? "Open HQ" : "Open session")
                 } else if rt.awaitsPermission {
                     PermissionButtons(tabID: tab.id).controlSize(.small)
                 } else if inbox {
@@ -350,7 +360,7 @@ private struct WorkspaceSession: View {
                 else { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(WorkspaceStyle.muted) }
             }
             .background(WorkspaceStyle.hover.opacity(hovering ? 0.55 : 0), in: RoundedRectangle(cornerRadius: 10))
-            .onTapGesture { store.selectedTabID = tab.id }.onHover { hovering = $0 }
+            .onTapGesture { store.showConversation(tab.id) }.onHover { hovering = $0 }
         }
     }
 }
@@ -364,6 +374,9 @@ private struct InboxRequest: View {
         WithRuntime(tab.id) { rt in
             if rt.provider == .gemini, rt.awaitsPermission, let session = store.gemini[tab.id] {
                 GeminiStatusCard(session: session, tabID: tab.id, pending: TranscriptModels.shared.existing(tab.id)?.pendingTool)
+                    .padding(.bottom, 10)
+            } else if rt.awaitsPermission, let provider = rt.provider, provider == .codex || provider == .claude {
+                PermissionCard(tabID: tab.id, provider: provider, pending: TranscriptModels.shared.existing(tab.id)?.pendingTool)
                     .padding(.bottom, 10)
             } else if rt.provider == .codex, !rt.awaitsPermission, let input = codex.question(for: tab.id) {
                 CodexQuestionCard(input: input, tabID: tab.id, source: codex.source(of: input, in: tab.id))

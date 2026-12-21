@@ -54,7 +54,7 @@ struct ComposeBox: View {
     @State private var planning = false
     @State private var templateID: UUID?
     private var workflowProject: TabGroup? {
-        guard Persistence.workspaceEnabled, let group = store.group(containing: tabID), group.workflowRoot != nil else { return nil }
+        guard Persistence.workspaceEnabled, !isHQ, let group = store.group(containing: tabID), group.workflowRoot != nil else { return nil }
         return group
     }
     private var planTemplate: Flow? {
@@ -98,6 +98,7 @@ struct ComposeBox: View {
     static let modes = ["default", "accept edits", "plan", "auto"]
 
     private var isAgent: Bool { provider.isAgent }
+    private var isHQ: Bool { store.headquarters?.tab.id == tabID }
 
     /// The word being typed: the text after the last whitespace.
     private var token: String {
@@ -176,7 +177,7 @@ struct ComposeBox: View {
             draft = ComposeDrafts.text[tabID] ?? ""
             // Only the selected pane's box takes the keyboard; several panes appearing at once
             // would otherwise fight over it and move the selection to the last one.
-            if store.selectedTabID == tabID { focused = true }
+            if store.foregroundSessionID == tabID { focused = true }
             files = machine.map { FileIndex.shared(for: remoteDirectory, host: $0) } ?? FileIndex.shared(for: projectDirectory)
         }
         .onChange(of: store.selectedTabID) { _, id in
@@ -264,7 +265,7 @@ struct ComposeBox: View {
         }
         .onChange(of: waiting) { _, now in
             if now { focused = false }
-            else if store.selectedTabID == tabID { focused = true }
+            else if store.foregroundSessionID == tabID { focused = true }
         }
         .background(Persistence.workspaceEnabled ? WorkspaceStyle.paper : Color.primary.opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(composerBorder, lineWidth: dropping ? 1.5 : 1))
@@ -364,6 +365,7 @@ struct ComposeBox: View {
     }
 
     private var placeholder: String {
+        if isHQ { return "Ask HQ about your projects…" }
         if provider == .custom { return "Type into \(name)…" }
         if Persistence.workspaceEnabled {
             if provider == .shell {
@@ -393,7 +395,7 @@ struct ComposeBox: View {
             }
             if addressed && !Persistence.workspaceEnabled { RecipientChip(tabID: tabID, name: name) }
             if provider == .gemini, let session = store.gemini[tabID] {
-                GeminiControls(session: session) { pick($0, model: "default") }
+                GeminiControls(session: session, canSwitch: !isHQ) { pick($0, model: "default") }
                     .environment(\.chipCompact, marks >= 1)
             } else if provider != .custom { modelChip.environment(\.chipCompact, marks >= 2) }
             Group {
@@ -457,7 +459,7 @@ struct ComposeBox: View {
                     }
                 }
             }
-            if let group = store.group(containing: tabID) {
+            if !isHQ, let group = store.group(containing: tabID) {
                 Button("Add Project Notes", systemImage: "note.text") {
                     Task { @MainActor in
                         guard let document = await NotesDocument.readyPage(for: group), !document.text.isEmpty else {
@@ -476,13 +478,15 @@ struct ComposeBox: View {
                     }
                 }
             }
-            Button("Choose a Working Tree Diff…", systemImage: "plusminus") { store.showPanel(.changes) }
-            Button("Browse Project Files…", systemImage: "folder") { store.showPanel(.files) }
+            if !isHQ {
+                Button("Choose a Working Tree Diff…", systemImage: "plusminus") { store.showPanel(.changes) }
+                Button("Browse Project Files…", systemImage: "folder") { store.showPanel(.files) }
+            }
         } label: {
             Image(systemName: "plus").font(.system(size: 15)).frame(width: 22, height: 24).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Add files, project notes or a diff")
+        .help(isHQ ? "Add files" : "Add files, project notes or a diff")
     }
 
     private var projectDirectory: String {
@@ -558,31 +562,35 @@ struct ComposeBox: View {
                 }
                 Divider()
             }
-            Section {
-                let listed = claudeModels.list + (provider == .claude ? (current.map { claudeModels.list.contains($0) ? [] : [$0] } ?? []) : [])
-                ForEach(listed, id: \.self) { id in
-                    Toggle(isOn: Binding(get: { provider == .claude && (current == id || (id == "default" && current == nil)) }, set: { if $0 { pick(.claude, model: id) } })) {
-                        Text(id == "default" ? "Default" : id)
-                    }
-                }
-            } header: {
-                Label { Text("Claude Code") } icon: { if let image = ProviderLogo.image(for: .claude) { Image(nsImage: image) } }
-            }
-            Section {
-                if codexModels.isEmpty {
-                    Toggle(isOn: Binding(get: { provider == .codex && current == nil }, set: { if $0 { pick(.codex, model: "default") } })) { Text("Default") }
-                    Text("Loading the model list…")
-                } else {
-                    ForEach(codexModels, id: \.id) { model in
-                        Toggle(isOn: Binding(get: { provider == .codex && (current == model.id || (model.isDefault && current == nil)) }, set: { if $0 { pick(.codex, model: model.id) } })) {
-                            Text(model.name)
+            if !isHQ || provider == .claude {
+                Section {
+                    let listed = claudeModels.list + (provider == .claude ? (current.map { claudeModels.list.contains($0) ? [] : [$0] } ?? []) : [])
+                    ForEach(listed, id: \.self) { id in
+                        Toggle(isOn: Binding(get: { provider == .claude && (current == id || (id == "default" && current == nil)) }, set: { if $0 { pick(.claude, model: id) } })) {
+                            Text(id == "default" ? "Default" : id)
                         }
                     }
+                } header: {
+                    Label { Text("Claude Code") } icon: { if let image = ProviderLogo.image(for: .claude) { Image(nsImage: image) } }
                 }
-            } header: {
-                Label { Text("Codex") } icon: { if let image = ProviderLogo.image(for: .codex) { Image(nsImage: image) } }
             }
-            if Persistence.workspaceEnabled && machine == nil {
+            if !isHQ || provider == .codex {
+                Section {
+                    if codexModels.isEmpty {
+                        Toggle(isOn: Binding(get: { provider == .codex && current == nil }, set: { if $0 { pick(.codex, model: "default") } })) { Text("Default") }
+                        Text("Loading the model list…")
+                    } else {
+                        ForEach(codexModels, id: \.id) { model in
+                            Toggle(isOn: Binding(get: { provider == .codex && (current == model.id || (model.isDefault && current == nil)) }, set: { if $0 { pick(.codex, model: model.id) } })) {
+                                Text(model.name)
+                            }
+                        }
+                    }
+                } header: {
+                    Label { Text("Codex") } icon: { if let image = ProviderLogo.image(for: .codex) { Image(nsImage: image) } }
+                }
+            }
+            if Persistence.workspaceEnabled && machine == nil && !isHQ {
                 Section("Gemini") {
                     Button("Gemini CLI default") { pick(.gemini, model: "default") }
                 }
@@ -596,7 +604,7 @@ struct ComposeBox: View {
         .menuIndicator(.hidden)
         .fixedSize()
         // Named here too: in a narrow session the chip is its mark alone.
-        .help(isAgent ? "\(title): agent and model for this session. A model of the other agent switches the session to it." : "Choose an agent and model for this session.")
+        .help(isHQ ? "Choose a model for HQ" : isAgent ? "\(title): agent and model for this session. A model of the other agent switches the session to it." : "Choose an agent and model for this session.")
     }
 
     private static func codexName(_ id: String, in models: [CodexModels.Model]) -> String {
@@ -606,6 +614,10 @@ struct ComposeBox: View {
     /// A model of the session's own agent is set live (Claude Code's /model; Codex resumes its
     /// thread with the model); a model of the other agent switches the session to that agent.
     private func pick(_ agent: SessionProvider, model id: String) {
+        guard !isHQ || agent == provider else {
+            notice = "To change the HQ agent, revoke project access and reconnect with the new agent."
+            return
+        }
         let model: String? = id == "default" ? nil : id
         let runtime = store.runtime[tabID]
         let running = runtime.map { !$0.exited && ($0.statusState != nil || $0.agentConnected) } ?? false

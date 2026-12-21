@@ -1,6 +1,81 @@
 import CryptoKit
 import Foundation
 import OmuxCLIProtocol
+import Security
+
+/// A session token travels through the agent's environment. Coordinator access
+/// additionally requires the real bundled tool, launched by this tab's process.
+/// The kernel supplies this identity on every connection. There is no second
+/// bearer secret in an MCP config, argument, or inherited environment.
+struct CoordinatorPeer {
+    let executable: URL
+    private let requirement: SecRequirement
+
+    /// Pin the CLI signed into this running app's resource seal. Check the seal
+    /// once on the socket queue, before trusting a hash obtained from disk.
+    static func bundled() -> Self? {
+        var app: SecCode?
+        var bundle: SecStaticCode?
+        guard let bin = CommandServer.binDirectory,
+              SecCodeCopySelf([], &app) == errSecSuccess, let app,
+              SecCodeCheckValidity(app, [], nil) == errSecSuccess,
+              SecCodeCopyStaticCode(app, [], &bundle) == errSecSuccess, let bundle,
+              SecStaticCodeCheckValidity(bundle, [], nil) == errSecSuccess else { return nil }
+        return Self(executable: URL(fileURLWithPath: bin + "/omux"))
+    }
+
+    init?(executable: URL) {
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
+              SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+              let digest = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else { return nil }
+        let hash = digest.map { String(format: "%02x", $0) }.joined()
+        guard SecRequirementCreateWithString("cdhash H\"\(hash)\"" as CFString, [], &requirement) == errSecSuccess,
+              let requirement else { return nil }
+        self.executable = executable.resolvingSymlinksInPath()
+        self.requirement = requirement
+    }
+
+    /// Use the connection's audit token, not a PID supplied by a caller or a
+    /// code lookup by PID, which can refer to a different process after exec.
+    func verifiedParent(of socket: Int32) -> pid_t? {
+        var audit = audit_token_t(), pid = pid_t()
+        var size = socklen_t(MemoryLayout.size(ofValue: audit))
+        var pidSize = socklen_t(MemoryLayout.size(ofValue: pid))
+        guard getsockopt(socket, SOL_LOCAL, LOCAL_PEERTOKEN, &audit, &size) == 0,
+              size == MemoryLayout.size(ofValue: audit),
+              getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &pid, &pidSize) == 0,
+              pidSize == MemoryLayout.size(ofValue: pid), let parent = Self.process(pid)?.parent else { return nil }
+        let attributes = [kSecGuestAttributeAudit as String: withUnsafeBytes(of: &audit) { Data($0) }]
+        var guest: SecCode?
+        var image: SecStaticCode?
+        var url: CFURL?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &guest) == errSecSuccess, let guest,
+              SecCodeCheckValidity(guest, [], requirement) == errSecSuccess,
+              SecCodeCopyStaticCode(guest, [], &image) == errSecSuccess, let image,
+              SecCodeCopyPath(image, [], &url) == errSecSuccess, let url,
+              (url as URL).resolvingSymlinksInPath().path == executable.path else { return nil }
+        return parent
+    }
+
+    struct ProcessInfo {
+        let parent: pid_t
+        let name: String
+    }
+
+    static func process(_ pid: pid_t) -> ProcessInfo? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard pid > 1, sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0,
+              info.kp_proc.p_pid == pid, info.kp_eproc.e_ppid > 1 else { return nil }
+        let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return ProcessInfo(parent: info.kp_eproc.e_ppid, name: name)
+    }
+}
 
 /// Serves the `omux` command line tool. The socket lives in a folder only this user can
 /// open, each connection must come from this user, and each request must carry the token
@@ -40,10 +115,22 @@ final class CommandServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
     private let queue = DispatchQueue(label: "omux.cli", qos: .userInitiated)
+    private lazy var coordinatorPeer = CoordinatorPeer.bundled()
+    private let ownsParent: @MainActor (pid_t, UUID) -> Bool
     /// Answers a request whose token checked out. The app's Store, or a stand-in in tests.
     var handler: @MainActor (CLIRequest) -> CLIResponse = { Store.shared.handleCLI($0) }
 
-    init() {}
+    init() {
+        ownsParent = { Store.shared.isCoordinatorParent($0, of: $1) }
+    }
+
+    #if DEBUG
+    /// Exercise the real socket and bundled-helper check without creating a Store.
+    init(testPeer: CoordinatorPeer, ownsParent: @escaping @MainActor (pid_t, UUID) -> Bool) {
+        self.ownsParent = ownsParent
+        self.coordinatorPeer = testPeer
+    }
+    #endif
 
     /// Where the tool is in the app bundle; sessions get it on their PATH.
     static var binDirectory: String? {
@@ -119,6 +206,15 @@ final class CommandServer: @unchecked Sendable {
             if !authenticates(request) {
                 // Decided here, before anything in the app is touched.
                 response = .failure("bad token; run omux inside a session omux started")
+            } else if request.command == "coordinate" {
+                let parent = coordinatorPeer?.verifiedParent(of: client)
+                response = DispatchQueue.main.sync { MainActor.assumeIsolated {
+                    guard let parent, let tab = UUID(uuidString: request.from),
+                          ownsParent(parent, tab) else {
+                        return .failure("Use the bundled omux tool from this session’s shell or agent.")
+                    }
+                    return handler(request)
+                } }
             } else {
                 response = DispatchQueue.main.sync { MainActor.assumeIsolated { handler(request) } }
             }
@@ -160,14 +256,16 @@ final class CommandServer: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: 65536)
         var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let deadline = Date().addingTimeInterval(2)
-        while !data.contains(UInt8(ascii: "\n")) {
+        while true {
             let remaining = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
             guard remaining > 0, poll(&poller, 1, remaining) > 0 else { return nil }
             let n = read(fd, &buffer, buffer.count)
             guard n > 0 else { return nil }
-            data.append(buffer, count: n)
-            guard data.count <= 1 << 20 else { return nil }
+            let end = buffer[..<n].firstIndex(of: 10)
+            let count = end ?? n
+            guard data.count + count <= 1 << 20 else { return nil }
+            data.append(buffer, count: count)
+            if end != nil { return data }
         }
-        return data.prefix(while: { $0 != UInt8(ascii: "\n") })
     }
 }

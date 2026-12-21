@@ -2,6 +2,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension FlowHub {
+    // Either window can remove a workflow while the other still holds an editor binding.
+    func binding(for flow: Flow) -> Binding<Flow> {
+        Binding(get: { self.flows.first { $0.id == flow.id } ?? flow }, set: { value in
+            if let i = self.flows.firstIndex(where: { $0.id == flow.id }) { self.flows[i] = value }
+        })
+    }
+
     func reviewSession(_ store: Store, focus: String = "correctness, security and test coverage") {
         guard let tab = store.selectedTab, let group = store.selectedGroup, !group.isRemote,
               let root = group.directory, let path = store.directory(of: tab) else {
@@ -18,6 +25,32 @@ extension FlowHub {
     }
 }
 
+struct RemoveWorkflowButton: View {
+    let flow: Flow
+    @Binding var removing: Flow?
+
+    var body: some View {
+        Button("Remove workflow…", systemImage: "trash", role: .destructive) { removing = flow }
+            .disabled(!flow.canRemove)
+        if !flow.canRemove {
+            Text(flow.steps.contains { $0.phase == .running } ? "Wait for running tasks to finish" : "Pause the queue first")
+        }
+    }
+}
+
+extension View {
+    // Present from the surrounding view so the alert survives dismissal of the menu.
+    func workflowRemovalAlert(_ removing: Binding<Flow?>) -> some View {
+        let visible = Binding(get: { removing.wrappedValue != nil }, set: { if !$0 { removing.wrappedValue = nil } })
+        return alert("Remove “\(removing.wrappedValue?.name ?? "workflow")”?", isPresented: visible, presenting: removing.wrappedValue) { flow in
+            Button("Remove", role: .destructive) { FlowHub.shared.remove(flow.id, home: .shared) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This removes the workflow, its tasks and saved results from Omux. Project files, Git worktrees and checkpoints stay on disk.")
+        }
+    }
+}
+
 struct FlowWindow: View {
     @EnvironmentObject var store: Store
     @ObservedObject var hub = FlowHub.shared
@@ -25,7 +58,7 @@ struct FlowWindow: View {
     @State private var search = false
     @State private var designing = false
     @State private var sidebar = true
-    @State private var deleting: UUID?
+    @State private var removing: Flow?
     private var projects: [TabGroup] { store.groups.filter { !$0.isRemote && $0.directory != nil } }
     private var project: TabGroup? { projects.first { $0.id == groupID } ?? projects.first }
     @ObservedObject private var systemAppearance = SystemAppearance.shared
@@ -47,8 +80,9 @@ struct FlowWindow: View {
                     HStack { Text(hub.notice).textSelection(.enabled); Spacer(); Button("Dismiss") { hub.notice = "" } }
                         .padding().background(.orange.opacity(0.12))
                 }
-                if let i = hub.flows.firstIndex(where: { $0.id == hub.selected }) {
-                    FlowWorkspace(flow: $hub.flows[i], theme: theme, sidebar: $sidebar, initialStep: hub.selectedStep).id(hub.flows[i].id)
+                if let flow = hub.flows.first(where: { $0.id == hub.selected }) {
+                    FlowWorkspace(flow: hub.binding(for: flow), theme: theme, sidebar: $sidebar,
+                                  removing: $removing, initialStep: hub.selectedStep).id(flow.id)
                 } else {
                     ContentUnavailableView {
                         Label("Start a workflow", systemImage: "point.3.connected.trianglepath.dotted")
@@ -83,10 +117,7 @@ struct FlowWindow: View {
         .sheet(isPresented: $designing) {
             if let project { WorkflowDesignerView(group: project) { hub.add($0) } }
         }
-        .alert("Remove workflow and its results?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { id in
-            Button("Remove", role: .destructive) { hub.selected = nil; hub.flows.removeAll { $0.id == id } }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Git worktrees and checkpoints will remain on disk.") }
+        .workflowRemovalAlert($removing)
     }
     private var workflowList: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -128,7 +159,8 @@ struct FlowWindow: View {
                         }.padding(.vertical, 6)
                     }.listRowInsets(EdgeInsets(top: 1, leading: 14, bottom: 1, trailing: 12)).contextMenu {
                         Button("Duplicate as template") { if let copy = f.template(project: f.project, root: f.root) { hub.add(copy) } }
-                        Button("Remove workflow…") { deleting = f.id }.disabled(f.steps.contains { $0.locked })
+                        Divider()
+                        RemoveWorkflowButton(flow: f, removing: $removing)
                     }
                 }
             }.listStyle(.plain).scrollContentBackground(.hidden)
@@ -159,8 +191,10 @@ struct FlowWorkspace: View {
     @Binding var flow: Flow
     let theme: Theme
     @Binding var sidebar: Bool
+    @Binding var removing: Flow?
     var embeddedPage: WorkspacePage?
     var initialStep: UUID?
+    var newWorkflow: (() -> Void)? = nil
     @EnvironmentObject var store: Store
     @ObservedObject var hub = FlowHub.shared
     @State var mode = "Canvas"
@@ -232,7 +266,10 @@ struct FlowWorkspace: View {
         .alert("Queue all backlog tasks?", isPresented: $confirm) {
             Button("Queue") { flow.setQueued(true) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(flow.queueSummary) }
+        } message: {
+            let count = flow.steps.filter { $0.phase == .backlog && $0.coordinatorOrigin != nil }.count
+            Text(flow.queueSummary + (count == 0 ? "" : "\n\nReview the instructions for tasks added by a coordinator (\(count)) before queuing."))
+        }
     }
     private func revert(_ redo: Bool) {
         if let restored = history.restore(flow, redo: redo) { flow = restored }
@@ -247,14 +284,20 @@ struct FlowWorkspace: View {
                     Menu {
                         ForEach(hub.flows.filter { $0.project == flow.project }) { item in
                             Button(item.name) {
-                                HomeState.shared.workflow[flow.project] = item.id
-                                HomeState.shared.step = nil
+                                store.browse(.workflows, flow: item.id)
                             }
                         }
                         Divider()
-                        Button("All workflows…") { store.browse(.workflows) }
+                        if let newWorkflow { Button("New workflow…", action: newWorkflow) }
+                        Button("All workflows…") { HomeState.shared.showWorkflowList = true }
+                        Divider()
+                        RemoveWorkflowButton(flow: flow, removing: $removing)
                     } label: { Image(systemName: "list.bullet") }
-                    .menuStyle(.borderlessButton).fixedSize().help("Switch workflow")
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Switch workflow").help("Switch workflow")
+                }
+                if let origin = flow.coordinatorOrigin {
+                    Image(systemName: "person.2").foregroundStyle(WorkspaceStyle.accent)
+                        .accessibilityLabel(origin.label).help(origin.label)
                 }
                 TextField("Workflow name", text: $flow.name)
                     .font(.system(size: 15, weight: .semibold)).textFieldStyle(.plain).frame(minWidth: compact ? 42 : 120)
@@ -270,8 +313,8 @@ struct FlowWorkspace: View {
                         .menuStyle(.borderlessButton).fixedSize().help("View and export")
                 } else {
                     HStack(spacing: 2) {
-                        tab("Canvas", "point.3.connected.trianglepath.dotted")
                         tab("Board", "rectangle.split.3x1")
+                        tab("Canvas", "point.3.connected.trianglepath.dotted")
                         tab("Conflicts", "arrow.triangle.merge")
                     }
                     Hairline(vertical: true).frame(height: 16)
@@ -717,6 +760,7 @@ private struct FlowCard: View {
     let theme: Theme
     let choose: () -> Void
     @State private var hover = false
+    private var attribution: FlowCoordinatorChange? { step.coordinatorOrigin ?? step.lastCoordinatorDecision }
     private var detail: String {
         if let waiting { return waiting }
         if step.node.media, !step.runsAgent, !step.files.isEmpty, step.releasesChildren {
@@ -758,13 +802,17 @@ private struct FlowCard: View {
                         FlowThumbnail(root: root, file: file).frame(width: 36, height: 44)
                     }
                     VStack(alignment: .leading, spacing: 3) {
+                        if let attribution {
+                            Text(attribution.label).font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(WorkspaceStyle.accent).lineLimit(1).help(attribution.label)
+                        }
                         if total > 1 || step.node == .loop {
                             Text(step.node == .loop ? "× \(step.count) items" : "\(step.files.count) / \(total) saved")
                                 .font(.caption.monospacedDigit()).foregroundStyle(WorkspaceStyle.accent)
                         }
                         Text(detail)
                             .font(.system(size: 11.5)).foregroundStyle(waiting == nil ? Color.secondary : Palette.needs)
-                            .lineLimit(total > 1 || step.node == .loop ? 2 : 3).lineSpacing(1)
+                            .lineLimit((total > 1 || step.node == .loop ? 2 : 3) - (attribution == nil ? 0 : 1)).lineSpacing(1)
                             .padding(.trailing, !board && step.runsAgent && !step.output.isEmpty ? 14 : 0)
                     }
                 }

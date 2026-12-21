@@ -30,6 +30,24 @@ enum FlowPhase: String, Codable, CaseIterable {
     }
 }
 
+/// Local attribution stays with the workflow, even after a coordinator closes.
+/// Exported templates omit session names and IDs along with other local state.
+struct FlowCoordinatorChange: Codable, Equatable {
+    enum Action: String, Codable { case created, added, held, accepted }
+    let action: Action
+    let session: UUID
+    let name: String
+
+    init(_ action: Action, session: UUID, name: String?) {
+        self.action = action
+        self.session = session
+        let clean = CheckLog.plain(name ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        self.name = clean.isEmpty ? String(session.uuidString.prefix(8)) : String(clean.prefix(80))
+    }
+
+    var label: String { "\(action.rawValue.capitalized) by coordinator \(name)" }
+}
+
 struct FlowStep: Identifiable, Codable, Equatable {
     var id = UUID()
     var name: String
@@ -57,6 +75,8 @@ struct FlowStep: Identifiable, Codable, Equatable {
     var references: [String]?
     var artifacts: [String]?
     var pauseAfterItem: Bool?
+    var coordinatorOrigin: FlowCoordinatorChange?
+    var lastCoordinatorDecision: FlowCoordinatorChange?
     var summary: String {
         // A failed run leads with its reason. The marker in the rest may only be the prompt, echoed.
         if output.hasPrefix("Exit "), let end = output.range(of: "\n\n") { return String(output[..<end.lowerBound].prefix(360)) }
@@ -76,6 +96,8 @@ struct Flow: Identifiable, Codable, Equatable {
     var root: String
     var steps: [FlowStep] = []
     var notes = ""
+    var coordinatorOrigin: FlowCoordinatorChange?
+    var canRemove: Bool { !steps.contains(where: \.locked) }
     func step(_ id: UUID) -> FlowStep? { steps.first { $0.id == id } }
 
     /// One edit of the workflow binding, even when there are many tasks to queue or pause.
@@ -210,7 +232,7 @@ final class FlowOutput: ObservableObject {
 
 @MainActor
 final class FlowHub: ObservableObject {
-    static let shared = FlowHub()
+    static let shared = FlowHub(file: Persistence.directory.appendingPathComponent("Workflows.json"))
     @Published var flows: [Flow] = [] {
         didSet {
             for i in flows.indices where flows[i].steps.contains(where: { $0.node == .approval }) {
@@ -244,7 +266,7 @@ final class FlowHub: ObservableObject {
     @Published var selectedStep: UUID?
     var isKeyWindow: Bool { window?.isKeyWindow == true }
     private var timer: Timer?
-    private let file = Persistence.directory.appendingPathComponent("Workflows.json")
+    private let file: URL
     private var window: NSWindow?
     func show() {
         guard Persistence.workspaceEnabled else { return }
@@ -269,7 +291,8 @@ final class FlowHub: ObservableObject {
         window?.appearance = NSAppearance(named: theme.isLight ? .aqua : .darkAqua)
     }
     private var writable = true
-    private init() {
+    init(file: URL) {
+        self.file = file
         guard Persistence.workspaceEnabled, FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             var saved = try JSONDecoder().decode([Flow].self, from: Data(contentsOf: file))
@@ -313,6 +336,23 @@ final class FlowHub: ObservableObject {
         }
     }
     func add(_ flow: Flow) { flows.append(flow); selected = flow.id }
+
+    func remove(_ id: UUID, home: HomeState) {
+        guard let index = flows.firstIndex(where: { $0.id == id }) else { return }
+        // A task may have been queued in the other window since the confirmation opened.
+        guard flows[index].canRemove else {
+            notice = "Pause the queue and wait for running tasks to finish before removing this workflow."
+            return
+        }
+        let flow = flows.remove(at: index)
+        if selected == id {
+            selectedStep = nil
+            selected = flows.last { $0.project == flow.project }?.id
+        }
+        if home.workflow[flow.project] == id { home.workflow[flow.project] = nil }
+        if let step = home.step, flow.step(step) != nil { home.step = nil }
+    }
+
     func edit(_ id: UUID, _ body: (inout FlowStep) -> Void) {
         for i in flows.indices {
             if let j = flows[i].steps.firstIndex(where: { $0.id == id }) {

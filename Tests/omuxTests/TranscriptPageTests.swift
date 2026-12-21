@@ -487,6 +487,57 @@ final class TranscriptPageTests: XCTestCase {
         XCTAssertTrue(text.contains("data-manage"), "the markup shows as what it is")
     }
 
+    func testMarkdownFileLinksRequestPreviewWithoutNavigating() async throws {
+        let page = try await loadPage()
+        let reply = """
+        - [Watch the revised Short](file:///tmp/short.mp4)
+        - [Listen to the **voiceover**](file:///tmp/voiceover.wav)
+        - [Other take](file://localhost/tmp/Take%20%232%20%2520.mp4)
+        - [Project file](./assets/voice%20sample.wav)
+        - [Edit](/tmp/notes.md#L12)
+        - [Readme](README.md)
+        - [Web](https://example.com/test.mp4)
+        """
+        await page.render(try body(of: [ChatBlock(id: 0, kind: .assistant, text: reply)]))
+        let actions = await page.run("""
+            (() => {
+              const links = [...document.querySelectorAll('#list .assistant a')];
+              return links.map(a => (a.querySelector('strong') || a).dispatchEvent(
+                new MouseEvent('click', { bubbles: true, cancelable: true })) ? 'unhandled' : 'handled').join(' ');
+            })()
+            """)
+        XCTAssertEqual(actions, Array(repeating: "handled", count: 7).joined(separator: " "))
+        let fileHrefs = await page.count("#list a[href^='file:']")
+        XCTAssertEqual(fileHrefs, 0)
+        XCTAssertEqual(page.messages.compactMap { $0["type"] as? String }, Array(repeating: "path", count: 6) + ["open"])
+        XCTAssertEqual(page.messages.compactMap { $0["path"] as? String },
+                       ["/tmp/short.mp4", "/tmp/voiceover.wav", "/tmp/Take #2 %20.mp4",
+                        "./assets/voice sample.wav", "/tmp/notes.md", "README.md"])
+        XCTAssertEqual(page.messages.last?["href"] as? String, "https://example.com/test.mp4")
+    }
+
+    func testConsecutivePlainMediaPathsAreBothTappable() async throws {
+        let page = try await loadPage()
+        let reply = "**/tmp/short.mp4**`/tmp/voice.wav`"
+        await page.render(try body(of: [ChatBlock(id: 0, kind: .assistant, text: reply)]))
+        _ = await page.run("document.querySelectorAll('#list .assistant [data-path]').forEach(link => link.click()); 'clicked'")
+        XCTAssertEqual(page.messages.compactMap { $0["path"] as? String }, ["/tmp/short.mp4", "/tmp/voice.wav"])
+    }
+
+    func testInvalidFileLinksAndOtherSchemesStayPlainText() async throws {
+        let page = try await loadPage()
+        let reply = """
+        [Server](file://another-host/share/shot.mp4) [Network](//example.com/shot.mp4)
+        [Invalid](file:///tmp/bad%00name.mp4) [Script](javascript:alert(1))
+        [Custom](omux://reveal?tab=x) [Inline](data:text/html,hello)
+        """
+        await page.render(try body(of: [ChatBlock(id: 0, kind: .assistant, text: reply)]))
+        let active = await page.count("#list .assistant a, #list [data-path]")
+        XCTAssertEqual(active, 0)
+        let text = await page.run(#"document.querySelector('#list .assistant .body').textContent.trim().replace(/\s+/g, ' ')"#)
+        XCTAssertEqual(text, "Server Network Invalid Script Custom Inline")
+    }
+
     /// The same check must not cost a reply its own markup: emphasis, links, code with its
     /// colours and its Copy button, tables and task lists are what marked writes.
     func testAReplyKeepsItsMarkdown() async throws {

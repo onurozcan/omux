@@ -10,12 +10,28 @@ enum ClaudeScreen {
     static let trustFolder = "trust this folder"
     static let switchModel = "Switch model?"
     static let changeEffort = "Change effort level?"
-    /// The permission prompt's second option, when it is a "don't ask again" rather than a "No".
-    static let allowForSession = ["don't ask again", "allow all"]
+    /// Keep the provider's wording. Option two can be a denial or a
+    /// persistent rule, not necessarily permission for this session.
+    static func extendedChoice(_ lines: [String]) -> String? {
+        let pattern = #"^[\s│]*(❯\s*)?2\.\s+"#
+        guard let row = lines.last(where: { $0.range(of: pattern, options: .regularExpression) != nil }) else { return nil }
+        let text = row.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let lower = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        guard lower.hasPrefix("yes,") || lower.hasPrefix("allow "),
+              lower.contains("don't ask again") || lower.contains("allow all") || lower.contains("this session") else { return nil }
+        return text
+    }
     static let modeHint = "shift+tab"
     /// The footer below the prompt is authoritative. Tips and permission dialogs
     /// often name a different mode in the preceding rows.
     static func permissionMode(_ lines: [String]) -> String? {
+        // Older versions have no mode marker for manual approval.
+        reportedPermissionMode(lines) ?? (showsPrompt(lines) ? "default" : nil)
+    }
+
+    /// Only modes that were positively identified can authorize delegated input.
+    static func reportedPermissionMode(_ lines: [String]) -> String? {
         for raw in lines.reversed() {
             let line = raw.trimmingCharacters(in: .whitespaces).lowercased()
             if line.hasPrefix("────") { break }
@@ -27,8 +43,7 @@ enum ClaudeScreen {
             }
             if line.hasPrefix("? for shortcuts") { return "default" }
         }
-        // Older versions have no mode marker for manual approval.
-        return showsPrompt(lines) ? "default" : nil
+        return nil
     }
     /// Whether the screen shows Claude Code's own prompt box, a `❯` between two rules: it is up
     /// and waiting, with nothing to answer first.
@@ -53,42 +68,32 @@ struct PermissionCard: View {
 
     var body: some View { WithRuntime(tabID) { _ in sessionBody } }
 
-    /// Drawn again whenever this session's live state changes; see `WithRuntime`.
     @ViewBuilder private var sessionBody: some View {
         let approval = codex.approval(for: tabID)
-        let runtime = store.runtime[tabID]
         let detail = approval?.detail
-            ?? runtime?.statusDetail.map { $0.replacingOccurrences(of: #"^approve "#, with: "", options: .regularExpression) }
-            ?? "The agent is waiting for permission"
-        Card(color: Palette.needs, title: "Allow this?", icon: "hand.raised", subtitle: "\(provider == .codex ? "Codex" : "Claude Code") is waiting for your permission") {
-            Text(detail).font(.system(size: 11.5, design: .monospaced)).lineLimit(3).textSelection(.enabled)
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            if let pending, pending.old != nil || pending.new != nil, provider == .claude {
-                DiffPreview(old: pending.old, new: pending.new)
-            }
-            HStack(spacing: 8) {
-                Button("Allow") { store.answerPermission(tabID, allow: true, codexApproval: approval) }.buttonStyle(PromptButtonStyle(.primary))
-                if provider == .claude, secondOptionAllows {
-                    Button("Allow for session") { store.sendKeys("2", to: tabID) }.buttonStyle(PromptButtonStyle())
-                        .help("Claude Code's second option: yes, and don't ask again for this during the session")
+            ?? store.runtime[tabID]?.statusDetail.map { $0.replacingOccurrences(of: #"^approve "#, with: "", options: .regularExpression) }
+            ?? "Review the request in the terminal."
+        let source = approval.flatMap { request in
+            codex.agents[tabID]?.first { $0.id == request.threadID }?.name
+        } ?? provider.label
+        QuestionPanel(tabID: tabID, agent: provider == .codex ? .codex : .claude,
+                      source: source, title: "Permission needed") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(detail).font(.system(size: 12.5, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WorkspaceStyle.well, in: RoundedRectangle(cornerRadius: 8))
+                if let reason = approval?.reason, reason != detail {
+                    Text(reason).foregroundStyle(WorkspaceStyle.muted).textSelection(.enabled)
                 }
-                Button("Deny") { store.answerPermission(tabID, allow: false, codexApproval: approval) }.buttonStyle(PromptButtonStyle(.ghost))
-                if provider == .claude {
-                    Text("or queue a follow-up below").font(.system(size: 11)).foregroundStyle(.secondary)
+                if let pending, pending.old != nil || pending.new != nil, provider == .claude {
+                    DiffPreview(old: pending.old, new: pending.new)
                 }
             }
-            .controlSize(.small)
-            .disabled(approval.map { codex.answering.contains($0) } ?? false)
+        } footer: {
+            PermissionButtons(tabID: tabID, expanded: true)
+                .padding(.horizontal, 14).padding(.bottom, 12)
         }
-    }
-
-    /// Only when the prompt's option 2 really is "don't ask again"; on a two-option prompt it would be "No".
-    private var secondOptionAllows: Bool {
-        let lines = store.screenLines(tabID, count: 24)
-        guard let option = lines.first(where: { $0.range(of: #"^\s*(❯\s*)?2\.\s"#, options: .regularExpression) != nil }) else { return false }
-        return ClaudeScreen.allowForSession.contains { option.localizedCaseInsensitiveContains($0) }
     }
 }
 
@@ -363,7 +368,7 @@ private struct QuestionCard: View {
     /// A partially redrawn or unfamiliar dialog is safe to answer in the terminal.
     private var fallback: some View {
         Button("Answer in terminal") {
-            store.selectedTabID = tabID
+            store.showConversation(tabID)
             TerminalPeek.shared.show(tabID, store: store)
         }.buttonStyle(PromptButtonStyle())
     }

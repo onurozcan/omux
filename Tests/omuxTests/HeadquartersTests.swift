@@ -1,0 +1,120 @@
+import XCTest
+@testable import omux
+
+final class HeadquartersTests: XCTestCase {
+    func testSeparateConversationSurvivesRestoreWithoutProjectOrGrant() throws {
+        let project = TabGroup(name: "Project", directory: "/tmp", tabs: [TabItem(name: "Test")])
+        var hq = Headquarters(agent: .codex)
+        hq.tab.codexThreadID = "saved-thread"
+        let data = try JSONEncoder().encode(Workspace(groups: [project], headquarters: hq))
+        let loaded = try JSONDecoder().decode(Workspace.self, from: data)
+        XCTAssertEqual(loaded.groups, [project])
+        let restored = try XCTUnwrap(loaded.headquarters)
+        XCTAssertEqual(restored.id, hq.id)
+        XCTAssertEqual(restored.tab, hq.tab)
+        XCTAssertEqual(restored.group.sessionView, "transcript")
+        let permissions = try XCTUnwrap(CoordinatorAccess(tab: restored.tab, group: restored.group))
+        XCTAssertTrue(permissions.matches(hq.tab, in: hq.group))
+        XCTAssertEqual(permissions.mode(project), .off)
+    }
+
+    func testHQCannotReuseProjectTabOrInheritLaunchOptions() throws {
+        var hq = Headquarters(agent: .claude)
+        let project = TabGroup(name: "Project", tabs: [hq.tab])
+        XCTAssertFalse(hq.valid(in: [project]))
+        XCTAssertFalse(Headquarters(agent: .shell).valid(in: []))
+        hq.tab.command = "claude --dangerously-skip-permissions"
+        XCTAssertFalse(hq.valid(in: []))
+        hq.tab.command = "claude"
+        hq.tab.directory = "/tmp"
+        let data = try JSONEncoder().encode(Workspace(groups: [], headquarters: hq))
+        XCTAssertNil(try JSONDecoder().decode(Workspace.self, from: data).headquarters)
+    }
+
+    func testHQRequiresAPrivateDirectory() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = root.appendingPathComponent("HQ")
+        defer { try? fm.removeItem(at: root) }
+        try Headquarters.prepareDirectory(at: dir)
+        let link = root.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: dir)
+        XCTAssertThrowsError(try Headquarters.prepareDirectory(at: link))
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        XCTAssertThrowsError(try Headquarters.prepareDirectory(at: dir))
+    }
+
+    @MainActor
+    func testOneWorkflowDestinationRemembersSeparateProjectViews() throws {
+        XCTAssertEqual(WorkspacePage.tools, [.workflows, .notes])
+        XCTAssertTrue(WorkspacePage.hq.global)
+        XCTAssertEqual(WorkspacePage.board.destination, .workflows)
+        XCTAssertEqual(WorkspacePage.canvas.destination, .workflows)
+        let key = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let home = HomeState(defaults: defaults)
+        let first = UUID(), second = UUID(), a = UUID(), b = UUID()
+        home.workflows.visit(.canvas, project: first, flow: a)
+        home.workflows.visit(.board, project: second, flow: b)
+        home.workflows.visit(.workflows, project: first, flow: nil)
+        let reopened = HomeState(defaults: defaults)
+        XCTAssertEqual(reopened.workflows.view(in: first), .canvas)
+        XCTAssertEqual(reopened.workflows.view(in: second), .board)
+        XCTAssertEqual(reopened.workflow, [first: a, second: b])
+        reopened.workflows.visit(.board, project: first, flow: nil)
+        XCTAssertEqual(reopened.workflow[first], a)
+        XCTAssertEqual(reopened.workflows.view(in: first), .board)
+    }
+
+    func testScopeMustBeOfferedByTheExactRequest() throws {
+        func codex(_ offered: [Any]?) throws -> CodexApproval {
+            var params: [String: Any] = ["threadId": "thread", "turnId": "turn", "command": "pwd"]
+            params["availableDecisions"] = offered
+            return try XCTUnwrap(CodexApproval(message: ["id": 1, "method": "item/commandExecution/requestApproval", "params": params]))
+        }
+        let simple = try codex(nil)
+        XCTAssertEqual(simple.decision(.allow), "accept")
+        XCTAssertEqual(simple.decision(.deny), "decline")
+        XCTAssertNil(simple.decision(.other("acceptForSession")))
+        XCTAssertNotEqual(simple, try codex(nil), "A restarted agent may reuse request numbers.")
+        let limited = try codex(["decline", ["acceptWithExecpolicyAmendment": [:]]])
+        XCTAssertFalse(PermissionRequest.codex(limited).allowsOnce)
+        XCTAssertEqual(limited.decision(.deny), "decline")
+        let session = try codex(["accept", "acceptForSession", "decline"])
+        XCTAssertEqual(session.decision(.other("acceptForSession")), "acceptForSession")
+        XCTAssertNil(session.decision(.other("unknown")))
+        XCTAssertEqual(PermissionRequest.codex(session).additional.count, 1)
+        let gemini = GeminiApproval(request: "id", params: ["options": [
+            ["optionId": "all", "name": "Always allow", "kind": "allow_always"],
+            ["optionId": "no", "name": "No", "kind": "reject_once"]
+        ]])
+        XCTAssertFalse(PermissionRequest.gemini(gemini).allowsOnce)
+        XCTAssertEqual(PermissionRequest.gemini(gemini).additional.first?.id, "all")
+        XCTAssertEqual(PermissionRequest.gemini(gemini).denial, "Deny")
+    }
+
+    func testClaudeOptionTwoMayDenyOrSetALastingRule() {
+        let option = "Yes, allow all edits during this session"
+        XCTAssertEqual(ClaudeScreen.extendedChoice(["1. Yes", " ❯ 2. " + option]), option)
+        XCTAssertNil(ClaudeScreen.extendedChoice(["2. " + option, "1. Yes", "2. No"]))
+        XCTAssertNil(ClaudeScreen.extendedChoice(["2. No, don't ask again"]))
+        XCTAssertNil(ClaudeScreen.extendedChoice(["2. Yes, keep planning"]))
+        XCTAssertNil(Store.allowKeys(for: ["❯ Allow always", "  Deny"]))
+        XCTAssertNil(Store.allowKeys(for: ["❯ 1. Allow all edits", "2. No"]))
+        XCTAssertEqual(Store.allowKeys(for: ["1. Yes", "❯ 2. " + option]), "1")
+        XCTAssertEqual(Store.allowKeys(for: ["❯ Yes", "No"]), "\r")
+        XCTAssertEqual(Store.allowKeys(for: ["Yes", "❯ No"]), "y")
+    }
+
+    func testAmbiguousGeminiChoicesRetainEveryID() {
+        let approval = GeminiApproval(request: "test", params: ["options": [
+            ["optionId": "a", "name": "Allow path A", "kind": "allow_once"],
+            ["optionId": "b", "name": "Allow path B", "kind": "allow_once"],
+            ["optionId": "c", "name": "Reject", "kind": "reject_once"]
+        ]])
+        XCTAssertFalse(PermissionRequest.gemini(approval).allowsOnce)
+        XCTAssertEqual(PermissionRequest.gemini(approval).additional.map(\.id), ["a", "b"])
+        XCTAssertEqual(approval.single("reject_once")?.id, "c")
+    }
+}

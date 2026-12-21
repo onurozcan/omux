@@ -35,6 +35,8 @@ final class Store: ObservableObject {
     static let shared = Store()
 
     @Published var groups: [TabGroup]
+    /// A private conversation outside the list of projects and launch-time session restore.
+    @Published private(set) var headquarters: Headquarters?
     /// Sessions explicitly opened in the workspace composer, without changing the project's default view.
     @Published var composerSessions = Set<UUID>()
     private(set) var gemini: [UUID: GeminiSession] = [:]
@@ -80,6 +82,8 @@ final class Store: ObservableObject {
     }
     @Published var renamingID: UUID?
     @Published var editingTabID: UUID?
+    @Published var coordinatingID: UUID?
+    var coordinatorActivityID: UUID?
     @Published var editingGroupID: UUID?
     @Published var showQuickSwitcher = false
     @Published var showConversationSearch = false
@@ -138,6 +142,11 @@ final class Store: ObservableObject {
     private var codexRelaunched: Set<UUID> = []
     private var cancellables = Set<AnyCancellable>()
 
+    #if DEBUG
+    /// An inert workspace for request-handler tests. No restore, observers or auto-resume.
+    init(testing groups: [TabGroup]) { self.groups = groups }
+    #endif
+
     private init() {
         let loaded = Persistence.loadWorkspace()
         let saved = loaded.workspace
@@ -146,6 +155,7 @@ final class Store: ObservableObject {
             groups = [TabGroup(name: "Default", tabs: [TabItem(name: "Session 1")])]
         }
         self.groups = groups
+        headquarters = saved?.headquarters
         let allIDs = Set(groups.flatMap { $0.tabs.map(\.id) })
         if let sel = saved?.selectedTabID, allIDs.contains(sel) {
             selectedTabID = sel
@@ -174,7 +184,7 @@ final class Store: ObservableObject {
 
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.async {
-                if let id = Store.shared.selectedTabID { Store.shared.clearAttention(id) }
+                if let id = Store.shared.foregroundSessionID { Store.shared.clearAttention(id) }
             }
         }
 
@@ -231,11 +241,38 @@ final class Store: ObservableObject {
     }
 
     func tab(_ id: UUID) -> TabItem? {
-        location(of: id).map { groups[$0.group].tabs[$0.tab] }
+        if headquarters?.tab.id == id { return headquarters?.tab }
+        return location(of: id).map { groups[$0.group].tabs[$0.tab] }
     }
 
     func group(containing tabID: UUID) -> TabGroup? {
-        location(of: tabID).map { groups[$0.group] }
+        if headquarters?.tab.id == tabID { return headquarters?.group }
+        return location(of: tabID).map { groups[$0.group] }
+    }
+
+    var viewingHQ: Bool { HomeState.shared.shown && HomeState.shared.page == .hq && !showStats }
+    var foregroundSessionID: UUID? { viewingHQ ? headquarters?.tab.id : selectedTabID }
+
+    func showConversation(_ id: UUID) {
+        if headquarters?.tab.id == id { browse(.hq) }
+        else { selectedTabID = id }
+    }
+
+    func configureHQ(_ proposed: Headquarters, access: CoordinatorAccess) throws {
+        if let old = headquarters {
+            guard CoordinatorHub.shared.state.access[old.tab.id] == nil,
+                  terminal(ifRunning: old.tab.id) == nil else { throw CocoaError(.fileWriteNoPermission) }
+        }
+        guard proposed.valid(in: groups), access.matches(proposed.tab, in: proposed.group) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try CoordinatorHub.shared.configure(proposed.tab.id, access)
+        headquarters = proposed
+        save()
+    }
+
+    func focusHQ() {
+        if let id = headquarters?.tab.id { clearAttention(id) }
     }
 
     var selectedTab: TabItem? { selectedTabID.flatMap(tab) }
@@ -463,7 +500,7 @@ final class Store: ObservableObject {
     }
 
     @discardableResult
-    private func makeTerminal(tab: TabItem, group: TabGroup, command: String? = nil) -> TermView {
+    private func makeTerminal(tab: TabItem, group: TabGroup, command: String? = nil, fresh: Bool = false) -> TermView {
         let view = TermView(tabID: tab.id)
         terminals[tab.id] = view
         // A replaced view (restart) still reports its exit; only the current one may update the tab.
@@ -471,11 +508,11 @@ final class Store: ObservableObject {
             guard let self, let view, self.terminals[tab.id] === view else { return }
             self.handle(event, for: tab.id)
         }
-        launch(view, tab: tab, group: group, command: command)
+        launch(view, tab: tab, group: group, command: command, fresh: fresh)
         return view
     }
 
-    private func launch(_ view: TermView, tab: TabItem, group: TabGroup, command: String?) {
+    private func launch(_ view: TermView, tab: TabItem, group: TabGroup, command: String?, fresh: Bool) {
         if let host = group.host, group.isRemote { launchRemote(view, tab: tab, group: group, host: host, command: command); return }
         let home = NSHomeDirectory()
         var dir = ((tab.directory ?? group.directory) as NSString?)?.expandingTildeInPath ?? home
@@ -544,8 +581,8 @@ final class Store: ObservableObject {
                 view.send(txt: Self.geminiSetup(command, token: token) + "\n")
             } else if selectedTabID == tab.id { prepareGemini(tab.id) }
         } else if provider == .codex, command == nil {
-            startCodex(view, tab: tab, cwd: dir)
-        } else if let command = command ?? startupCommand(tab: tab, group: group), !command.isEmpty {
+            startCodex(view, tab: tab, cwd: dir, fresh: fresh)
+        } else if let command = command ?? startupCommand(tab: tab, group: group, fresh: fresh), !command.isEmpty {
             let token = UUID()
             pendingCommands[tab.id] = token
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -647,7 +684,7 @@ final class Store: ObservableObject {
         let session = GeminiSession(folder: folder, sessionID: tab.geminiSessionID, model: preferred, transcript: model)
         session.sharedServers = { [weak self] in
             guard let project = self?.group(containing: id) else { return [] }
-            return SharedMCP.shared.granted(to: .gemini, in: project)
+            return self?.sessionServers(for: id, provider: .gemini, group: project) ?? []
         }
         session.onStatus = { [weak self, weak session] state, text in
             guard let self, let session, self.gemini[id] === session else { return }
@@ -690,19 +727,23 @@ final class Store: ObservableObject {
     /// Keep interactive sign-in in Gemini CLI, away from transcript storage.
     func openGeminiCLI(for id: UUID) {
         guard usesGemini(id), let group = group(containing: id) else { return }
+        if headquarters?.tab.id == id {
+            Self.showError("Connect Gemini", "Sign in with the gemini command in a separate terminal, then return to HQ and click Retry.")
+            return
+        }
         var tab = TabItem(name: "Gemini CLI", directory: configurationFolder(id), command: "")
         tab.provider = .shell
         addSession(tab, to: group.id, setup: "gemini")
         TerminalPeek.shared.show(tab.id, store: self)
     }
 
-    private func startCodex(_ view: TermView, tab: TabItem, cwd: String) {
+    private func startCodex(_ view: TermView, tab: TabItem, cwd: String, fresh: Bool = false) {
         guard codexStarts[tab.id] == nil else { return }
         let host = group(containing: tab.id).flatMap { $0.isRemote ? $0.host : nil }
         update(tab.id) { $0.busy = true; $0.statusState = .working; $0.statusDetail = "Connecting to Codex…" }
         // As for Claude Code: ▶ in a shell continues what the folder has, and so does any session
         // without a conversation when Settings say so. One that another session holds stays with it.
-        let continues = codexContinues.remove(tab.id) != nil || UserDefaults.standard.string(forKey: Prefs.startWithoutHistory) == "continue"
+        let continues = !fresh && (codexContinues.remove(tab.id) != nil || UserDefaults.standard.string(forKey: Prefs.startWithoutHistory) == "continue")
         let taken = Set(groups.flatMap(\.tabs).filter { $0.id != tab.id }.compactMap(\.codexThreadID))
         codexStarts[tab.id] = Task { [weak self, weak view] in
             defer {
@@ -713,7 +754,7 @@ final class Store: ObservableObject {
                 var cwd = cwd
                 // Codex wants the folder's real path: on another machine, "~" is worked out there.
                 if let host, let resolved = try? await RemoteMachines.folders(on: host, in: cwd).get().path { cwd = resolved }
-                let shared = Persistence.workspaceEnabled && host == nil ? self?.group(containing: tab.id).map { SharedMCP.shared.granted(to: .codex, in: $0) } : nil
+                let shared = Persistence.workspaceEnabled && host == nil ? self?.group(containing: tab.id).flatMap { self?.sessionServers(for: tab.id, provider: .codex, group: $0) } : nil
                 let launch = try await CodexManager.shared.prepare(tabID: tab.id, threadID: tab.codexThreadID, cwd: cwd, name: tab.name, model: choice.model, effort: choice.effort, host: host,
                                                                            continuing: continues, taken: taken, sharedServers: shared ?? [])
                 try Task.checkCancellation()
@@ -780,6 +821,16 @@ final class Store: ObservableObject {
     /// Force-kills the session's whole process tree; the tab shows as exited.
     func kill(_ id: UUID) {
         closeAgent(id)
+        if headquarters?.tab.id == id {
+            TerminalPeek.shared.hide(id)
+            clearAttention(id)
+            if let view = terminals.removeValue(forKey: id) {
+                killTree(view)
+                view.removeFromSuperview()
+            }
+            update(id) { $0 = TabRuntime(exited: true) }
+            return
+        }
         guard let view = terminals[id] else { return }
         killTree(view)
         update(id) { $0.exited = true; $0.statusState = nil; $0.busy = false; $0.agentConnected = false }
@@ -892,38 +943,57 @@ final class Store: ObservableObject {
         terminals[id]?.terminalInputStateSnapshot()?.bracketedPasteMode == true
     }
 
-    /// Answers Claude Code's permission prompt: "1" picks its "Yes" wherever the highlight is
-    /// (Return would take the highlighted row, e.g. "allow all edits during this session"),
-    /// Escape is its "No, and tell Claude what to do differently".
-    /// For Codex, `codexApproval` is the request the buttons showed.
-    func answerPermission(_ id: UUID, allow: Bool, codexApproval: CodexApproval? = nil, geminiApproval: UUID? = nil) {
-        if usesGemini(id) {
-            guard let session = gemini[id], let token = geminiApproval, let request = session.approvals.first, token == request.id else { return }
-            let choice = request.options.first { $0.kind == (allow ? "allow_once" : "reject_once") }
-            if !allow || choice != nil { session.answer(token, option: choice?.id) }
-            return
-        }
-        if runtime[id]?.provider == .codex {
-            guard let codexApproval else { return }
+    /// Use the exact request which supplied the visible buttons. An agent may
+    /// advance, disconnect or switch providers while a menu is open.
+    func answerPermission(_ id: UUID, request: PermissionRequest, choice: PermissionChoice) {
+        guard let rt = runtime[id], !rt.exited, rt.awaitsPermission else { return }
+        switch request {
+        case let .gemini(approval):
+            guard rt.provider == .gemini, let session = gemini[id] else { return }
+            switch choice {
+            case .allow, .deny:
+                let option = approval.single(choice == .allow ? "allow_once" : "reject_once")
+                if choice == .deny || option != nil { session.answer(approval.id, option: option?.id) }
+            case .other(let option): session.answer(approval.id, option: option)
+            }
+        case let .codex(approval):
+            guard rt.provider == .codex else { return }
             Task {
-                do { try await CodexManager.shared.answer(codexApproval, tabID: id, allow: allow) }
+                do { try await CodexManager.shared.answer(approval, tabID: id, choice: choice) }
                 catch { Self.showError("Couldn't answer Codex", error.localizedDescription) }
             }
-            return
+        case let .claude(detail, stamp, once, extended):
+            guard rt.provider == .claude, rt.statusDetail == detail, rt.lastActivity == stamp,
+                  let view = terminals[id] else { return }
+            let lines = view.lastLines(24)
+            switch choice {
+            case .allow:
+                guard let once, Self.allowKeys(for: lines) == once else { return }
+                view.send(txt: once)
+            case .deny: view.send(txt: "\u{1b}")
+            case .other(let text):
+                guard text == extended, text == ClaudeScreen.extendedChoice(lines) else { return }
+                view.send(txt: "2")
+            }
         }
-        guard let view = terminals[id], runtime[id]?.awaitsPermission == true else { return }
-        view.send(txt: allow ? Self.allowKeys(for: view.lastLines(24)) : "\u{1b}")
     }
 
-    /// The keys that pick "Yes" on the permission prompt on screen. Most prompts number their
-    /// options and take "1"; one that lists a bare Yes and No (publishing an artifact) ignores
-    /// digits and takes Return on the highlighted row, or "y".
-    nonisolated static func allowKeys(for lines: [String]) -> String {
-        let numbered = lines.contains { $0.range(of: #"^[\s│]*(❯\s*)?1\.\s"#, options: .regularExpression) != nil }
-        if numbered { return "1" }
-        let highlighted = lines.last { $0.range(of: #"^[\s│]*❯\s*\S"#, options: .regularExpression) != nil }
-        if let highlighted, highlighted.range(of: #"\b(yes|allow)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return "\r" }
-        return "y"
+    /// Never choose a highlighted rule such as "Always allow" for a one-time approval.
+    /// Leave unfamiliar prompts in the terminal for the user to review.
+    nonisolated static func allowKeys(for lines: [String]) -> String? {
+        let first = #"^[\s│]*(❯\s*)?1\.\s+"#
+        let plain = #"^[\s│]*(❯\s*)?(yes|allow)( once)?[\s│]*$"#
+        for line in lines.reversed() {
+            if line.range(of: first, options: .regularExpression) != nil {
+                let choice = line.replacingOccurrences(of: first, with: "", options: .regularExpression)
+                return choice.range(of: plain, options: [.regularExpression, .caseInsensitive]) == nil ? nil : "1"
+            }
+            if line.range(of: plain, options: [.regularExpression, .caseInsensitive]) != nil {
+                return line.contains("❯") ? "\r" : "y"
+            }
+            if line.range(of: #"^[\s│]*❯\s*(allow|yes|always)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
+        }
+        return nil
     }
 
     /// Keep the latest measurement even on Home and Statistics. A shortcut can leave
@@ -978,6 +1048,7 @@ final class Store: ObservableObject {
     }
 
     private func selectAgentSession(_ tabID: UUID) -> Bool {
+        guard headquarters?.tab.id != tabID else { return false }
         guard let group = group(containing: tabID) else { return false }
         openGeminiAgent = nil
         if selectedTabID != tabID || HomeState.shared.shown { selectedTabID = tabID }
@@ -1046,7 +1117,7 @@ final class Store: ObservableObject {
     /// mail address, is the system's to open, and so is every link when Settings says so.
     func openLink(_ url: URL, in id: UUID?) {
         guard UserDefaults.standard.string(forKey: Prefs.openLinksIn) != "system",
-              let id = id ?? selectedTabID, TermView.webURL(from: url.absoluteString) != nil else {
+              let id = id ?? selectedTabID, headquarters?.tab.id != id, TermView.webURL(from: url.absoluteString) != nil else {
             NSWorkspace.shared.open(url)
             return
         }
@@ -1259,6 +1330,16 @@ final class Store: ObservableObject {
         }
     }
 
+    /// A background agent or a prompt left in scrollback must never authorize
+    /// input to the shell. Require a live Claude record for the PTY foreground job.
+    func foregroundClaude(_ id: UUID) -> pid_t? {
+        guard let view = terminals[id], runtime[id]?.exited == false else { return nil }
+        let pid = tcgetpgrp(view.process.childfd)
+        guard pid > 0, pid != view.process.shellPid else { return nil }
+        let file = Self.claudePidFile(pid, configDirectory: claudeConfigDirectory(of: pid), home: NSHomeDirectory())
+        return Self.claudeSessionID(pidFile: file) == nil ? nil : pid
+    }
+
     /// The CLAUDE_CONFIG_DIR each process was started with, "" for none, by pid and start time:
     /// read once per process, since the sessions are looked up many times a minute.
     private var claudeConfigDirectories: [String: String] = [:]
@@ -1349,6 +1430,10 @@ final class Store: ObservableObject {
 
     /// ▶: brings the session forward, so what it starts is what you're looking at, and starts it.
     func start(_ id: UUID) {
+        if headquarters?.tab.id == id {
+            if terminal(ifRunning: id) == nil { restart(id) }
+            return
+        }
         guard location(of: id) != nil, pendingCommands[id] == nil else { return }
         selectedTabID = id
         if let view = terminals[id] { view.window?.makeFirstResponder(view) }
@@ -1357,7 +1442,11 @@ final class Store: ObservableObject {
 
     /// Starts the selected provider in an idle shell or resumes its exact saved chat, leaving
     /// the selection alone.
-    private func launch(_ id: UUID) {
+    func launch(_ id: UUID) {
+        if headquarters?.tab.id == id {
+            if !isStarting(id), !shellHasChild(id), !usesGemini(id) { restart(id) }
+            return
+        }
         // Claude Code updates itself in place: a start is a good moment to learn its new models.
         ClaudeModels.shared.refresh()
         guard let loc = location(of: id), pendingCommands[id] == nil else { return }
@@ -1425,7 +1514,7 @@ final class Store: ObservableObject {
 
     /// Resolves the tab's command and, for `claude`, pins it to the tab's session id so the
     /// conversation resumes on relaunch.
-    func startupCommand(tab: TabItem, group: TabGroup) -> String? {
+    func startupCommand(tab: TabItem, group: TabGroup, fresh: Bool = false) -> String? {
         let raw = (tab.command ?? group.command ?? "").trimmingCharacters(in: .whitespaces)
         if tab.resolvedProvider(in: group) == .shell { return nil }
         guard !raw.isEmpty else { return nil }
@@ -1434,7 +1523,7 @@ final class Store: ObservableObject {
         let session = tab.claudeSessionID.uuidString.lowercased()
         let exists = Self.claudeSessionExists(session)
         // No saved conversation: start fresh, or pick up the folder's latest if Settings say so.
-        let continueLatest = !exists && UserDefaults.standard.string(forKey: Prefs.startWithoutHistory) == "continue"
+        let continueLatest = !fresh && !exists && UserDefaults.standard.string(forKey: Prefs.startWithoutHistory) == "continue"
         var command = SessionProvider.claudeCommand(raw, sessionID: tab.claudeSessionID, conversationExists: exists, continueLatest: continueLatest)
         // The session's own model and effort, else the project's, unless the command names its own.
         if let model = (tab.model ?? group.model)?.trimmingCharacters(in: .whitespaces), !model.isEmpty, model != "default", !raw.contains("--model") {
@@ -1446,12 +1535,14 @@ final class Store: ObservableObject {
         if tab.skipsPermissions(in: group) { command += " --dangerously-skip-permissions" }
         if Persistence.workspaceEnabled, !group.isRemote, !raw.contains("--strict-mcp-config") {
             do {
-                if let argument = try SharedMCP.shared.claudeArgument(tab: tab.id, group: group) { command += " " + argument }
+                let servers = sessionServers(for: tab.id, provider: .claude, group: group)
+                if let argument = try SharedMCP.shared.claudeArgument(tab: tab.id, group: group, servers: servers) { command += " " + argument }
+                return SharedMCPServer.guardClaudeTokens(headquarters?.tab.id == tab.id ? command : Self.bypassIfEnabled(command), servers: servers)
             } catch {
                 Notices.shared.post("Shared MCP unavailable", detail: error.localizedDescription, isError: true)
             }
         }
-        return Self.bypassIfEnabled(command)
+        return headquarters?.tab.id == tab.id ? command : Self.bypassIfEnabled(command)
     }
 
     /// Adds bypass permissions mode to a Claude Code command when Settings ask for it.
@@ -1768,7 +1859,10 @@ final class Store: ObservableObject {
             if resolved { $0.needsAttention = false }
             if state == .blocked || state == .done, !isWatching(id) { $0.needsAttention = true }
         }
-        if state != previous { notifyStatusChange(id) }
+        if state != previous {
+            CoordinatorHub.shared.record(id, status: state, interrupted: kind == "interrupted")
+            notifyStatusChange(id)
+        }
     }
 
     /// Notifies when a session you aren't looking at starts waiting on you, or finishes.
@@ -1796,11 +1890,11 @@ final class Store: ObservableObject {
         guard tab(id) != nil else { return }
         AppDelegate.openWindow?(id: "main")
         NSApp.activate()
-        selectedTabID = id
+        showConversation(id)
     }
 
     private func isWatching(_ id: UUID) -> Bool {
-        selectedTabID == id && NSApp.isActive && NSApp.keyWindow != nil
+        foregroundSessionID == id && NSApp.isActive && NSApp.keyWindow != nil
     }
 
     /// Flags a session for something that happened outside its terminal, like its pull
@@ -1855,7 +1949,7 @@ final class Store: ObservableObject {
 
     /// Adds a ready-made session to a project and starts it. `setup` runs once before the
     /// session's command, which only starts if it succeeds.
-    func addSession(_ tab: TabItem, to groupID: UUID, setup: String? = nil, select: Bool = true) {
+    func addSession(_ tab: TabItem, to groupID: UUID, setup: String? = nil, select: Bool = true, fresh: Bool = false) {
         guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
         groups[gi].tabs.append(tab)
         groups[gi].isCollapsed = false
@@ -1868,7 +1962,7 @@ final class Store: ObservableObject {
                 command = Self.afterSetup(setup, startupCommand(tab: tab, group: groups[gi]))
             }
         }
-        makeTerminal(tab: tab, group: groups[gi], command: command)
+        makeTerminal(tab: tab, group: groups[gi], command: command, fresh: fresh)
         if select { selectedTabID = tab.id }
     }
 
@@ -1912,6 +2006,7 @@ final class Store: ObservableObject {
         let wasOnCanvas = layout(near: id)?.contains(id) == true
         removeFromSplit(id)
         let nextPane = wasOnCanvas ? layout(near: id)?.ids.first : nil
+        CoordinatorHub.shared.forget(id)
         cliChildren[id] = nil
         for key in cliChildren.keys { cliChildren[key]?.remove(id) }
         Notifier.shared.clear(tabID: id)
@@ -1934,6 +2029,12 @@ final class Store: ObservableObject {
     /// conversation on the session, so coming back to one resumes where it left off; the hand-off
     /// the compose box sends carries what happened meanwhile.
     func switchProvider(_ id: UUID, to provider: SessionProvider, model: String?) {
+        if let hq = headquarters, hq.tab.id == id {
+            guard provider == hq.tab.provider else { return }
+            updateTab(id) { $0.model = model }
+            restart(id)
+            return
+        }
         guard location(of: id) != nil, provider.isAgent, provider != .gemini || (Persistence.workspaceEnabled && group(containing: id)?.isRemote == false) else { return }
         updateTab(id) {
             $0.provider = provider
@@ -1956,6 +2057,19 @@ final class Store: ObservableObject {
     }
 
     func restart(_ id: UUID) {
+        if let hq = headquarters, hq.tab.id == id {
+            guard let access = CoordinatorHub.shared.access(id, in: self),
+                  groups.contains(where: { access.mode($0) != .off }) else { return }
+            do { try Headquarters.prepareDirectory() }
+            catch { Self.showError("Couldn’t start HQ", error.localizedDescription); return }
+            closeAgent(id)
+            if let old = terminals.removeValue(forKey: id) { killTree(old); old.removeFromSuperview() }
+            TerminalPeek.shared.hide(id)
+            makeTerminal(tab: hq.tab, group: hq.group, fresh: true)
+            if usesGemini(id) { prepareGemini(id) }
+            objectWillChange.send()
+            return
+        }
         closeAgent(id)
         guard let loc = location(of: id) else { return }
         if let view = terminals.removeValue(forKey: id) {
@@ -1978,6 +2092,12 @@ final class Store: ObservableObject {
     }
 
     func updateTab(_ id: UUID, _ mutate: (inout TabItem) -> Void) {
+        if var hq = headquarters, hq.tab.id == id {
+            mutate(&hq.tab)
+            headquarters = hq
+            save()
+            return
+        }
         guard let loc = location(of: id) else { return }
         mutate(&groups[loc.group].tabs[loc.tab])
     }
@@ -2187,7 +2307,8 @@ final class Store: ObservableObject {
 
     private func save() {
         Persistence.save(Workspace(groups: groups, selectedTabID: selectedTabID,
-                                   layouts: Dictionary(uniqueKeysWithValues: layouts.map { ($0.key.uuidString, $0.value) })))
+                                   layouts: Dictionary(uniqueKeysWithValues: layouts.map { ($0.key.uuidString, $0.value) }),
+                                   headquarters: headquarters))
     }
 
     func applyAppearance() {
