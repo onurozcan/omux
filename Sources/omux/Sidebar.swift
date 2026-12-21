@@ -184,6 +184,8 @@ struct Sidebar: View {
 
     @ViewBuilder
     private func listColumn(all: [SidebarRow], skipped: Int, shown: [SidebarRow]) -> some View {
+        let projectColumn = Persistence.workspaceEnabled && rail
+        let sessionInsets = projectColumn ? ProjectSidebarLayout.insets() : nil
         VStack(spacing: 0) {
             if !Persistence.workspaceEnabled {
                 // Traffic lights occupy the top-left; actions sit on the right.
@@ -221,7 +223,7 @@ struct Sidebar: View {
             List {
                 if Persistence.workspaceEnabled {
                     WorkspaceNavigation(group: shownGroup, rail: rail)
-                        .listRowInsets(EdgeInsets(top: 3, leading: 9, bottom: 2, trailing: 9))
+                        .listRowInsets(ProjectSidebarLayout.insets(bottom: 2))
                         .listRowSeparator(.hidden)
                 }
                 ForEach(shown) { row in
@@ -231,28 +233,35 @@ struct Sidebar: View {
                             .selectionDisabled()
                             .listRowSeparator(.hidden)
                     case .tab(let tab, let groupID):
-                        SoftRow(selected: store.selectedTabID == tab.id && !home.shown) { store.selectedTabID = tab.id } content: { TabRow(tab: tab).padding(.leading, rail ? 2 : 8) }
+                        SoftRow(selected: store.selectedTabID == tab.id && !home.shown) { store.selectedTabID = tab.id } content: {
+                            TabRow(tab: tab, projectColumn: projectColumn)
+                                .padding(.leading, projectColumn ? ProjectSidebarLayout.padding : rail ? 2 : 8)
+                        }
+                            .listRowInsets(sessionInsets)
                             .contextMenu { TabMenu(tab: tab, groupID: groupID) }
                             // Dragged onto a terminal's edge, the session is shown there in a pane.
                             // (itemProvider keeps the List's own drag, so reordering and clicks still work.)
                             .itemProvider { NSItemProvider(object: tab.id.uuidString as NSString) }
                     case .nested(let tab, let groupID):
                         SoftRow(selected: store.selectedTabID == tab.id && !home.shown) { store.selectedTabID = tab.id } content: {
-                            TabRow(tab: tab)
-                                .padding(.leading, 20)
+                            TabRow(tab: tab, projectColumn: projectColumn)
+                                .padding(.leading, projectColumn ? ProjectSidebarLayout.label : 20)
                                 .overlay(alignment: .leading) {
-                                    Rectangle().fill(.primary.opacity(0.12)).frame(width: 1).padding(.leading, 12)
+                                    Rectangle().fill(.primary.opacity(0.12)).frame(width: 1)
+                                        .padding(.leading, projectColumn ? ProjectSidebarLayout.padding + ProjectSidebarLayout.icon / 2 : 12)
                                 }
                         }
+                            .listRowInsets(sessionInsets)
                             .contextMenu { TabMenu(tab: tab, groupID: groupID) }
                             .itemProvider { NSItemProvider(object: tab.id.uuidString as NSString) }
                     case .shells(let groupID, let tabs, let expanded):
-                        StackRow(title: "Idle shells", count: tabs.count, expanded: expanded) {
+                        StackRow(title: "Idle shells", count: tabs.count, expanded: expanded, projectColumn: projectColumn) {
                             if expanded { expandedShells.remove(groupID) } else { expandedShells.insert(groupID) }
                         }
                         .selectionDisabled()
                         .listRowSeparator(.hidden)
-                        .padding(.leading, 4)
+                        .padding(.leading, projectColumn ? ProjectSidebarLayout.padding : 4)
+                        .listRowInsets(sessionInsets)
                         .help(tabs.map(\.name).joined(separator: ", "))
                         .contextMenu {
                             Button(expanded ? "Stack idle shells" : "Show idle shells") {
@@ -274,6 +283,7 @@ struct Sidebar: View {
                 .onMove { from, to in store.moveRows(all, from: IndexSet(from.map { $0 + skipped }), to: to + skipped) }
                 if Persistence.workspaceEnabled, rail, let group = shownGroup {
                     WorkspaceSessionLinks(group: group, archive: true)
+                        .listRowInsets(ProjectSidebarLayout.insets())
                         .listRowSeparator(.hidden)
                 }
             }
@@ -311,14 +321,15 @@ struct StackRow: View {
     let title: String
     let count: Int
     let expanded: Bool
+    var projectColumn = false
     let toggle: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: projectColumn ? ProjectSidebarLayout.gap : 8) {
             Image(systemName: expanded ? "chevron.down" : "chevron.right")
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(.tertiary)
-                .frame(width: 8)
+                .frame(width: projectColumn ? ProjectSidebarLayout.icon : 8)
             Text(title).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 4)
             CountBadge(count: count)
@@ -353,6 +364,7 @@ struct TabRow: View {
     @ObservedObject private var pulls = PullRequestMonitor.shared
     @ObservedObject private var diffStats = DiffStatMonitor.shared
     let tab: TabItem
+    var projectColumn = false
     @State private var pointerOver = false
     @Environment(\.hoverBlocked) private var hoverBlocked
     /// Under the pointer, and nothing lying over the row.
@@ -374,7 +386,7 @@ struct TabRow: View {
     @ViewBuilder private var sessionBody: some View {
         let rt = store.runtime[tab.id] ?? TabRuntime()
         // Top-aligned so the dot stays beside the name when agent rows or buttons follow.
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: projectColumn ? 0 : 8) {
             // The status dot turns into a close button on hover, as in Safari's tabs.
             ZStack {
                 if hovering {
@@ -393,7 +405,8 @@ struct TabRow: View {
                     }
                 }
             }
-            .frame(width: 10, height: 18)
+            .frame(width: projectColumn ? ProjectSidebarLayout.icon : 10, height: 18)
+            .padding(.trailing, projectColumn ? ProjectSidebarLayout.gap : 0)
             VStack(alignment: .leading, spacing: 1) {
                 if store.renamingID == tab.id {
                     RenameField(initial: tab.name) { store.rename(tab.id, to: $0) }
@@ -448,6 +461,7 @@ struct TabRow: View {
             Spacer(minLength: 4)
             if rt.awaitsPermission {
                 PermissionButtons(tabID: tab.id, presentation: .sidebar)
+                    .padding(.trailing, projectColumn ? 2 : 0)
             }
             // Centred on the name line, like the status dot, whatever follows below the name.
             ZStack {
@@ -470,6 +484,7 @@ struct TabRow: View {
             // Reserve the hover action so Review never shifts under the pointer.
             .frame(width: rt.awaitsPermission ? 18 : nil, height: 18)
         }
+        .padding(.trailing, projectColumn ? ProjectSidebarLayout.padding : 0)
         .buttonStyle(.plain)
         .opacity(rt.exited && !hovering ? 0.55 : 1)
         .padding(.vertical, compact ? 0 : 3)

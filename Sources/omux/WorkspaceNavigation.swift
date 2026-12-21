@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// Navigation, section labels and sessions share one icon and text column.
+/// The plain list already reserves the outer gutter around the rows.
+enum ProjectSidebarLayout {
+    static let padding: CGFloat = 8
+    static let icon: CGFloat = 16
+    static let gap: CGFloat = 6
+    static let action: CGFloat = 24
+    static let label = padding + icon + gap
+
+    static func insets(top: CGFloat = 3, bottom: CGFloat = 3) -> EdgeInsets {
+        EdgeInsets(top: top, leading: 0, bottom: bottom, trailing: 0)
+    }
+}
+
 struct SessionOrganization: View {
     @ObservedObject private var settings = WorkspaceSettings.shared
     let tab: TabItem
@@ -25,18 +39,19 @@ private struct SidebarSection: View {
             Button {
                 if !settings.layout.collapsed.insert(title).inserted { settings.layout.collapsed.remove(title) }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: ProjectSidebarLayout.gap) {
                     Image(systemName: settings.layout.collapsed.contains(title) ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold)).frame(width: 10)
+                        .font(.system(size: 9, weight: .semibold)).frame(width: ProjectSidebarLayout.icon)
                     Text(title).font(.system(size: 11.5, weight: .semibold))
                     if let count { Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(.tertiary) }
                     Spacer(minLength: 0)
                 }.frame(height: 26).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if let add {
-                Button(action: add) { Image(systemName: "plus") }.buttonStyle(IconButtonStyle(size: 23)).help("New session")
+                Button(action: add) { Image(systemName: "plus") }
+                    .buttonStyle(IconButtonStyle(size: ProjectSidebarLayout.action)).help("New session")
             }
-        }.foregroundStyle(.secondary).padding(.horizontal, 6)
+        }.foregroundStyle(.secondary).padding(.horizontal, ProjectSidebarLayout.padding)
     }
 }
 
@@ -100,11 +115,11 @@ struct WorkspaceNavigation: View {
                                     }))
                             }
                         }
-                    } label: { Image(systemName: "slider.horizontal.3").frame(width: 23, height: 24) }
+                    } label: { Image(systemName: "slider.horizontal.3").frame(width: ProjectSidebarLayout.action, height: 24) }
                             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                         .foregroundStyle(.secondary).fixedSize().help("Customize sidebar for " + group.name)
                         .accessibilityLabel("Customize sidebar for " + group.name)
-                }.padding(.leading, 9).padding(.trailing, 4).frame(height: 32).padding(.bottom, 5)
+                }.padding(.horizontal, ProjectSidebarLayout.padding).frame(height: 32).padding(.bottom, 5)
                     .foregroundStyle(WorkspaceStyle.ink)
                     .contentShape(Rectangle()).contextMenu { GroupMenu(group: group) }
                 overview(for: group)
@@ -127,14 +142,14 @@ struct WorkspaceNavigation: View {
     private func overview(for group: TabGroup) -> some View {
         let selected = home.shown && !home.page.global && !store.showStats
         return Button { store.browse(.overview, in: group) } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: ProjectSidebarLayout.gap) {
                 Image(systemName: WorkspacePage.overview.icon)
-                    .font(.system(size: 13, weight: .medium)).frame(width: 16)
+                    .font(.system(size: 13, weight: .medium)).frame(width: ProjectSidebarLayout.icon)
                     .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
                 Text("Overview").font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.text)
                 Spacer(minLength: 0)
-            }.padding(.horizontal, 9).frame(height: 34).contentShape(Rectangle())
+            }.padding(.horizontal, ProjectSidebarLayout.padding).frame(height: 34).contentShape(Rectangle())
         }.buttonStyle(WorkspaceLinkStyle(selected: selected))
             .accessibilityLabel("Overview").accessibilityAddTraits(selected ? .isSelected : [])
             .help("Overview · " + group.name)
@@ -165,22 +180,26 @@ struct WorkspaceSessionLinks: View {
             if !settings.layout.collapsed.contains(title) {
                 ForEach(tabs) { tab in
                     Button { store.selectedTabID = tab.id } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: ProjectSidebarLayout.gap) {
                             let state = store.runtime[tab.id]
                             StatusDot(color: state?.statusColor ?? Color.secondary.opacity(0.4), pulsing: false, size: 7)
+                                .frame(width: ProjectSidebarLayout.icon)
                             if store.renamingID == tab.id {
                                 RenameField(initial: tab.name) { store.rename(tab.id, to: $0) }
                             } else { Text(tab.name).lineLimit(1) }
                             Spacer(minLength: 0)
-                            if title == "Pinned" { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
-                        }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 28)
+                            if title == "Pinned" {
+                                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
+                                    .frame(width: ProjectSidebarLayout.action)
+                            }
+                        }.font(.system(size: 12)).padding(.horizontal, ProjectSidebarLayout.padding).frame(height: 28)
                         .background(.primary.opacity(!home.shown && store.selectedTabID == tab.id ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain).help(tab.name)
                         .contextMenu { TabMenu(tab: tab, groupID: group.id) }
                         .draggable(tab.id.uuidString)
                     if !archive {
-                        SessionAgents(tabID: tab.id, activeOnly: true).padding(.leading, 24)
+                        SessionAgents(tabID: tab.id, activeOnly: true).padding(.leading, ProjectSidebarLayout.label)
                     }
                 }
             }
