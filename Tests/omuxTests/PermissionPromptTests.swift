@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import omux
 @testable import OmuxCore
@@ -26,5 +27,37 @@ final class PermissionPromptTests: XCTestCase {
         XCTAssertFalse(runtime("approve plan").awaitsPermission)
         XCTAssertFalse(runtime("approve message from build-bot").awaitsPermission)
         XCTAssertTrue(runtime("Approve file changes in Codex", provider: .codex).awaitsPermission)
+    }
+
+    @MainActor
+    func testSidebarReviewFitsTheSessionNameLine() {
+        _ = NSApplication.shared
+        for session in ["Studio", String(repeating: "Long session ", count: 30)] {
+            let chip = SidebarPermissionReview(session: session) { XCTFail("Measuring cannot choose an action") }
+            let size = NSHostingView(rootView: chip).fittingSize
+            XCTAssertEqual(size.height, 18, accuracy: 0.5)
+            XCTAssertGreaterThan(size.width, 40)
+            XCTAssertLessThanOrEqual(size.width, 64)
+        }
+    }
+
+    func testPermissionReviewShowsFullContextAndDistinguishesRepeatedRequests() throws {
+        let path = String(repeating: "folder/", count: 75) + "report.md"
+        let tool: [String: Any] = ["title": "Read report", "rawInput": ["file_path": path]]
+        func prompt() -> PermissionRequest {
+            .gemini(GeminiApproval(request: 1, params: ["toolCall": tool]))
+        }
+        let first = prompt()
+        XCTAssertEqual(first.reviewText, "Read report\n\n" + path)
+        XCTAssertNotEqual(first.reviewID, prompt().reviewID)
+        let params = ["threadId": "thread", "turnId": "turn", "command": "pwd", "reason": "Check folder"]
+        let message: [String: Any] = ["id": 1, "method": "item/commandExecution/requestApproval", "params": params]
+        let approval = PermissionRequest.codex(try XCTUnwrap(CodexApproval(message: message)))
+        XCTAssertEqual(approval.reviewText, "Check folder\n\npwd")
+        XCTAssertNotEqual(approval.reviewID, PermissionRequest.codex(try XCTUnwrap(CodexApproval(message: message))).reviewID)
+        let stamp = Date()
+        let plain = PermissionRequest.claude(detail: "Read report", stamp: stamp, once: nil, extended: nil)
+        let loaded = PermissionRequest.claude(detail: "Read report", stamp: stamp, once: "y", extended: "For this session")
+        XCTAssertEqual(plain.reviewID, loaded.reviewID, "Loading the available choices keeps the same request")
     }
 }

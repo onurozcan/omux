@@ -432,9 +432,6 @@ struct TabRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if rt.awaitsPermission {
-                    PermissionButtons(tabID: tab.id).padding(.top, 3)
-                }
                 if pulls.requests[tab.id]?.state == .merged {
                     Button("Delete Worktree") { store.cleanUpMergedWorktree(tab.id) }
                         .buttonStyle(.bordered)
@@ -449,6 +446,9 @@ struct TabRow: View {
                 }
             }
             Spacer(minLength: 4)
+            if rt.awaitsPermission {
+                PermissionButtons(tabID: tab.id, presentation: .sidebar)
+            }
             // Centred on the name line, like the status dot, whatever follows below the name.
             ZStack {
                 if hovering {
@@ -461,13 +461,14 @@ struct TabRow: View {
                             .buttonStyle(IconButtonStyle(size: 18))
                             .help("Start or continue this session")
                     }
-                } else if rt.needsAttention {
+                } else if rt.needsAttention && !rt.awaitsPermission {
                     Image(systemName: "bell.fill").font(.caption).foregroundStyle(Palette.needs)
                 } else if rt.hasActivity {
                     Circle().fill(Palette.working).frame(width: 6, height: 6)
                 }
             }
-            .frame(height: 18)
+            // Reserve the hover action so Review never shifts under the pointer.
+            .frame(width: rt.awaitsPermission ? 18 : nil, height: 18)
         }
         .buttonStyle(.plain)
         .opacity(rt.exited && !hovering ? 0.55 : 1)

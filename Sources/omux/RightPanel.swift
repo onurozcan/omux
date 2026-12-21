@@ -56,13 +56,15 @@ private struct InspectorPermissionBanner: View {
     var body: some View {
         WithRuntime(tabID) { runtime in
             if runtime.awaitsPermission {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(runtime.statusDetail ?? "Permission requested")
-                        .font(.system(size: 11.5)).foregroundStyle(Palette.needs).lineLimit(3)
-                    PermissionButtons(tabID: tabID)
+                let summary = runtime.statusDetail ?? "Permission requested"
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.shield").accessibilityHidden(true)
+                    Text(summary).lineLimit(1).truncationMode(.middle).help(summary)
+                    Spacer(minLength: 0)
+                    PermissionButtons(tabID: tabID, presentation: .sidebar)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 11).padding(.vertical, 8)
+                .font(.system(size: 11.5)).foregroundStyle(Palette.needs)
+                .padding(.horizontal, 11).padding(.vertical, 5)
                 .overlay(alignment: .bottom) { Hairline() }
             }
         }

@@ -24,6 +24,31 @@ enum PermissionRequest {
         }
     }
 
+    enum ReviewID: Equatable {
+        case claude(String?, Date?)
+        case codex(CodexApproval)
+        case gemini(UUID)
+    }
+
+    var reviewID: ReviewID {
+        switch self {
+        case let .claude(detail, stamp, _, _): .claude(detail, stamp)
+        case let .codex(request): .codex(request)
+        case let .gemini(request): .gemini(request.id)
+        }
+    }
+
+    var reviewText: String {
+        let context: String?
+        switch self {
+        case .claude: context = nil
+        case let .codex(request): context = request.reason
+        case let .gemini(request): context = request.title
+        }
+        guard let context, !context.isEmpty, context != detail else { return detail }
+        return context + "\n\n" + detail
+    }
+
     var allowsOnce: Bool {
         switch self {
         case let .claude(_, _, once, _): return once != nil
@@ -54,6 +79,26 @@ enum PermissionRequest {
     }
 }
 
+/// A sidebar row never grows to fit a permission request or grants one directly.
+struct SidebarPermissionReview: View {
+    let session: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Review")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(WorkspaceStyle.amber)
+                .padding(.horizontal, 7).frame(height: 18)
+                .background(WorkspaceStyle.amber.opacity(0.12), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Review permission for " + session)
+    }
+}
+
 /// Quick actions share request identity with the full card. Longer-lived
 /// permissions are separate from the two one-click choices.
 struct PermissionButtons: View {
@@ -61,7 +106,10 @@ struct PermissionButtons: View {
     @ObservedObject private var codex = CodexManager.shared
     @State private var details = false
     let tabID: UUID
-    var expanded = false
+    enum Presentation { case inline, sidebar, expanded }
+    var presentation: Presentation = .inline
+
+    private var session: String { store.tab(tabID)?.name ?? "this session" }
 
     private func request(_ rt: TabRuntime) -> PermissionRequest? {
         guard rt.awaitsPermission, !rt.exited else { return nil }
@@ -70,7 +118,7 @@ struct PermissionButtons: View {
         case .gemini: return store.gemini[tabID]?.approvals.first.map(PermissionRequest.gemini)
         case .claude:
             let lines = store.screenLines(tabID, count: 24)
-            let extra = expanded || details ? ClaudeScreen.extendedChoice(lines) : nil
+            let extra = presentation == .expanded || details ? ClaudeScreen.extendedChoice(lines) : nil
             return .claude(detail: rt.statusDetail, stamp: rt.lastActivity, once: Store.allowKeys(for: lines), extended: extra)
         default: return nil
         }
@@ -88,22 +136,24 @@ struct PermissionButtons: View {
     @ViewBuilder private func controls(_ rt: TabRuntime) -> some View {
         if let shown = request(rt) {
             Group {
-                if expanded {
+                if presentation == .expanded {
                     actions(shown, compact: false)
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
-                            Button { details.toggle() } label: { Image(systemName: "info.circle") }
-                                .buttonStyle(.plain).accessibilityLabel("Review permission").help(shown.detail)
-                            actions(shown, compact: true)
-                        }.fixedSize()
-                        Button("Review…") { details.toggle() }.buttonStyle(WorkspaceButton())
+                    Group {
+                        if presentation == .sidebar {
+                            SidebarPermissionReview(session: session) { details.toggle() }
+                                .help(shown.reviewText)
+                        } else {
+                            inlineButtons(shown)
+                        }
                     }
+                    .onChange(of: shown.reviewID) { _, _ in details = false }
                     .popover(isPresented: $details) {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Permission needed").font(.headline)
+                            Text(session).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).help(session)
                             ScrollView {
-                                Text(shown.detail).font(.system(.body, design: .monospaced))
+                                Text(shown.reviewText).font(.system(.body, design: .monospaced))
                                     .textSelection(.enabled).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }.frame(maxHeight: 180)
@@ -113,10 +163,26 @@ struct PermissionButtons: View {
                 }
             }.disabled(codex.approval(for: tabID).map { codex.answering.contains($0) } ?? false)
         } else if rt.awaitsPermission {
-            Button("Review in session") {
+            let open = {
                 store.showConversation(tabID)
                 if rt.provider != .gemini { TerminalPeek.shared.show(tabID, store: store) }
-            }.buttonStyle(WorkspaceButton())
+            }
+            if presentation == .sidebar {
+                SidebarPermissionReview(session: session, action: open).help("Review in session")
+            } else {
+                Button("Review in session", action: open).buttonStyle(WorkspaceButton())
+            }
+        }
+    }
+
+    private func inlineButtons(_ shown: PermissionRequest) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                Button { details.toggle() } label: { Image(systemName: "info.circle") }
+                    .buttonStyle(.plain).accessibilityLabel("Review permission").help(shown.detail)
+                actions(shown, compact: true)
+            }.fixedSize()
+            Button("Review…") { details.toggle() }.buttonStyle(WorkspaceButton())
         }
     }
 

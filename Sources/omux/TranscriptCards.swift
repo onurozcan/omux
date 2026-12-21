@@ -91,7 +91,7 @@ struct PermissionCard: View {
                 }
             }
         } footer: {
-            PermissionButtons(tabID: tabID, expanded: true)
+            PermissionButtons(tabID: tabID, presentation: .expanded)
                 .padding(.horizontal, 14).padding(.bottom, 12)
         }
     }
