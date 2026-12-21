@@ -2,6 +2,35 @@
 
 All notable changes to omux are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.13.2] - 2026-12-22
+
+Coordinate your local projects from one conversation in **HQ**, and open a project’s **Home** to see what needs you. This release also closes four security issues, so update when you can.
+
+### Security
+- **Clipboard.** Programs in a session, on another machine too, can no longer read your clipboard through the terminal.
+- **Opening a folder.** Looking at a project's changes no longer runs commands named in that folder's own Git settings, filters or hooks. Commits, merges and new worktrees still run your hooks.
+- **Links in the terminal.** ⌘-click opens web addresses, mail addresses and file previews only. A link can no longer start a script or another app.
+- **Files sent to another machine.** Pasted images and attachments are readable only by your account there.
+
+### Added
+- **HQ.** Ask Claude Code, Codex or Gemini about several local projects at once and have it hand tasks to their sessions. Every project starts **Off**. Choose **Read** or **Control** for the ones you want to share. Prompts to sessions with automatic approvals or full access wait for you to allow them.
+- **Project Home.** See pending decisions, tasks that are ready to start, sessions to continue and unchecked items from your notes.
+- **Project Activity.** Estimated active time, sessions, reported tokens by agent and a year of daily activity, read from the histories on your Mac.
+- **Remove a workflow** from the list menu on Board or Canvas. Files in the project stay on disk.
+
+### Improved
+- **Permission requests.** Conversations, Inbox and the sidebar’s **Review** button show the choices the agent offers for that request, with their scope.
+- **Project navigation.** Selecting a project reopens its last active session. Choose which tabs appear under each project’s name. **Agents** is now inside Workspace.
+- **Shared MCP.** omux verifies saved server settings with a key in your Keychain. If the file is unsigned or was changed outside omux, shared servers stay off until you review them in Settings.
+
+### Changed
+- Uncommitted work inside a Git submodule no longer shows in Changes. A submodule that moved to another commit still does.
+
+### Fixed
+- **Long prompts.** Typing and moving the cursor stay responsive in long text, and while an agent is working. Thanks to SoftGrafik (#95, #97).
+- **Right panel.** Dragging its edge is smoother and follows the pointer. Thanks to SoftGrafik (#96).
+- **Panes.** Closing the selected pane selects one that stays. Thanks to Onur Ugur (#92). A session moved to another project leaves its old project’s panes. Thanks to Ersin KOÇ (#91).
+
 ## [0.13.1] - 2026-12-21
 
 Answer agent questions in chat or Inbox without losing your draft. When you stop a reply, omux keeps the text you’ve received and shows **Interrupted**.
