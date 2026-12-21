@@ -46,6 +46,10 @@ struct WorkspaceLayout: Codable, Equatable {
     var collapsed: Set<String> = []
     var order: [UUID] = []
 
+    func visibleTools(in project: UUID) -> [WorkspacePage] {
+        WorkspacePage.tools.filter { hidden[project]?.contains($0) != true }
+    }
+
     mutating func visit(_ id: UUID) {
         guard recent.first != id else { return }
         recent.removeAll { $0 == id }

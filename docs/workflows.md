@@ -2,7 +2,7 @@
 
 ## Workspace and projects
 
-**Workspace**, **Inbox** and **HQ** stay at the top of the rail when you hide the sidebar. Open **Workspace → Agents** to see sessions across projects. The project icons scroll independently. Select a project to see **Overview**, **Workflows** and **Notes**. Switching projects keeps the current project tool open when available. Press **⌘K** to jump to a project, session, tool or workflow by name. The profile menu at the bottom of the rail contains appearance, settings, statistics and recent conversations.
+**Workspace**, **Inbox** and **HQ** stay at the top of the rail when you hide the sidebar. Open **Workspace → Agents** to see sessions across projects. The project icons scroll independently. Click the project name above the sessions to open **Overview** or the chevron beside it to switch projects. The branch and notebook icons at the bottom of the session list open **Workflows** and **Notes**. Use the sliders beside the project name to hide or show either shortcut. Switching projects keeps the current project tool open when available. Press **⌘K** to jump to a project, session, tool or workflow by name. The profile menu at the bottom of the rail contains appearance, settings, statistics and recent conversations.
 
 **Workflows** remembers the last workflow and **Board** or **Canvas** view for each project. Both views show the same tasks. Use the list menu beside the workflow name to switch workflows, create one or open **All workflows…**. In a narrow window, use **View and export** to switch views.
 

@@ -1,8 +1,38 @@
+import SwiftUI
 import XCTest
 @testable import omux
 import OmuxCore
 
 final class WorkspaceTests: XCTestCase {
+    func testProjectToolsRespectEachProjectsSavedVisibility() throws {
+        let studio = UUID(), api = UUID()
+        var layout = WorkspaceLayout()
+        XCTAssertEqual(layout.visibleTools(in: studio), [.workflows, .notes])
+        layout.hidden[studio] = [.workflows]
+        layout.hidden[api] = [.notes]
+        let restored = try JSONDecoder().decode(WorkspaceLayout.self, from: JSONEncoder().encode(layout))
+        XCTAssertEqual(restored.visibleTools(in: studio), [.notes])
+        XCTAssertEqual(restored.visibleTools(in: api), [.workflows])
+        layout.hidden[studio] = [.workflows, .notes]
+        XCTAssertTrue(layout.visibleTools(in: studio).isEmpty)
+        XCTAssertEqual(layout.visibleTools(in: api), [.workflows])
+    }
+
+    @MainActor
+    func testProjectShortcutsFitOneRowAndDisappearWhenHidden() {
+        _ = NSApplication.shared
+        func height(_ pages: [WorkspacePage], selected: WorkspacePage?) -> CGFloat {
+            let strip = WorkspaceProjectTools(projectName: String(repeating: "Long name ", count: 15),
+                                              pages: pages, selected: selected) { _ in XCTFail("Unexpected navigation") }
+            return NSHostingView(rootView: strip.frame(width: 145)).fittingSize.height
+        }
+        let both = height([.workflows, .notes], selected: .notes)
+        XCTAssertGreaterThanOrEqual(both, 28)
+        XCTAssertLessThanOrEqual(both, 40)
+        XCTAssertEqual(height([.workflows], selected: nil), both)
+        XCTAssertEqual(height([], selected: nil), 0)
+    }
+
     func testProjectDragKeepsPinsAndSurvivesAutomaticReordering() throws {
         var groups = (0..<10).map { TabGroup(name: "Project \($0)") }
         groups[0].pinned = true

@@ -55,6 +55,16 @@ struct WorkspaceNavigation: View {
                     if store.renamingID == group.id {
                         RenameField(initial: group.name) { store.rename(group.id, to: $0) }
                     } else {
+                        let overview = home.shown && !store.showStats && home.page == .overview
+                        Button { store.browse(.overview, in: group) } label: {
+                            Text(group.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                .foregroundStyle(overview ? WorkspaceStyle.mint : WorkspaceStyle.ink)
+                                .frame(height: 26).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open project overview" + (group.directory.map { "\n" + $0 } ?? ""))
+                        .accessibilityLabel("Overview for " + group.name)
+                        .accessibilityAddTraits(overview ? .isSelected : [])
                         Menu {
                             ForEach(settings.layout.arranged(store.groups)) { item in
                                 Button(item.name) { store.switchProject(item) }
@@ -63,12 +73,10 @@ struct WorkspaceNavigation: View {
                             Button("Open Folder…") { store.openFolderPanel() }
                             Button("New Project…") { store.newGroup() }
                         } label: {
-                            HStack(spacing: 5) {
-                                Text(group.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                                Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(.secondary)
-                            }
-                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                            .help(group.directory ?? group.name)
+                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary).frame(width: 22, height: 24).contentShape(Rectangle())
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                            .accessibilityLabel("Switch project").help("Switch project")
                     }
                     if group.isRemote { Image(systemName: "network").help(group.host ?? "Remote project") }
                     if group.skipPermissions && group.provider == .claude {
@@ -95,10 +103,7 @@ struct WorkspaceNavigation: View {
                 }.padding(.leading, 9).padding(.trailing, 4).frame(height: 32).padding(.bottom, 5)
                     .foregroundStyle(WorkspaceStyle.ink)
                     .contentShape(Rectangle()).contextMenu { GroupMenu(group: group) }
-                link(.overview)
-                ForEach(WorkspacePage.tools.filter { settings.layout.hidden[group.id]?.contains($0) != true }) { link($0) }
                 if rail {
-                    Color.clear.frame(height: 16)
                     WorkspaceSessionLinks(group: group, archive: false)
                     SidebarSection(title: "Sessions", add: { store.newTab(in: group.id) })
                     if group.tabs.isEmpty {
@@ -112,21 +117,36 @@ struct WorkspaceNavigation: View {
             }
         }.padding(.top, 9).padding(.bottom, 2)
     }
+}
 
-    private func link(_ page: WorkspacePage) -> some View {
-        let selected = !store.showStats && home.shown && home.page == page
-        return Button { store.browse(page, in: page.global ? nil : group) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: page.icon).font(.system(size: 13, weight: .medium)).frame(width: 16)
-                    .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
-                Text(page.rawValue).font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.text)
-                Spacer(minLength: 0)
-            }.padding(.horizontal, 9).frame(height: 35)
-                .contentShape(Rectangle())
-        }.buttonStyle(WorkspaceLinkStyle(selected: selected))
-            .help(page.rawValue + " · " + (group?.name ?? ""))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+/// Project shortcuts stay above the account footer while the sessions scroll.
+struct WorkspaceProjectTools: View {
+    let projectName: String
+    let pages: [WorkspacePage]
+    let selected: WorkspacePage?
+    let open: (WorkspacePage) -> Void
+
+    var body: some View {
+        if !pages.isEmpty {
+            HStack(spacing: 4) {
+                ForEach(pages) { page in
+                    let active = selected == page
+                    Button { open(page) } label: {
+                        Image(systemName: page.icon)
+                            .font(.system(size: 14, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? WorkspaceStyle.mint : WorkspaceStyle.muted)
+                            .frame(width: 32, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspaceLinkStyle(selected: active))
+                    .help(page.rawValue + " · " + projectName)
+                    .accessibilityLabel(page.rawValue + " for " + projectName)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .overlay(alignment: .top) { WorkspaceStyle.hairline.frame(height: 1).padding(.horizontal, 10) }
+        }
     }
 }
 

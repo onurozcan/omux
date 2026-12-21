@@ -280,7 +280,12 @@ struct Sidebar: View {
             .sidebarListStyle()
             .scrollContentBackground(.hidden)
 
-            if !rail && !Persistence.workspaceEnabled {
+            if Persistence.workspaceEnabled, let group = shownGroup {
+                WorkspaceProjectTools(projectName: group.name, pages: workspace.layout.visibleTools(in: group.id),
+                                      selected: home.shown && !store.showStats ? home.page : nil) { page in
+                    store.browse(page, in: group)
+                }
+            } else if !rail && !Persistence.workspaceEnabled {
                 Hairline()
                 UsageView()
             }
