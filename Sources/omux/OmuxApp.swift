@@ -224,15 +224,27 @@ struct ContentView: View {
 
     private var panelWidth: Double {
         guard Persistence.workspaceEnabled else { return legacyWidth }
+        if let draggedWidth { return draggedWidth }
         return inspector.expanded ? PanelHandle.maxWidth : inspector.layout.width
     }
+
+    /// The panel's width while its gutter is dragged. The project's layout takes it when the drag
+    /// ends: written on every step, it redrew each view that follows the inspector (the
+    /// conversation and its composer among them) and saved the layout, many times a second.
+    @State private var draggedWidth: Double?
 
     private var widthBinding: Binding<Double> {
         guard Persistence.workspaceEnabled else { return $legacyWidth }
         return Binding(get: { panelWidth }, set: { width in
-            inspector.expanded = false
-            inspector.change { $0.width = width }
+            if inspector.expanded { inspector.expanded = false }
+            draggedWidth = width
         })
+    }
+
+    private func endPanelDrag() {
+        guard let width = draggedWidth else { return }
+        inspector.change { $0.width = width }
+        draggedWidth = nil
     }
     /// Room for the right panel beside the session, and no more than the panel's own width.
     /// Under the panel's least width the panel is left out, until the window is wider or the
@@ -370,7 +382,7 @@ struct ContentView: View {
                 if panelShown {
                     // As narrow as the sidebar by default; the gutter on its edge resizes it.
                     // In a window too narrow for that width it takes what the session can spare.
-                    PanelHandle(width: widthBinding, limit: panelLimit)
+                    PanelHandle(width: widthBinding, limit: panelLimit, onEnd: endPanelDrag)
                     RightPanel(root: projectRoot, theme: theme)
                         .frame(width: min(panelWidth, panelRoom))
                         .padding(.bottom, shellGap)
@@ -669,6 +681,7 @@ struct PanelHandle: View {
     @Binding var width: Double
     /// The panel stops where the session beside it would get too narrow.
     let limit: PanelLimit
+    var onEnd: () -> Void = {}
     @State private var startWidth: Double?
 
     var body: some View {
@@ -677,7 +690,9 @@ struct PanelHandle: View {
             .overlay {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
                     .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                    .gesture(DragGesture(minimumDistance: 1)
+                    // Measured in the window: the handle moves with the width it sets, and a drag
+                    // measured from the handle itself jumped back and forth under the pointer.
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
                             let most = max(Self.minWidth, min(Self.maxWidth, limit.width))
                             // From the width on screen: a panel held narrower than its saved
@@ -685,7 +700,7 @@ struct PanelHandle: View {
                             if startWidth == nil { startWidth = min(width, most) }
                             width = min(max((startWidth ?? width) - value.translation.width, Self.minWidth), most)
                         }
-                        .onEnded { _ in startWidth = nil })
+                        .onEnded { _ in startWidth = nil; onEnd() })
             }
     }
 }
