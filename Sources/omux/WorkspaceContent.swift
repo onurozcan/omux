@@ -35,9 +35,9 @@ struct WorkspaceHeader: View {
                             Button { store.browse(.workspace) } label: { Image(systemName: "arrow.left") }
                                 .buttonStyle(IconButtonStyle()).help("Back to Workspace")
                         }
-                        Text(home.page.rawValue)
+                        Text(home.page.title)
                     }.fixedSize()
-                    Text(home.page.rawValue)
+                    Text(home.page.title)
                 }
             }
             Spacer(minLength: 0)
@@ -94,7 +94,7 @@ struct WorkspaceContent: View {
             case .inbox, .agents:
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text(home.page.rawValue).font(.system(size: 25, weight: .semibold))
+                        Text(home.page.title).font(.system(size: 25, weight: .semibold))
                         WorkspaceActivity(section: home.page, full: true)
                     }.padding(22).frame(maxWidth: 1060)
                 }

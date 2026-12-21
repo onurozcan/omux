@@ -23,7 +23,7 @@ struct ProjectHubTabs: View {
                             if geo.size.width >= 475 || (narrow && !active) {
                                 Image(systemName: page.icon).font(.system(size: 12))
                             }
-                            if !narrow || active { Text(page.rawValue).lineLimit(1) }
+                            if !narrow || active { Text(page.title).lineLimit(1) }
                         }
                         .font(.system(size: 13, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? WorkspaceStyle.accent : WorkspaceStyle.muted)
@@ -34,8 +34,8 @@ struct ProjectHubTabs: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(page.rawValue + " · " + group.name)
-                    .accessibilityLabel(page.rawValue + " for " + group.name)
+                    .help(page.title + " · " + group.name)
+                    .accessibilityLabel(page.title + " for " + group.name)
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
@@ -333,7 +333,7 @@ private struct PreviewHeading: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: page.icon).foregroundStyle(WorkspaceStyle.mint)
-                Text(page.rawValue).font(.system(size: 14, weight: .semibold))
+                Text(page.title).font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(WorkspaceStyle.muted)
             }.contentShape(Rectangle())

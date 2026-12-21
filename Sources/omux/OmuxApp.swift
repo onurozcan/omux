@@ -500,7 +500,7 @@ struct SessionHeader: View {
                             Text(group.name).lineLimit(1).frame(maxWidth: 104, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                                 .font(.system(size: 12.5, weight: .medium)).foregroundStyle(WorkspaceStyle.text)
                         }
-                    }.buttonStyle(.plain).help("Open project overview")
+                    }.buttonStyle(.plain).help("Open " + WorkspacePage.overview.title)
                     Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(WorkspaceStyle.faint)
                 }
             } else {

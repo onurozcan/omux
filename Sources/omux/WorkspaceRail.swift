@@ -126,7 +126,7 @@ struct WorkspaceRail: View {
                     .frame(width: 41, height: 36)
                     .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
                 if wide {
-                    Text(page.rawValue).font(.system(size: 13, weight: .medium))
+                    Text(page.title).font(.system(size: 13, weight: .medium))
                         .foregroundStyle(WorkspaceStyle.text)
                     Spacer(minLength: 0)
                 }
@@ -135,8 +135,8 @@ struct WorkspaceRail: View {
                 if page == .inbox { RailInboxCount().offset(x: wide ? -8 : 1, y: wide ? 0 : -9) }
             }.contentShape(Rectangle())
         }.buttonStyle(WorkspaceLinkStyle(selected: selected))
-            .accessibilityLabel(page.rawValue).accessibilityAddTraits(selected ? .isSelected : [])
-            .help(page.rawValue + " · All projects")
+            .accessibilityLabel(page.title).accessibilityAddTraits(selected ? .isSelected : [])
+            .help(page.title + " · All projects")
     }
 }
 

@@ -4,9 +4,9 @@
 
 **Workspace**, **Inbox** and **HQ** stay at the top of the rail when you hide the sidebar. Open **Workspace → Agents** to see sessions across projects. The project icons scroll independently. Press **⌘K** to jump to a project, session, tool or workflow by name. The profile menu at the bottom of the rail contains appearance, settings, statistics and recent conversations.
 
-Choose **Overview** above the session list to see pending decisions first. **Ready to start** suggests up to three backlog tasks with their prerequisites met. Tasks that unblock other work come first. Select a suggestion to inspect it on the board. You choose when to queue it.
+Choose **Home** above the session list to see pending decisions first. **Ready to start** suggests up to three backlog tasks with their prerequisites met. Tasks that unblock other work come first. Select a suggestion to inspect it on the board. You choose when to queue it.
 
-**Continue working** puts live sessions ahead of stopped ones. Overview also shows workflow progress and up to three unchecked items from the beginning of your project notes. Use **New session** to start work. Open **Workflows**, **Notes** or **Activity** from the tabs under the project name. Use the sliders in the sidebar to choose which tabs appear for each project. Switching projects keeps the current tab open when available.
+**Continue working** puts live sessions ahead of stopped ones. Home also shows workflow progress and up to three unchecked items from the beginning of your project notes. Use **New session** to start work. Open **Workflows**, **Notes** or **Activity** from the tabs under the project name. Use the sliders in the sidebar to choose which tabs appear for each project. Switching projects keeps the current tab open when available.
 
 **Activity** shows estimated active time, recorded sessions, reported tokens by agent and a year of daily activity. Choose **Today**, **This week**, **This month**, **Last 30 days** or **All time** for the totals. The calendar always shows the last 365 days. The project loads these statistics in the background only when you open Activity. Use the refresh button for the latest data.
 

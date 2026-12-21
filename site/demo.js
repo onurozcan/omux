@@ -16,7 +16,7 @@
   const labels = { working: "Working", waiting: "Needs you", done: "Done", stopped: "Denied" };
   const pages = {
     workspace: ["Workspace", "grid"], inbox: ["Inbox", "inbox"], agents: ["Agents", "people"],
-    overview: ["Overview", "home"], board: ["Board", "board"], canvas: ["Canvas", "canvas"],
+    overview: ["Home", "home"], board: ["Board", "board"], canvas: ["Canvas", "canvas"],
     notes: ["Notes", "note"], workflows: ["Workflows", "flow"]
   };
   const tools = {

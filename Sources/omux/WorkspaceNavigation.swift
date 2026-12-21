@@ -76,8 +76,8 @@ struct WorkspaceNavigation: View {
                                 .frame(height: 26).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Open project overview" + (group.directory.map { "\n" + $0 } ?? ""))
-                        .accessibilityLabel(group.name).accessibilityHint("Open project overview")
+                        .help("Open " + WorkspacePage.overview.title + (group.directory.map { "\n" + $0 } ?? ""))
+                        .accessibilityLabel(group.name).accessibilityHint("Open " + WorkspacePage.overview.title)
                         Menu {
                             ForEach(settings.layout.arranged(store.groups)) { item in
                                 Button(item.name) { store.switchProject(item) }
@@ -102,7 +102,7 @@ struct WorkspaceNavigation: View {
                         Divider()
                         Section("Tabs in " + group.name) {
                             ForEach(WorkspacePage.tools) { page in
-                                Toggle(page.rawValue, isOn: Binding(
+                                Toggle(page.title, isOn: Binding(
                                     get: { settings.layout.hidden[group.id]?.contains(page) != true },
                                     set: { show in
                                         if show { settings.layout.hidden[group.id]?.remove(page) }
@@ -140,19 +140,20 @@ struct WorkspaceNavigation: View {
     }
 
     private func overview(for group: TabGroup) -> some View {
+        let page = WorkspacePage.overview
         let selected = home.shown && !home.page.global && !store.showStats
-        return Button { store.browse(.overview, in: group) } label: {
+        return Button { store.browse(page, in: group) } label: {
             HStack(spacing: ProjectSidebarLayout.gap) {
-                Image(systemName: WorkspacePage.overview.icon)
+                Image(systemName: page.icon)
                     .font(.system(size: 13, weight: .medium)).frame(width: ProjectSidebarLayout.icon)
                     .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
-                Text("Overview").font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.text)
                 Spacer(minLength: 0)
             }.padding(.horizontal, ProjectSidebarLayout.padding).frame(height: 34).contentShape(Rectangle())
         }.buttonStyle(WorkspaceLinkStyle(selected: selected))
-            .accessibilityLabel("Overview").accessibilityAddTraits(selected ? .isSelected : [])
-            .help("Overview · " + group.name)
+            .accessibilityLabel(page.title).accessibilityAddTraits(selected ? .isSelected : [])
+            .help(page.title + " · " + group.name)
     }
 }
 

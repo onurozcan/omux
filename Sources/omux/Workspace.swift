@@ -6,6 +6,8 @@ enum WorkspacePage: String, CaseIterable, Identifiable, Codable {
     case overview = "Overview", board = "Board", canvas = "Canvas", notes = "Notes", workflows = "Workflows"
     case activity = "Activity"
     var id: Self { self }
+    // Keep the original raw value for saved workspace layouts.
+    var title: String { self == .overview ? "Home" : rawValue }
     static let tools: [Self] = [.workflows, .notes, .activity]
     var global: Bool { self == .workspace || self == .inbox || self == .agents || self == .hq }
     var destination: Self { self == .board || self == .canvas ? .workflows : self }

@@ -107,7 +107,7 @@ struct ProjectWorkflows: View {
                     ForEach([WorkspacePage.board, .canvas]) { page in
                         Button { store.browse(page, in: group, flow: flow.id) } label: {
                             Image(systemName: page.icon)
-                        }.buttonStyle(IconButtonStyle(size: 25)).help("Open " + page.rawValue)
+                        }.buttonStyle(IconButtonStyle(size: 25)).help("Open " + page.title)
                     }
                     Menu { actions(for: flow) } label: { Image(systemName: "ellipsis") }
                         .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Actions for \(flow.name)")
@@ -137,7 +137,7 @@ struct WorkspaceSwitcher: View {
             }
         }
         for page in [WorkspacePage.workspace, .inbox, .agents, .hq] {
-            results.append(Item(id: page.rawValue, title: page.rawValue, detail: "All projects", icon: page.icon) {
+            results.append(Item(id: page.rawValue, title: page.title, detail: "All projects", icon: page.icon) {
                 store.browse(page)
             })
         }
@@ -150,7 +150,7 @@ struct WorkspaceSwitcher: View {
                 })
             }
             for page in WorkspacePage.tools + [.board, .canvas] {
-                results.append(Item(id: group.id.uuidString + page.rawValue, title: page.rawValue,
+                results.append(Item(id: group.id.uuidString + page.rawValue, title: page.title,
                                     detail: group.name + (page == .notes ? " · " + ProjectNotes.fileName : ""), icon: page.icon) {
                     store.browse(page, in: group)
                 })

@@ -50,7 +50,13 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(layout.visibleTools(in: api), [.workflows])
     }
 
-    func testProjectSwitchKeepsVisibleTabsAndFallsBackToOverview() {
+    func testSavedOverviewOpensAsHome() throws {
+        let page = try JSONDecoder().decode(WorkspacePage.self, from: Data(#""Overview""#.utf8))
+        XCTAssertEqual(page, .overview)
+        XCTAssertEqual(page.title, "Home")
+    }
+
+    func testProjectSwitchKeepsVisibleTabsAndFallsBackToHome() {
         let project = UUID()
         var layout = WorkspaceLayout()
         for page in WorkspacePage.allCases where page.global {
