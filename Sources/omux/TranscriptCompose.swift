@@ -33,6 +33,12 @@ struct ComposeBox: View {
     @ObservedObject private var inspector = SessionInspector.shared
     @ObservedObject private var shelf = PromptShelf.shared
     @State private var expanded = false
+    /// The width the chips have left of the composer's buttons.
+    @State private var chipRoom: CGFloat = .infinity
+    /// Room for the chips with all their words, with the hint too, and with only the model's.
+    private static let fullChipsWidth: CGFloat = 330
+    private static let hintWidth: CGFloat = 520
+    private static let compactChipsWidth: CGFloat = 220
     private var focusMode: Bool { Persistence.workspaceEnabled && inspector.layout.focus }
     private var additions: [PromptContext] { shelf.items[tabID] ?? [] }
     let tabID: UUID
@@ -308,13 +314,15 @@ struct ComposeBox: View {
             // All of it where there is room. In a narrower session the hint goes first, then
             // the words on the effort and mode chips, then the model's: the row was wider
             // than the session otherwise, cut off at both ends, with the hint in a column.
-            ViewThatFits(in: .horizontal) {
-                if !Persistence.workspaceEnabled { chips(runtime, hint: true, marks: 0) }
-                chips(runtime, hint: false, marks: 0)
-                chips(runtime, hint: false, marks: 1)
-                chips(runtime, hint: false, marks: 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // One row, picked by the width there is. A ViewThatFits over the variants built and
+            // measured every one of them, menus included, on each keystroke and each update of a
+            // working session: most of the main thread, and typing lagged.
+            chips(runtime, hint: !Persistence.workspaceEnabled && chipRoom >= Self.hintWidth,
+                  marks: chipRoom >= Self.fullChipsWidth ? 0 : chipRoom >= Self.compactChipsWidth ? 1 : 2)
+                .fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chipRoom = $0 }
             if Persistence.workspaceEnabled {
                 Button { expanded.toggle(); focused = true } label: {
                     Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
