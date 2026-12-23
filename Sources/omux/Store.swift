@@ -504,6 +504,13 @@ final class Store: ObservableObject {
         splitPane(selected, with: id, axis: .horizontal)
     }
 
+    /// A click in a pane selects it. The terminal reports its clicks a moment late, and the pane
+    /// may be gone by then: selecting it would bring back the session just removed.
+    func selectPane(_ id: UUID) {
+        guard selectedTabID != id, shownIDs.contains(id) else { return }
+        selectedTabID = id
+    }
+
     func removeFromSplit(_ id: UUID) {
         guard let next = detachPane(id), selectedTabID == id else { return }
         selectAfterRemoval(next)

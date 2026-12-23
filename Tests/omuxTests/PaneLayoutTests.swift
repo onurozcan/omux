@@ -177,6 +177,22 @@ extension PaneLayoutTests {
     }
 
     @MainActor
+    func testALateClickDoesNotBringBackARemovedPane() {
+        let one = TabItem(name: "one"), two = TabItem(name: "two")
+        let store = Store(testing: [TabGroup(name: "Studio", tabs: [one, two])])
+        store.splitPane(one.id, with: two.id, axis: .vertical)
+        store.selectPane(one.id)
+        XCTAssertEqual(store.selectedTabID, one.id)
+        store.selectPane(two.id)
+        XCTAssertEqual(store.selectedTabID, two.id)
+
+        store.removeFromSplit(two.id)
+        store.selectPane(two.id)
+        XCTAssertEqual(store.selectedTabID, one.id)
+        XCTAssertEqual(store.shownIDs, [one.id])
+    }
+
+    @MainActor
     func testRemovingBackgroundPaneAndStandaloneSessionPreservesHome() {
         let one = TabItem(name: "one"), two = TabItem(name: "two"), single = TabItem(name: "single")
         let group = TabGroup(name: "Studio", tabs: [one, two, single])
