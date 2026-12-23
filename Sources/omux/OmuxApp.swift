@@ -177,6 +177,17 @@ private struct WindowChrome: NSViewRepresentable {
                 let delta = top + (frameView.isFlipped ? 1 : -1) * (WorkspaceStyle.headerHeight / 2).rounded() - center
                 if abs(delta) >= 1 { bar.setFrameOrigin(CGPoint(x: bar.frame.minX, y: bar.frame.minY + delta)) }
             }
+            // The title bar also draws the light edge along the window's top. It stays there when the
+            // buttons move down; moved with them, it was a line across the header.
+            if let bar = window.standardWindowButton(.closeButton)?.superview?.superview,
+               let edge = bar.subviews.first(where: { $0.className == "_NSTitlebarDecorationView" }) {
+                var y = bar.bounds.minY
+                if !fullScreen, let frameView, bar.superview === frameView {
+                    let top = bar.convert(CGPoint(x: 0, y: frameView.isFlipped ? frameView.bounds.minY : frameView.bounds.maxY), from: frameView).y
+                    y = bar.isFlipped ? top : top - edge.frame.height
+                }
+                if abs(edge.frame.minY - y) >= 0.5 { edge.setFrameOrigin(CGPoint(x: edge.frame.minX, y: y)) }
+            }
             for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                 guard let button = window.standardWindowButton(type) else { continue }
                 if button.isHidden { button.isHidden = false }
