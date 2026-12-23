@@ -90,7 +90,9 @@ struct SplitPane: View {
     }
 
     private func focus() {
-        store.selectedTabID = tabID
+        // The header's own buttons can remove this pane before its tap arrives.
+        guard store.shownIDs.contains(tabID) else { return }
+        store.selectPane(tabID)
         if !SessionViewMode.showsTranscript(tabID, store: store), let term = store.terminal(for: tabID) {
             term.window?.makeFirstResponder(term)
         }
