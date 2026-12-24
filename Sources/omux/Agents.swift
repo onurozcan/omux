@@ -63,26 +63,28 @@ final class AgentMonitor: ObservableObject {
     func poll() {
         if scanning { rescanWanted = true; return }
         let store = Store.shared
-        var sessions: [AgentScanner.Session] = []
+        var looks: [(tab: UUID, look: ClaudeLook, active: Bool)] = []
         var children: [UUID: [TabRuntime.StatusChild]] = [:]
         var working: Set<UUID> = []
         for entry in store.allTabs {
             guard store.provider(of: entry.tab) == .claude else { continue }
             let rt = store.runtime[entry.tab.id] ?? TabRuntime()
             let active = !rt.exited && (rt.busy || rt.statusState == .working || rt.statusState == .blocked)
-            guard active || agents[entry.tab.id] != nil else { continue }
-            // The conversation the session's `claude` is on, which a /resume or a `claude` typed
-            // into the shell takes away from the one omux started it with.
-            let conversation = store.claudeConversation(for: entry.tab.id)
-            sessions.append(.init(tab: entry.tab.id, session: conversation.session, active: active, project: conversation.project))
+            guard active || agents[entry.tab.id] != nil, let look = store.claudeLook(for: entry.tab.id) else { continue }
+            looks.append((entry.tab.id, look, active))
             children[entry.tab.id] = rt.statusChildren
             if rt.statusState == .working || rt.statusState == .blocked { working.insert(entry.tab.id) }
         }
-        guard !sessions.isEmpty || !agents.isEmpty else { return }
+        guard !looks.isEmpty || !agents.isEmpty else { return }
         scanning = true
         let scanner = self.scanner
         queue.async {
-            let (found, watch) = scanner.scan(sessions)
+            // The conversation the session's `claude` is on, which a /resume or a `claude` typed
+            // into the shell takes away from the one omux started it with.
+            let (found, watch) = scanner.scan(looks.map { tab, look, active in
+                let conversation = look.conversation()
+                return .init(tab: tab, session: conversation.session, active: active, project: conversation.project)
+            })
             DispatchQueue.main.async {
                 self.scanning = false
                 if self.rescanWanted { self.rescanWanted = false; self.schedulePoll() }

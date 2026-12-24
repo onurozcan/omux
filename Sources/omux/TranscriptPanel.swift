@@ -905,11 +905,11 @@ struct TranscriptPanel: View {
         func closeDialog() async {
             store.sendKeys("\u{1b}", to: tabID)
             try? await Task.sleep(for: .milliseconds(300))
-            if screen().contains(where: { $0.contains("Esc to") }) { store.sendKeys("\u{1b}", to: tabID) }
+            if ClaudeMCPDialog.listsServers(screen()) || ClaudeMCPDialog.showsServer(screen()) { store.sendKeys("\u{1b}", to: tabID) }
         }
         TerminalPeek.shared.show(tabID, store: store, automatic: true)
         guard store.sendText("/mcp", to: tabID, submit: true) else { return "The session isn't running." }
-        guard await wait(6, until: { screen().contains { $0.contains("Manage MCP servers") } }) else { return "The /mcp dialog didn't open." }
+        guard await wait(6, until: { ClaudeMCPDialog.listsServers(screen()) }) else { return "The /mcp dialog didn't open." }
         try? await Task.sleep(for: .milliseconds(300))
         // Down the list until the highlight is on the server.
         var last: String?
@@ -924,7 +924,7 @@ struct TranscriptPanel: View {
         }
         guard found else { await closeDialog(); return "\(server) isn't in the session's /mcp list." }
         store.sendKeys("\r", to: tabID)
-        guard await wait(4, until: { screen().contains { $0.contains("Esc to back") } }) else { await closeDialog(); return "Couldn't open \(server) in the dialog." }
+        guard await wait(4, until: { ClaudeMCPDialog.showsServer(screen()) }) else { await closeDialog(); return "Couldn't open \(server) in the dialog." }
         try? await Task.sleep(for: .milliseconds(200))
         // Along the options until the highlight is on the one asked for: "1. Authenticate".
         var picked = false
@@ -1159,7 +1159,8 @@ struct TranscriptPanel: View {
                 let composer = rt.provider == .codex && !store.isStarting(tabID) && store.composerVisible(tabID)
                 // A resumed Claude Code sometimes never reports: its prompt box, steady on the
                 // screen for five seconds, is then taken as the sign it is up.
-                if rt.provider != .codex, store.shellRunsAgent(tabID), ClaudeScreen.showsPrompt(store.screenLines(tabID, count: 14)) { promptShown += 1 } else { promptShown = 0 }
+                let running = await store.findShellAgent(tabID)
+                if rt.provider != .codex, running, ClaudeScreen.showsPrompt(store.screenLines(tabID, count: 14)) { promptShown += 1 } else { promptShown = 0 }
                 if composer || promptShown >= 10 || (Self.takesInput(rt) && (rt.provider != .codex || rt.tuiReady)) {
                     // A beat for the prompt to be ready for input.
                     try? await Task.sleep(for: .seconds(1))
@@ -1185,7 +1186,6 @@ struct TranscriptPanel: View {
                     }
                     return
                 }
-                let running = store.shellRunsAgent(tabID)
                 if running { sawAgent = true; continue }
                 // Nothing came up in the shell: the start was turned away, by a shell still
                 // busy with its own start-up. Asked once more, now that it has settled.
@@ -1194,7 +1194,7 @@ struct TranscriptPanel: View {
                 guard sawAgent, !store.isStarting(tabID) else { continue }
                 // The agent came and went. omux starts Codex again after its self-update;
                 // anything else is for the user to see in the terminal.
-                store.refreshBusy(tabID)
+                store.refreshBusyNow(tabID)
                 if store.isStarting(tabID) || store.shellRunsAgent(tabID) {
                     sawAgent = false
                     sendNotice = "\(agentName) updated itself; starting it again…"

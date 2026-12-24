@@ -98,7 +98,11 @@
   function nearBottom() {
     return window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
   }
+  // Until when a smooth scroll to the end may still be under way: the end is not reached yet
+  // then, and the view belongs there all the same.
+  let gliding = 0;
   function toBottom(smooth) {
+    gliding = smooth ? performance.now() + 600 : 0;
     if (smooth && !reducedMotion.matches && document.body.scrollHeight - (window.innerHeight + window.scrollY) < 1200) {
       window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
     } else {
@@ -735,7 +739,7 @@
   function render(payload) {
     const switched = payload.session && payload.session !== sessionID;
     const state = switched ? switchSession(payload.session) : null;
-    const stick = switched ? false : nearBottom();
+    const stick = switched ? false : following();
     if (payload.status) queueReadsMidTurn = !!payload.status.queueEditable;
     const update = payload.blocks;
     const blocksChanged = !!update;
@@ -865,7 +869,7 @@
         post({ type: 'rendered', session });
       }, 0);
     }
-    if (stick) { requestAnimationFrame(() => toBottom(true)); unseen = 0; }
+    if (stick) { gliding = performance.now() + 600; requestAnimationFrame(() => toBottom(true)); unseen = 0; }
     else if (added) { unseen += added; }
     updateJump();
     if (finder.open) finder.refresh();
@@ -1091,7 +1095,33 @@
     jump.classList.toggle('show', show);
     jump.textContent = unseen > 0 ? `↓ ${unseen} new` : '↓ Latest';
   }
-  window.addEventListener('scroll', () => { if (nearBottom()) unseen = 0; updateJump(); }, { passive: true });
+  // The message box under the page takes its room from the page as it grows, and gives it back.
+  // A view at the end stays as far from it as it was, so the last lines aren't left behind the
+  // box; one scrolled up keeps the line at its top.
+  let viewWidth = window.innerWidth, viewHeight = window.innerHeight, atEnd = true, fromEnd = 0;
+  function noteEnd() {
+    // The page has its new size before it hears of it: what counts then is where it was before.
+    if (window.innerHeight !== viewHeight || window.innerWidth !== viewWidth) return;
+    atEnd = nearBottom();
+    fromEnd = document.body.scrollHeight - window.innerHeight - window.scrollY;
+  }
+  // Whether new text should be followed.
+  function following() {
+    if (performance.now() < gliding) return true;
+    return window.innerHeight !== viewHeight || window.innerWidth !== viewWidth ? atEnd : nearBottom();
+  }
+  window.addEventListener('scroll', () => { noteEnd(); if (nearBottom()) unseen = 0; updateJump(); }, { passive: true });
+  window.addEventListener('wheel', e => { if (e.deltaY < 0) gliding = 0; }, { passive: true });
+  // Rows unfold and replies grow without a scroll.
+  new ResizeObserver(noteEnd).observe(document.body);
+  window.addEventListener('resize', () => {
+    const sameWidth = window.innerWidth === viewWidth, glides = performance.now() < gliding;
+    viewWidth = window.innerWidth; viewHeight = window.innerHeight;
+    if (glides || (atEnd && !sameWidth)) toBottom();
+    else if (atEnd) window.scrollTo(0, document.body.scrollHeight - window.innerHeight - fromEnd);
+    noteEnd();
+    updateJump();
+  });
 
   // The request of the turn being read stays at the top of the view, so a long card's sides end
   // in its own rounded top instead of running off the page. One head at a time; it slides away

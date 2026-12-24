@@ -150,14 +150,15 @@ extension Store {
                 if rt.statusState == .error { break }
                 // A resumed Claude Code sometimes never reports: its prompt box, steady on the
                 // screen for five seconds, is then taken as the sign it is up.
-                if rt.provider != .codex, shellRunsAgent(id), ClaudeScreen.showsPrompt(screenLines(id, count: 14)) { promptShown += 1 } else { promptShown = 0 }
+                let running = await findShellAgent(id)
+                if rt.provider != .codex, running, ClaudeScreen.showsPrompt(screenLines(id, count: 14)) { promptShown += 1 } else { promptShown = 0 }
                 if ready() || promptShown >= 10 {
                     try? await Task.sleep(for: .seconds(1))
                     done(sendText(text, to: id, submit: true))
                     return
                 }
                 // Nothing in the shell and nothing on its way: the start is asked for once more.
-                idle = shellRunsAgent(id) || isStarting(id) ? 0 : idle + 1
+                idle = running || isStarting(id) ? 0 : idle + 1
                 if idle == 6 { start(id) }
             }
             ComposeDrafts.text[id] = text

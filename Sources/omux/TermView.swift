@@ -134,6 +134,12 @@ final class TermView: LocalProcessTerminalView {
 
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    /// Whether what is typed goes to the terminal.
+    var holdsKeyboard: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder === self || responder.isDescendant(of: self)
+    }
+
     /// A decision must come from the live screen, even if the user scrolled up.
     func permissionLines() -> [String] { screenRows(scrollback: 0) }
 
@@ -142,10 +148,19 @@ final class TermView: LocalProcessTerminalView {
         Array(screenRows(scrollback: count).suffix(count))
     }
 
+    /// Without the spaces that fill the row, looked for from its end: a screen is read many
+    /// times a minute, and going through each row's characters twice was most of the read.
+    nonisolated static func trimmingEnd(_ text: String) -> String {
+        let bytes = text.utf8
+        var end = bytes.endIndex
+        while end > bytes.startIndex, bytes[bytes.index(before: end)] == UInt8(ascii: " ") { end = bytes.index(before: end) }
+        return end == bytes.endIndex ? text : String(text[..<end])
+    }
+
     private func screenRows(scrollback: Int) -> [String] {
         guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: scrollback)) else { return [] }
         var lines = snapshot.rows.map { row in
-            String(row.text.reversed().drop { $0 == " " }.reversed())
+            Self.trimmingEnd(row.text)
         }
         while lines.last == "" { lines.removeLast() }
         return lines
@@ -431,8 +446,8 @@ final class TermView: LocalProcessTerminalView {
         return result
     }
 
-    /// File paths that appear in `text` and still exist, oldest first.
-    nonisolated static func mentionedPaths(in text: String) -> [String] {
+    /// Files inside `folders` whose paths appear in `text` and still exist, oldest first.
+    nonisolated static func mentionedPaths(in text: String, within folders: [String]) -> [String] {
         let regex = try! NSRegularExpression(pattern: #"(?<![\w])(?:~|/)[\w.+@%~/-]+"#)
         var seen = Set<String>()
         var result: [String] = []
@@ -442,7 +457,7 @@ final class TermView: LocalProcessTerminalView {
                 result.remove(at: i); result.append(path)
             }
         }
-        return result
+        return result.filter { CLIScope.allowed(directory: $0, within: folders) }
     }
 
     override nonisolated func bell(source: Terminal) {
@@ -466,7 +481,10 @@ struct TerminalHost: NSViewRepresentable {
     /// A session dropped on the terminal, with the edge it landed on.
     var onDropSession: ((UUID, Edge) -> Void)? = nil
 
-    final class Coordinator { var currentID: UUID? }
+    final class Coordinator {
+        var currentID: UUID?
+        var visible = true
+    }
 
     /// Notices clicks on the way to the terminal without taking them, and takes sessions
     /// dragged from the sidebar or another pane (AppKit drags, which SwiftUI's own drop
@@ -545,7 +563,10 @@ struct TerminalHost: NSViewRepresentable {
         container.layer?.backgroundColor = theme.background.cgColor
         // Under a transcript the terminal keeps its size and screen but doesn't draw.
         let visible = context.environment.terminalVisible
-        if termView.isHidden == visible { termView.isHidden = !visible }
+        context.coordinator.visible = visible
+        if !visible, !termView.isHidden, termView.holdsKeyboard {
+            putAway(from: container, context.coordinator)
+        } else if termView.isHidden == visible { termView.isHidden = !visible }
         guard context.coordinator.currentID != termView.tabID || termView.superview !== container else { return }
         context.coordinator.currentID = termView.tabID
         container.subviews.forEach { $0.removeFromSuperview() }
@@ -556,6 +577,21 @@ struct TerminalHost: NSViewRepresentable {
             DispatchQueue.main.async {
                 termView.window?.makeFirstResponder(termView)
             }
+        }
+    }
+
+    /// Hides the terminal once the keyboard has left it. Hidden with the keyboard in it, a view
+    /// has AppKit look for the next one to give it to; that asks SwiftUI for its views, which
+    /// never answers in the middle of an update. It is out of sight already, and the message
+    /// box takes the keyboard when it appears: only after a second is it taken away.
+    private func putAway(from container: Container, _ coordinator: Coordinator, tries: Int = 10) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard !coordinator.visible, termView.superview === container, !termView.isHidden else { return }
+            if termView.holdsKeyboard {
+                if tries > 1 { putAway(from: container, coordinator, tries: tries - 1); return }
+                termView.window?.makeFirstResponder(nil)
+            }
+            termView.isHidden = true
         }
     }
 }

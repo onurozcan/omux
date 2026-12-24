@@ -13,14 +13,25 @@ enum ClaudePermissionMenu {
 
     static func once(_ lines: [String]) -> String? {
         if numbered(lines) != nil { return "1" }
-        // Older unnumbered dialogs put a cursor next to exactly one of the last two choices.
-        let pair = lines.suffix(6).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " │\t")).lowercased() }
-            .filter { !$0.isEmpty && !$0.hasPrefix("esc to cancel") && !$0.hasPrefix("enter to select") && !$0.hasPrefix("╰─") }
-            .suffix(2)
-        guard pair.count == 2, let first = pair.first?.wholeMatch(of: #/(❯\s*)?(?:yes|allow)(?: once)?/#),
-              let last = pair.last?.wholeMatch(of: #/(❯\s*)?(?:no|deny)/#),
-              (first.1 == nil) != (last.1 == nil) else { return nil }
-        return first.1 != nil ? "\r" : "y"
+        // Two unnumbered rows with the cursor on one of them. In auto mode "No" comes first and
+        // has the cursor. A lost arrow key leaves Return on the refusal, never on the approval.
+        let rows = lines.suffix(6).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " │\t")).lowercased() }
+            .filter { !$0.isEmpty && !isFooter($0) }
+            .suffix(2).map { $0.wholeMatch(of: #/(❯\s*)?(?:((?:yes|allow)(?: once)?)|no|deny)/#) }
+        guard rows.count == 2, let first = rows[0], let last = rows[1],
+              (first.2 == nil) != (last.2 == nil), (first.1 == nil) != (last.1 == nil) else { return nil }
+        let allowIsFirst = first.2 != nil
+        if (allowIsFirst ? first.1 : last.1) != nil { return "\r" }
+        return (allowIsFirst ? "\u{1b}[A" : "\u{1b}[B") + "\r"
+    }
+
+    /// The keys listed under the choices, in whichever order: "Esc to cancel · Tab to amend"
+    /// became "tab to amend · esc to cancel" in Claude Code 2.1.358. Lowercased text.
+    private static func isFooter(_ text: String) -> Bool {
+        text.hasPrefix("esc to cancel") || text.hasPrefix("enter to select") || text.hasPrefix("╰─") ||
+            text.split(separator: "·").allSatisfy {
+                $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/(?:esc|enter|tab|(?:shift|ctrl)\+[a-z]+) to [a-z ]+/#) != nil
+            }
     }
 
     private static func numbered(_ lines: [String]) -> (titles: [String], menu: String)? {
@@ -32,8 +43,7 @@ enum ClaudePermissionMenu {
         for line in lines[start...] {
             let text = line.trimmingCharacters(in: CharacterSet(charactersIn: " │\t"))
             if text.isEmpty { continue }
-            let hint = text.lowercased()
-            if hint.hasPrefix("esc to cancel") || hint.hasPrefix("enter to select") || hint.hasPrefix("╰─") {
+            if isFooter(text.lowercased()) {
                 footer = true
                 continue
             }
@@ -73,5 +83,22 @@ enum ClaudePermissionMenu {
             let key = String(index + 1)
             return (key + "\n" + menu, title, key)
         }
+    }
+}
+
+/// Claude Code's /mcp dialog as it reads on the screen, before and since 2.1.358.
+/// Matched closely: Escape is sent on it, and would stop an agent or refuse a request.
+enum ClaudeMCPDialog {
+    /// The list of servers.
+    static func listsServers(_ lines: [String]) -> Bool {
+        lines.contains {
+            let text = $0.trimmingCharacters(in: CharacterSet(charactersIn: " │\t"))
+            return text == "MCP servers" || text.hasPrefix("Manage MCP servers")
+        }
+    }
+
+    /// One server, with its options.
+    static func showsServer(_ lines: [String]) -> Bool {
+        lines.suffix(4).contains { $0.lowercased().firstMatch(of: #/\besc to (?:go )?back\b/#) != nil }
     }
 }

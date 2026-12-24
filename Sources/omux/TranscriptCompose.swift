@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,7 +13,9 @@ enum ComposeDrafts {
     static var text: [UUID: String] = load()
     /// Files attached per session, kept while you switch around; sent with the next message.
     static var attachments: [UUID: [URL]] = [:]
-    static var version = 0
+    /// Raised after something other than typing changed a draft or its attachments.
+    static var version = 0 { didSet { changed.send() } }
+    static let changed = PassthroughSubject<Void, Never>()
     static var pendingSection: [UUID: String] = [:]
     private static let key = "transcriptDrafts"
 
@@ -75,7 +78,7 @@ struct ComposeBox: View {
     /// Reorders, removes or sends the queue: "up", "down", "remove" or "now", and the prompt's block.
     var onQueue: (String, Int) -> Void = { _, _ in }
 
-    @State private var draft = ""
+    @State private var draft: String
     @State private var suggestions: [Suggestion] = []
     @State private var planning = false
     @State private var templateID: UUID?
@@ -98,7 +101,7 @@ struct ComposeBox: View {
     @State private var codexSkills: [String] = []
     @State private var files: FileIndex?
     @State private var saveWork: DispatchWorkItem?
-    @State private var attachments: [URL] = []
+    @State private var attachments: [URL]
     /// Attached files are on their way to the session's machine; the message goes when they are there.
     @State private var uploading = false
     @State private var dropping = false
@@ -106,6 +109,24 @@ struct ComposeBox: View {
     @State private var pasteMonitor: Any?
     /// The message field has the keyboard; see `PromptEditor`.
     @State private var focused = false
+
+    init(tabID: UUID, name: String, provider: SessionProvider, theme: Theme, model: SessionTranscript, notice: Binding<String?>,
+         send: @escaping (String, Bool) -> Void, onFocus: @escaping () -> Void = {}, addressed: Bool = false,
+         onQueue: @escaping (String, Int) -> Void = { _, _ in }) {
+        self.tabID = tabID
+        self.name = name
+        self.provider = provider
+        self.theme = theme
+        self.model = model
+        _notice = notice
+        self.send = send
+        self.onFocus = onFocus
+        self.addressed = addressed
+        self.onQueue = onQueue
+        // There from the first frame: filled in afterwards, the box opened empty and jumped.
+        _draft = State(initialValue: ComposeDrafts.text[tabID] ?? "")
+        _attachments = State(initialValue: ComposeDrafts.attachments[tabID] ?? [])
+    }
 
     struct Suggestion: Identifiable, Equatable {
         let id: String
@@ -127,6 +148,19 @@ struct ComposeBox: View {
     private var isAgent: Bool { provider.isAgent }
     private var isHQ: Bool { store.headquarters?.tab.id == tabID }
     private var sendingHQ: Bool { isHQ && store.hqDelivery.busy }
+    private var empty: Bool { draft.allSatisfy(\.isWhitespace) }
+
+    /// The agent asks something first. The box stays as it is, to go on writing in; nothing
+    /// is sent from it, so a late Return can't land on the question.
+    private var waiting: Bool {
+        guard !planning, let runtime = store.runtime[tabID] else { return false }
+        switch runtime.provider {
+        case .codex: return runtime.hasInputDialog || codex.question(for: tabID)?.blocking == true
+        case .claude: return runtime.hasInputDialog && (runtime.awaitsQuestion || model.pendingTool?.name == "AskUserQuestion")
+        default: return false
+        }
+    }
+    private static let answerFirst = "Answer the question first. Your message stays here."
 
     /// The word being typed: the text after the last whitespace.
     private var token: String {
@@ -204,8 +238,7 @@ struct ComposeBox: View {
                       event.charactersIgnoringModifiers?.lowercased() == "v" else { return event }
                 return pasteFromClipboard() ? nil : event
             }
-            attachments = ComposeDrafts.attachments[tabID] ?? []
-            draft = ComposeDrafts.text[tabID] ?? ""
+            syncDraft()
             // Only the selected pane's box takes the keyboard; several panes appearing at once
             // would otherwise fight over it and move the selection to the last one.
             if store.foregroundSessionID == tabID { focused = true }
@@ -214,9 +247,13 @@ struct ComposeBox: View {
         .onChange(of: store.selectedTabID) { _, id in
             if id == tabID, !focused { focused = true }
         }
+        .onReceive(TerminalPeek.shared.$tabs.map { $0.contains(tabID) }.removeDuplicates().dropFirst()) { peeking in
+            // Back from the terminal: what is typed next is a message.
+            if !peeking, store.foregroundSessionID == tabID, store.terminal(ifRunning: tabID)?.holdsKeyboard == true { focused = true }
+        }
         .onChange(of: draft) { _, text in
             // A file dropped on the field lands as its path; an image becomes an attachment instead.
-            if text.contains("/"), let (rest, found) = Self.imagePaths(in: text), !found.isEmpty {
+            if let (rest, found) = Self.imagePaths(in: text), !found.isEmpty {
                 draft = rest
                 add(found)
                 return
@@ -226,14 +263,22 @@ struct ComposeBox: View {
             refreshSuggestions()
             saveSoon()
         }
-        .onChange(of: ComposeDrafts.version) { _, _ in
-            let text = ComposeDrafts.text[tabID] ?? ""
-            if text != draft { draft = text }
-            let files = ComposeDrafts.attachments[tabID] ?? []
-            if files != attachments { attachments = files }
-        }
+        .onReceive(ComposeDrafts.changed) { PromptEditor.resizing { syncDraft() } }
         .onChange(of: focused) { _, now in if now { onFocus() } }
         .onDisappear { if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }; pasteMonitor = nil }
+    }
+
+    /// What is typed is the session's draft at once, not when SwiftUI next comes round to it:
+    /// a change to another session's draft in between would bring the text before it back.
+    private var typed: Binding<String> {
+        Binding(get: { draft }, set: { draft = $0; ComposeDrafts.text[tabID] = $0 })
+    }
+
+    /// Takes over a draft that was changed elsewhere: sent, given back, quoted into.
+    private func syncDraft() {
+        let text = ComposeDrafts.text[tabID] ?? "", files = ComposeDrafts.attachments[tabID] ?? []
+        if text != draft { draft = text }
+        if files != attachments { attachments = files }
     }
 
     private var composerBorder: Color {
@@ -243,11 +288,8 @@ struct ComposeBox: View {
     }
 
     @ViewBuilder private var composerBox: some View {
-        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let empty = empty, waiting = waiting
         let runtime = store.runtime[tabID] ?? TabRuntime()
-        let waiting = !planning && (runtime.provider == .codex && (runtime.hasInputDialog || codex.question(for: tabID)?.blocking == true) ||
-            runtime.provider == .claude && runtime.hasInputDialog && (runtime.awaitsQuestion || model.pendingTool?.name == "AskUserQuestion"))
-        let savedDraft = !empty || !attachments.isEmpty || !additions.isEmpty
         VStack(alignment: .leading, spacing: 0) {
             queueShelf(runtime)
             if addressed {
@@ -265,7 +307,6 @@ struct ComposeBox: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 13).padding(.top, 9)
             }
-            if !waiting && !suggestions.isEmpty { suggestionList }
             if planning {
                 HStack(spacing: 6) {
                     Label(planTemplate?.name ?? "Plan as workflow", systemImage: "arrow.triangle.branch").lineLimit(1)
@@ -275,31 +316,18 @@ struct ComposeBox: View {
                         .buttonStyle(IconButtonStyle(size: 20)).help("Send to session instead")
                 }.font(.caption).foregroundStyle(Color.workspaceMint).padding(.horizontal, 13).padding(.top, 7)
             }
-            if waiting && (savedDraft || provider == .codex && codex.settings[tabID] != nil) {
-                HStack(spacing: 8) {
-                    if provider == .codex, let settings = codex.settings[tabID] {
-                        codexModeChip(settings)
-                    }
-                    Spacer(minLength: 0)
-                    if savedDraft {
-                        Label("Draft saved", systemImage: "square.and.pencil")
-                    }
-                }
-                .font(.system(size: 12)).foregroundStyle(WorkspaceStyle.muted)
-                .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
-                .padding(.horizontal, 12).padding(.vertical, 8)
-            } else if !waiting {
-                if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
-                promptField(empty: empty)
-                composerControls(runtime, empty: empty)
-            }
+            if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
+            promptField(empty: empty, waiting: waiting)
+            composerControls(runtime, empty: empty, waiting: waiting)
         }
         .onChange(of: waiting) { _, now in
-            if now { focused = false }
-            else if store.foregroundSessionID == tabID { focused = true }
+            guard !now else { return }
+            if notice == Self.answerFirst { notice = nil }
+            if store.foregroundSessionID == tabID { focused = true }
         }
         .background(Persistence.workspaceEnabled ? WorkspaceStyle.paper : Color.primary.opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(composerBorder, lineWidth: dropping ? 1.5 : 1))
+        .overlay(alignment: .top) { suggestionMenu }
         .onReceive(shelf.focus) { target in
             guard tabID == target else { return }
             draft = ComposeDrafts.text[tabID] ?? draft
@@ -312,9 +340,10 @@ struct ComposeBox: View {
         .padding(.bottom, 12)
     }
 
-    private func promptField(empty: Bool) -> some View {
-        PromptEditor(tabID: tabID, text: $draft, focused: $focused, placeholder: placeholder, fontSize: Persistence.workspaceEnabled ? 14 : 13,
-                     lines: expanded ? 7...18 : (focusMode ? 1...10 : 2...10)) { key in
+    private func promptField(empty: Bool, waiting: Bool) -> some View {
+        PromptEditor(tabID: tabID, text: typed, focused: $focused,
+                     placeholder: waiting ? "Answer above, or draft your next message…" : placeholder, fontSize: Persistence.workspaceEnabled ? 14 : 13,
+                     lines: expanded && !waiting ? 7...18 : (focusMode ? 1...10 : 2...10)) { key in
             switch key {
             case .submit: submit(); return true
             case .submitAndAdvance:
@@ -332,7 +361,7 @@ struct ComposeBox: View {
         .padding(.bottom, 8)
     }
 
-    private func composerControls(_ runtime: TabRuntime, empty: Bool) -> some View {
+    private func composerControls(_ runtime: TabRuntime, empty: Bool, waiting: Bool) -> some View {
         let layout = stackActions
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 6))
@@ -340,7 +369,7 @@ struct ComposeBox: View {
             chips(runtime)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chipRoom = $0 }
-            composerActions(runtime, empty: empty).fixedSize()
+            composerActions(runtime, canSend: !empty && !sendingHQ && !waiting).fixedSize()
         }
         .onGeometryChange(for: Bool.self) {
             ComposerControlsLayout.stackActions(width: $0.size.width, workspace: Persistence.workspaceEnabled)
@@ -350,17 +379,12 @@ struct ComposeBox: View {
         .padding(.bottom, 9)
     }
 
-    private func composerActions(_ runtime: TabRuntime, empty: Bool) -> some View {
+    private func composerActions(_ runtime: TabRuntime, canSend: Bool) -> some View {
         HStack(spacing: 6) {
-            if Persistence.workspaceEnabled {
-                Button { expanded.toggle(); focused = true } label: {
-                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                }
-                .buttonStyle(IconButtonStyle(size: 22))
-                .foregroundStyle(.secondary)
-                .help(expanded ? "Collapse prompt" : "Expand prompt for writing")
-            }
-            if isAgent, runtime.statusState == .working {
+            if isAgent {
+                // Its place is kept while the agent rests: a button that came in between the
+                // others moved them, and a click on its way to one of them stopped the agent.
+                let working = runtime.statusState == .working
                 Button { store.interruptTurn(tabID) } label: {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 10, weight: .bold))
@@ -371,6 +395,18 @@ struct ComposeBox: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(".", modifiers: .command)
                 .help("Interrupt the agent (⌘.)")
+                .disabled(!working)
+                .opacity(working ? 1 : 0)
+                .allowsHitTesting(working)
+                .accessibilityHidden(!working)
+            }
+            if Persistence.workspaceEnabled {
+                Button { PromptEditor.resizing { expanded.toggle() }; focused = true } label: {
+                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+                .buttonStyle(IconButtonStyle(size: 22))
+                .foregroundStyle(.secondary)
+                .help(expanded ? "Collapse prompt" : "Expand prompt for writing")
             }
             Button { dictate() } label: { Image(systemName: "mic") }
                 .buttonStyle(IconButtonStyle(size: 24))
@@ -379,19 +415,19 @@ struct ComposeBox: View {
             if Persistence.workspaceEnabled, !planning {
                 Button { submit(advance: true) } label: { Image(systemName: "arrow.up.forward") }
                     .buttonStyle(IconButtonStyle(size: 24))
-                    .disabled(empty || sendingHQ)
+                    .disabled(!canSend)
                     .help("Send and go to the next Inbox item (⇧⌘Return)")
                     .accessibilityLabel("Send and go to next Inbox item")
             }
             Button(action: submit) {
                 Image(systemName: planning ? "arrow.triangle.branch" : "arrow.up")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(empty ? Color.secondary : Persistence.workspaceEnabled ? WorkspaceStyle.onAccent : Color.white)
+                    .foregroundStyle(!canSend ? Color.secondary : Persistence.workspaceEnabled ? WorkspaceStyle.onAccent : Color.white)
                     .frame(width: Persistence.workspaceEnabled ? 30 : 26, height: Persistence.workspaceEnabled ? 30 : 26)
-                    .background(empty ? Color.primary.opacity(0.08) : Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent, in: Circle())
+                    .background(!canSend ? Color.primary.opacity(0.08) : Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent, in: Circle())
             }
             .buttonStyle(.plain)
-            .disabled(empty || sendingHQ)
+            .disabled(!canSend)
             .keyboardShortcut(.return, modifiers: .command)
             .help(planning ? "Create editable workflow in Backlog" : "Return to send · Shift-Return for a new line · ⌘Return to send")
         }
@@ -828,8 +864,8 @@ struct ComposeBox: View {
     /// Prompts sent while the agent works wait here, on top of the box they were typed in,
     /// until it takes them.
     @ViewBuilder private func queueShelf(_ runtime: TabRuntime) -> some View {
-        let items = model.blocks.filter(\.inQueue)
-        if !items.isEmpty, runtime.statusState == .working || runtime.statusState == .blocked {
+        let items = runtime.statusState == .working || runtime.statusState == .blocked ? model.blocks.filter(\.inQueue) : []
+        if !items.isEmpty {
             // Claude Code's queue can be changed while it works; Codex takes its own at the turn's end.
             let editable = provider == .claude && runtime.statusState == .working
             VStack(spacing: 1) {
@@ -873,6 +909,24 @@ struct ComposeBox: View {
 
     // MARK: Suggestions
 
+    /// Over the conversation, standing on the box. Inside the box it made it jump with each
+    /// letter, from three lines to fourteen and back.
+    private var suggestionMenu: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return ZStack {
+            if !suggestions.isEmpty {
+                suggestionList
+                    .background(Persistence.workspaceEnabled ? WorkspaceStyle.raised : Color(nsColor: theme.background), in: shape)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Persistence.workspaceEnabled ? WorkspaceStyle.stroke : Color.primary.opacity(0.15)).allowsHitTesting(false))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 3)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.1), value: suggestions.isEmpty)
+        .alignmentGuide(.top) { $0[.bottom] + 6 }
+    }
+
     private var suggestionList: some View {
         VStack(spacing: 0) {
             ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, item in
@@ -881,15 +935,27 @@ struct ComposeBox: View {
                     Text(item.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     Spacer()
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 9)
                 .frame(height: 24)
-                .background(index == selected ? Color.accent.opacity(0.18) : .clear)
+                .background(index == selected ? Color.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
                 .onTapGesture { selected = index; _ = accept() }
             }
         }
-        .padding(.vertical, 4)
-        .overlay(alignment: .bottom) { Hairline() }
+        .padding(4)
+    }
+
+    /// The commands `query` can stand for. The one it spells out comes first, so that Return
+    /// runs the command as typed and not a longer one it is part of.
+    static func commands(_ items: [CommandIndex.Command], matching query: String) -> [CommandIndex.Command] {
+        let found = items.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+        guard let exact = found.firstIndex(where: { $0.name.lowercased() == query }) else { return found }
+        return [found[exact]] + found[..<exact] + found[(exact + 1)...]
+    }
+
+    /// Whether Return takes the suggestion: not when it is what was typed already, which is sent.
+    static func completes(_ item: Suggestion, token: String) -> Bool {
+        item.id.hasPrefix("plan:") || item.insert != token
     }
 
     private func refreshSuggestions() {
@@ -903,7 +969,7 @@ struct ComposeBox: View {
                     items.append(.init(name: command.id, detail: command.detail))
                 }
             }
-            suggestions = items.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+            suggestions = Self.commands(items, matching: query)
                 .prefix(8)
                 .map { Suggestion(id: "/" + $0.name, title: "/" + $0.name, detail: $0.detail, insert: "/" + $0.name) }
         } else if provider == .codex, token.hasPrefix("$"), machine == nil {
@@ -983,6 +1049,10 @@ struct ComposeBox: View {
         guard Self.canSubmit(tabID: tabID, foreground: store.foregroundSessionID,
                              editor: NSApp.keyWindow?.firstResponder as? PromptTextView,
                              event: NSApp.currentEvent) else { return }
+        if waiting {
+            if !empty { notice = Self.answerFirst }
+            return
+        }
         // Handle settings before building a prompt from attachments or the selected context.
         if Persistence.workspaceEnabled, isAgent, machine == nil, let section = AgentSection.command(draft) {
             draft = ""
@@ -990,7 +1060,8 @@ struct ComposeBox: View {
             agentTools = section
             return
         }
-        if accept() { return }
+        if suggestions.indices.contains(selected), Self.completes(suggestions[selected], token: token), accept() { return }
+        suggestions = []
         if planning {
             guard let group = workflowProject, templateID == nil || planTemplate != nil,
                   var flow = WorkspacePlan.make(draft, in: group, template: planTemplate) else {
@@ -1151,12 +1222,29 @@ struct ComposeBox: View {
         return url
     }
 
+    /// Whether the text could hold a path to an image: a slash, and an image's extension after
+    /// a dot. Asked on every key, so it goes through the bytes once and no further.
+    static func mayNameImage(_ text: String) -> Bool {
+        var text = text
+        return text.withUTF8 { bytes in
+            guard bytes.contains(UInt8(ascii: "/")) else { return false }
+            return bytes.indices.contains { dot in
+                bytes[dot] == UInt8(ascii: ".") && imageExtensions.contains { name in
+                    // Setting the bit that tells the cases of a letter apart.
+                    dot + name.count < bytes.count && name.indices.allSatisfy { bytes[dot + 1 + $0] | 0x20 == name[$0] }
+                }
+            }
+        }
+    }
+    private static let imageExtensions = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tif"].map { Array($0.utf8) }
+    private static let imagePath = try! NSRegularExpression(pattern: #"(?:"((?:/|~/)[^"\n]+\.(?:png|jpe?g|gif|webp|heic|tiff?))"|((?:/|~/)\S+\.(?:png|jpe?g|gif|webp|heic|tiff?)))"#, options: .caseInsensitive)
+
     /// Absolute paths to image files that exist, pulled out of the text: the rest, and the files.
     private static func imagePaths(in text: String) -> (String, [URL])? {
-        let pattern = try! NSRegularExpression(pattern: #"(?:"((?:/|~/)[^"\n]+\.(?:png|jpe?g|gif|webp|heic|tiff?))"|((?:/|~/)\S+\.(?:png|jpe?g|gif|webp|heic|tiff?)))"#, options: .caseInsensitive)
+        guard mayNameImage(text) else { return nil }
         var out = text
         var urls: [URL] = []
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+        for match in imagePath.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             let quoted = Range(match.range(at: 1), in: text).map { String(text[$0]) }
             guard let path = quoted ?? Range(match.range(at: 2), in: text).map({ String(text[$0]) }) else { continue }
             let full = (path as NSString).expandingTildeInPath
@@ -1170,13 +1258,13 @@ struct ComposeBox: View {
     }
 
     private func add(_ urls: [URL]) {
-        for url in urls where !attachments.contains(url) { attachments.append(url) }
+        PromptEditor.resizing { for url in urls where !attachments.contains(url) { attachments.append(url) } }
         ComposeDrafts.attachments[tabID] = attachments
         focused = true
     }
 
     private func remove(_ url: URL) {
-        attachments.removeAll { $0 == url }
+        PromptEditor.resizing { attachments.removeAll { $0 == url } }
         ComposeDrafts.attachments[tabID] = attachments.isEmpty ? nil : attachments
     }
 

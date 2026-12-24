@@ -199,7 +199,7 @@ final class HeadquartersTests: XCTestCase {
         XCTAssertNil(Store.allowKeys(for: ["❯ 1. Allow all edits", "2. No"]))
         XCTAssertEqual(Store.allowKeys(for: ["1. Yes", "❯ 2. " + option]), "1")
         XCTAssertEqual(Store.allowKeys(for: ["❯ Yes", "No"]), "\r")
-        XCTAssertEqual(Store.allowKeys(for: ["Yes", "❯ No"]), "y")
+        XCTAssertEqual(Store.allowKeys(for: ["Yes", "❯ No"]), "\u{1b}[A\r")
     }
 
     func testAmbiguousGeminiChoicesRetainEveryID() {

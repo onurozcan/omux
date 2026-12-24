@@ -20,7 +20,14 @@ struct PromptEditor: NSViewRepresentable {
 
     static let lineSpacing: CGFloat = 3
 
-    @State private var height: CGFloat = 0
+    /// Counts the times the text took another height: each asks SwiftUI for the size again.
+    @State private var resized = 0
+
+    /// Changes the box's height in one short movement, or at once with Reduce Motion on.
+    @MainActor static func resizing(_ change: () -> Void) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() }
+        else { withAnimation(.easeOut(duration: 0.13), change) }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -70,6 +77,7 @@ struct PromptEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: PromptScrollView, context: Context) {
+        _ = resized
         context.coordinator.update(self)
     }
 
@@ -79,9 +87,9 @@ struct PromptEditor: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PromptScrollView, context: Context) -> CGSize? {
-        let line = context.coordinator.lineHeight
-        let visible = min(max(height, line * CGFloat(lines.lowerBound)), line * CGFloat(lines.upperBound))
-        return CGSize(width: proposal.width ?? nsView.frame.width, height: visible)
+        _ = resized
+        let width = proposal.width ?? nsView.frame.width
+        return CGSize(width: width, height: context.coordinator.place(at: width))
     }
 
     @MainActor
@@ -91,7 +99,11 @@ struct PromptEditor: NSViewRepresentable {
         private var styled: CGFloat = 0
         private let undo = UndoManager()
         private var syncedText = ""
-        private var pendingHeight: CGFloat?
+        /// The height the text takes, and the width it was worked out for.
+        private var measured: (width: CGFloat, height: CGFloat)?
+        /// The height the field was last given.
+        private var placed: CGFloat = 0
+        private var fitting = false
         private var reportingFocus = false
         private var applyingFocus = false
 
@@ -109,6 +121,7 @@ struct PromptEditor: NSViewRepresentable {
 
         func update(_ editor: PromptEditor) {
             let resize = parent.lines != editor.lines || styled != editor.fontSize
+            if resize { measured = nil }
             guard let view else { return }
             let changedTab = view.ownerID != editor.tabID
             if changedTab {
@@ -132,6 +145,7 @@ struct PromptEditor: NSViewRepresentable {
                 syncedText = editor.text
                 view.breakUndoCoalescing()
                 view.string = syncedText
+                measured = nil
                 undo.removeAllActions()
                 let caret = NSRange(location: view.textStorage?.length ?? 0, length: 0)
                 view.setSelectedRange(caret)
@@ -161,23 +175,65 @@ struct PromptEditor: NSViewRepresentable {
             }
         }
 
-        /// The height for the text, up to `lines`: what lies below the last line that fits is never laid out.
-        func fit() {
-            guard let view, let layout = view.layoutManager, let container = view.textContainer,
-                  container.size.width > 0 else { return }
+        /// The height for the text at `width`, up to `lines`: what lies below the last line that
+        /// fits is never laid out.
+        func height(at width: CGFloat) -> CGFloat {
             let line = lineHeight
-            let cap = line * CGFloat(parent.lines.upperBound)
-            layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: 0, width: container.size.width, height: cap + line), in: container)
-            let used = layout.usedRect(for: container).height
-            let height = min(max(ceil(used), line * CGFloat(parent.lines.lowerBound)), cap)
-            // Coalesce edits and resizes that happen during the same layout pass.
-            if pendingHeight != nil { pendingHeight = height; return }
-            guard abs(height - parent.height) > 0.5 else { return }
-            pendingHeight = height
+            let low = line * CGFloat(parent.lines.lowerBound), cap = line * CGFloat(parent.lines.upperBound)
+            guard width.isFinite, width > 1 else { return measured?.height ?? low }
+            if let measured, abs(measured.width - width) < 0.5 { return measured.height }
+            var used: CGFloat = 0
+            if let view, let layout = view.layoutManager, let container = view.textContainer {
+                if abs(container.size.width - width) < 0.5 {
+                    layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: 0, width: width, height: cap + line), in: container)
+                    used = layout.usedRect(for: container).height
+                } else {
+                    // Asked before the field has this width, as when it first opens. A draft
+                    // measured only once it was on screen showed two lines, then jumped.
+                    used = Self.height(of: view.string, attributes: view.typingAttributes, width: width, cap: cap + line)
+                }
+            }
+            let height = min(max(ceil(used), low), cap)
+            measured = (width, height)
+            return height
+        }
+
+        /// The height SwiftUI gives the field.
+        func place(at width: CGFloat) -> CGFloat {
+            placed = height(at: width)
+            return placed
+        }
+
+        /// A text's height at a width no text view has, laid out as the field would.
+        private static func height(of text: String, attributes: [NSAttributedString.Key: Any], width: CGFloat, cap: CGFloat) -> CGFloat {
+            // More than fits in the tallest field, however narrow its letters.
+            let storage = NSTextStorage(string: String(text.prefix(12_000)), attributes: attributes)
+            let layout = NSLayoutManager()
+            layout.allowsNonContiguousLayout = true
+            storage.addLayoutManager(layout)
+            let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: 0, width: width, height: cap), in: container)
+            return layout.usedRect(for: container).height
+        }
+
+        /// The text's height now, at the width the field has; nil before it has one.
+        private var fitted: CGFloat? {
+            guard let width = view?.textContainer?.size.width, width > 1 else { return nil }
+            return height(at: width)
+        }
+
+        /// Asks for another size when the text no longer takes the one the field has. Once per
+        /// pass, after it: this can be called while SwiftUI lays the box out.
+        func fit() {
+            guard !fitting, let height = fitted, abs(height - placed) > 0.5 else { return }
+            fitting = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.view != nil, let height = self.pendingHeight else { return }
-                self.pendingHeight = nil
-                if abs(height - self.parent.height) > 0.5 { self.parent.height = height }
+                guard let self else { return }
+                self.fitting = false
+                guard let height = self.fitted, abs(height - self.placed) > 0.5 else { return }
+                self.parent.resized += 1
             }
         }
 
@@ -214,13 +270,20 @@ struct PromptEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let view, (notification.object as? NSTextView) === view else { return }
-            publishText()
-            fit()
+            measured = nil
+            guard let height = fitted, abs(height - placed) > 0.5 else { publishText(); return }
+            PromptEditor.resizing {
+                publishText()
+                parent.resized += 1
+            }
         }
 
         func publishText() {
             guard let view, view.ownerID == parent.tabID, !view.hasMarkedText() else { return }
-            let text = view.string
+            var text = view.string
+            // The text view's own storage, read a character at a time through Objective-C: every
+            // comparison and search below it would be, on each key, until it is copied once.
+            text.makeContiguousUTF8()
             guard syncedText != text else { return }
             syncedText = text
             parent.text = text
@@ -257,6 +320,12 @@ final class PromptScrollView: NSScrollView {
 
     override func layout() {
         super.layout()
+        // While the box grows the text is scrolled by what doesn't fit yet, and the last step
+        // left a fraction of a pixel of it.
+        if let documentView, documentView.frame.height <= contentSize.height + 0.5, contentView.bounds.origin.y != 0 {
+            contentView.scroll(to: .zero)
+            reflectScrolledClipView(contentView)
+        }
         guard abs(contentSize.width - laidOutWidth) > 0.5 else { return }
         laidOutWidth = contentSize.width
         onLayout?()

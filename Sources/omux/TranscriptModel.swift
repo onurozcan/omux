@@ -40,7 +40,8 @@ final class TranscriptModels {
             existing.switchTo(provider)
             return existing
         }
-        let model = SessionTranscript(tab: tab, provider: provider, claudeFile: claudeFile, claudeFolder: claudeFolder, codexThread: codexThread)
+        let model = SessionTranscript(tab: tab, provider: provider, claudeFile: claudeFile,
+                                      findClaudeFile: { await Store.shared.findClaudeTranscript(for: tab.id) }, claudeFolder: claudeFolder, codexThread: codexThread)
         models[tab.id] = model
         return model
     }
@@ -68,9 +69,11 @@ final class TranscriptModels {
 
 extension SessionTranscript {
     /// A session's transcript, with Codex's threads coming from the app's connection to it.
-    convenience init(tab: TabItem, provider: SessionProvider, claudeFile: @escaping () -> URL?, claudeFolder: @escaping () -> URL? = { nil },
+    convenience init(tab: TabItem, provider: SessionProvider, claudeFile: @escaping () -> URL?,
+                     findClaudeFile: (@MainActor () async -> URL?)? = nil, claudeFolder: @escaping () -> URL? = { nil },
                      codexThread: @escaping () -> String?) {
-        self.init(tabID: tab.id, provider: provider, claudeFile: claudeFile, claudeFolder: claudeFolder, codexThread: codexThread, codex: CodexManager.shared)
+        self.init(tabID: tab.id, provider: provider, claudeFile: claudeFile, findClaudeFile: findClaudeFile, claudeFolder: claudeFolder,
+                  codexThread: codexThread, codex: CodexManager.shared)
     }
 }
 

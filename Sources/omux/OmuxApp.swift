@@ -303,11 +303,11 @@ struct ContentView: View {
         return "\(tab?.id.uuidString ?? "")|\(tab.flatMap(store.gitLocation(of:)) ?? "")|\(tab?.worktree?.branch ?? "")"
     }
 
+    private var filesProject: TabGroup? { store.filesProject(shown: inspectorProject) }
+
     /// Folder the file panel shows: the selected session's folder, else its project's.
     private var projectRoot: URL {
-        let tab = store.selectedTab
-        let group = store.selectedGroup
-        let path = tab?.directory ?? group?.directory ?? NSHomeDirectory()
+        let path = store.selectedTab?.directory ?? filesProject?.directory ?? NSHomeDirectory()
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
     }
 
@@ -384,7 +384,7 @@ struct ContentView: View {
                     // In a window too narrow for that width it takes what the session can spare.
                     PanelHandle(width: panelWidth, limit: panelLimit, owner: panelOwner, drag: $panelDrag, onEnd: endPanelDrag)
                         .id(panelOwner)
-                    RightPanel(root: projectRoot, theme: theme)
+                    RightPanel(root: projectRoot, project: filesProject, theme: theme)
                         .frame(width: min(panelWidth, panelRoom))
                         .padding(.bottom, shellGap)
                         .padding(.trailing, shellGap)

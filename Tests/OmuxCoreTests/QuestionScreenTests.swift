@@ -192,4 +192,42 @@ final class QuestionScreenTests: XCTestCase {
         XCTAssertEqual(dialog?.cursor, 0)
         XCTAssertEqual(dialog?.answered, [false])
     }
+
+    /// Captured from Claude Code 2.1.358.
+    func testReadsTheRewordedDialog() throws {
+        func ask(multi: Bool) -> [Question] {
+            [Question(text: "Which colour should the button be?", header: "Colour", options: ["Green", "Blue"],
+                      descriptions: ["The one it has now", "The one on the site"], multi: multi)]
+        }
+        let one = """
+        ❯ ask me
+        ──────────────────────────────────
+          Ask · Colour
+          Which colour should the button be?
+          ❯ 1. Green
+               The one it has now
+            2. Blue
+               The one on the site
+            3. Type something else
+          ↑/↓ to navigate · enter to select · esc to cancel
+        """.components(separatedBy: "\n")
+        let single = try XCTUnwrap(QuestionScreen.parse(one, questions: ask(multi: false)))
+        XCTAssertEqual(single.rows.map(\.kind), [.option(0), .option(1), .type])
+        XCTAssertEqual(single.cursor, 0)
+
+        let many = """
+          Ask · Colour
+          Which colour should the button be?
+          ❯ 1. [ ] Green
+                   The one it has now
+            2. [ ] Blue
+                   The one on the site
+            3. [ ] Type something else
+               Submit
+          ↑/↓ to navigate · space to toggle · esc to cancel
+        """.components(separatedBy: "\n")
+        let multi = try XCTUnwrap(QuestionScreen.parse(many, questions: ask(multi: true)))
+        XCTAssertEqual(multi.rows.map(\.kind), [.option(0), .option(1), .type, .submit])
+        XCTAssertEqual(multi.rows.map(\.checked), [false, false, false, nil])
+    }
 }

@@ -107,6 +107,11 @@ public final class SessionTranscript {
     public let tabID: UUID
     public private(set) var provider: SessionProvider = .shell
     private let claudeFile: () -> URL?
+    /// The same answer, looked for off the main actor: what the repeated looks use.
+    private let findClaudeFile: (@MainActor () async -> URL?)?
+    /// A look for the current conversation is on its way, and whether another was asked for meanwhile.
+    private var looking = false
+    private var lookAgain = false
     private let claudeFolder: () -> URL?
     private let codexThread: () -> String?
     private var url: URL?
@@ -177,11 +182,12 @@ public final class SessionTranscript {
 
 
 
-    public init(tabID: UUID, provider: SessionProvider, claudeFile: @escaping () -> URL?, claudeFolder: @escaping () -> URL? = { nil },
-         codexThread: @escaping () -> String?, codex: CodexThreads? = nil) {
+    public init(tabID: UUID, provider: SessionProvider, claudeFile: @escaping () -> URL?, findClaudeFile: (@MainActor () async -> URL?)? = nil,
+         claudeFolder: @escaping () -> URL? = { nil }, codexThread: @escaping () -> String?, codex: CodexThreads? = nil) {
         self.tabID = tabID
         self.codex = codex
         self.claudeFile = claudeFile
+        self.findClaudeFile = findClaudeFile
         self.claudeFolder = claudeFolder
         self.codexThread = codexThread
         switchTo(provider, force: true)
@@ -354,9 +360,26 @@ public final class SessionTranscript {
         }
     }
 
-    /// The session writes to another file now: start over from it.
+    /// Whether the session writes to another file now.
     private func followNewConversation() {
-        guard url != nil, let now = claudeFile(), now != url else { return }
+        guard url != nil else { return }
+        guard let findClaudeFile else { follow(claudeFile()); return }
+        guard !looking else { lookAgain = true; return }
+        looking = true
+        let generation = generation
+        Task { @MainActor [weak self] in
+            let now = await findClaudeFile()
+            guard let self else { return }
+            self.looking = false
+            // Unloaded, handed over or put away while it was looked for: not this conversation's answer.
+            if generation == self.generation, !self.paused { self.follow(now) }
+            if self.lookAgain { self.lookAgain = false; self.followNewConversation() }
+        }
+    }
+
+    /// Starts over from the file the session writes to now, when it is another one.
+    private func follow(_ now: URL?) {
+        guard url != nil, let now, now != url else { return }
         stopReading()
         // A read of the old file still in flight is dropped when it lands.
         generation += 1

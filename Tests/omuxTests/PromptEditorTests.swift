@@ -201,4 +201,29 @@ final class PromptEditorTests: XCTestCase {
         XCTAssertEqual(draft.text, "に")
         XCTAssertTrue(draft.keys.isEmpty)
     }
+
+    /// A saved draft used to open two lines tall and jump to its height a frame later.
+    func testADraftHasItsHeightBeforeItIsOnScreen() throws {
+        let long = String(repeating: "words that wrap at the edge of the field ", count: 9)
+        for text in ["", "one line", (1...6).map { "line \($0)" }.joined(separator: "\n"), "ends with a new line\n\n", long,
+                     String(repeating: "past the tallest field\n", count: 400)] {
+            let draft = Draft()
+            draft.text = text
+            let host = NSHostingView(rootView: editor(draft).frame(width: 420))
+            let opened = host.fittingSize.height
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(host.fittingSize.height, opened, accuracy: 0.5, "\(text.prefix(20))")
+            // As tall as the text the view itself laid out, within two to ten lines.
+            func find(_ view: NSView) -> PromptTextView? { view as? PromptTextView ?? view.subviews.lazy.compactMap(find).first }
+            let view = try XCTUnwrap(find(host)), layout = try XCTUnwrap(view.layoutManager), container = try XCTUnwrap(view.textContainer)
+            layout.ensureLayout(for: container)
+            let line = layout.defaultLineHeight(for: .systemFont(ofSize: 14)) + PromptEditor.lineSpacing
+            XCTAssertEqual(opened, min(max(ceil(layout.usedRect(for: container).height), 2 * line), 10 * line), accuracy: 1, "\(text.prefix(20))")
+        }
+    }
 }

@@ -76,6 +76,8 @@ struct RightPanel: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var changes = Changes.shared
     let root: URL
+    /// The project `root` belongs to.
+    let project: TabGroup?
     let theme: Theme
     @AppStorage(Prefs.panelTab) private var tab = PanelTab.files.rawValue
     @ObservedObject private var inspector = SessionInspector.shared
@@ -142,7 +144,7 @@ struct RightPanel: View {
             }
 
             Group {
-            if let group = store.selectedGroup, group.isRemote, let host = group.host, current == .files {
+            if let group = project, group.isRemote, let host = group.host, current == .files {
                 // The folder is on another machine: listed there, and files copied here to be shown.
                 let folder = store.selectedTab?.directory ?? group.directory ?? "~"
                 RemoteFilePanel(host: host, folder: folder, theme: theme).id(host + "\n" + folder)

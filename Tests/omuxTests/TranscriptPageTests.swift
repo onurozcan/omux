@@ -670,4 +670,28 @@ final class TranscriptPageTests: XCTestCase {
         XCTAssertTrue(remote.detail.contains("Codex will connect"))
         XCTAssertTrue(remote.detail.contains(".mcp.json"))
     }
+
+    /// The message box takes its room from the page as it grows. The newest lines went behind
+    /// it, and past 120 points the page stopped following the reply.
+    func testTheEndStaysInViewWhileTheMessageBoxGrowsAndShrinks() async throws {
+        let page = try await loadPage()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(page.view)
+        let blocks = (0..<40).map { #"{"id":\#($0),"rev":1,"kind":"\#($0 % 2 == 0 ? "user" : "assistant")","text":"Line \#($0) of a conversation longer than the page."}"# }
+        await page.render(#"{"session":"one","blocks":{"full":true,"total":40,"blocks":[\#(blocks.joined(separator: ","))]}}"#)
+        func fromEnd() async -> Int { Int(await page.run("String(Math.round(document.body.scrollHeight - innerHeight - scrollY))")) ?? -1 }
+        func resize(_ height: CGFloat) async throws {
+            page.view.setFrameSize(NSSize(width: 800, height: height))
+            for _ in 0..<100 where await page.run("String(innerHeight)") != "\(Int(height))" { try await Task.sleep(for: .milliseconds(20)) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        _ = await page.run("scrollTo(0, document.body.scrollHeight); 'ok'")
+        for height: CGFloat in [580, 440, 300, 600] {
+            try await resize(height)
+            let left = await fromEnd()
+            XCTAssertEqual(left, 0, accuracy: 1, "at \(height)")
+        }
+    }
 }
