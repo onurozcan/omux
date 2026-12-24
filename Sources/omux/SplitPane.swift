@@ -24,11 +24,10 @@ struct PaneTree: View {
                 let firstSize = Persistence.workspaceEnabled ? node.dividerPosition(total: total) : (total * fraction).rounded()
                 let handle = Rectangle().fill(Color.clear).contentShape(Rectangle())
                     .frame(width: axis == .horizontal ? 10 : nil, height: axis == .vertical ? 10 : nil)
-                    .onHover { inside in
-                        if inside { (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push() } else { NSCursor.pop() }
-                    }
+                    .resizeCursor(axis == .horizontal ? .resizeLeftRight : .resizeUpDown)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("pane-split"))
                         .onChanged { value in
+                            (axis == .horizontal ? NSCursor.resizeLeftRight : .resizeUpDown).set()
                             let position = axis == .horizontal ? value.location.x : value.location.y
                             store.resizePane(path: path, fraction: position / max(total, 1))
                         })

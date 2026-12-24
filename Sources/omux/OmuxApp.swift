@@ -718,6 +718,8 @@ struct PanelDrag {
 struct PanelHandle: View {
     static let minWidth: CGFloat = 220
     static let maxWidth: CGFloat = 900
+    /// Wider than the gutter it sits on, so the edge is easy to catch.
+    static let grabWidth: CGFloat = 12
 
     let width: Double
     /// The panel stops where the session beside it would get too narrow.
@@ -726,13 +728,6 @@ struct PanelHandle: View {
     @Binding var drag: PanelDrag?
     let onEnd: (PanelDrag) -> Void
     @GestureState private var dragging = false
-    @State private var hovering = false
-
-    private func hover(_ inside: Bool) {
-        guard inside != hovering else { return }
-        hovering = inside
-        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-    }
 
     private func cancel() {
         if let owner, drag?.owner == owner { drag = nil }
@@ -742,13 +737,15 @@ struct PanelHandle: View {
         Color.clear
             .frame(width: Glass.gap)
             .overlay {
-                Color.clear.frame(width: 9).contentShape(Rectangle())
-                    .onHover(perform: hover)
+                Color.clear.frame(width: Self.grabWidth).contentShape(Rectangle())
+                    .resizeCursor(.resizeLeftRight)
                     // Measured in the window: the handle moves with the width it sets, and a drag
                     // measured from the handle itself jumped back and forth under the pointer.
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .updating($dragging) { _, active, _ in active = true }
                         .onChanged { value in
+                            // No moves are reported during a drag, so the cursor is kept here.
+                            NSCursor.resizeLeftRight.set()
                             guard let owner, limit.width >= Self.minWidth else { cancel(); return }
                             if drag?.owner != owner { drag = PanelDrag(owner: owner, width: width, limit: limit.width) }
                             drag?.move(by: value.translation.width, limit: limit.width)
@@ -763,11 +760,10 @@ struct PanelHandle: View {
                     )
                     // SwiftUI skips onEnded for a cancelled gesture.
                     .onChange(of: dragging) { _, active in if !active { cancel() } }
-                    .onDisappear {
-                        cancel()
-                        hover(false)
-                    }
+                    .onDisappear { cancel() }
             }
+            // Over the panel and the session, which the grab area reaches into on both sides.
+            .zIndex(1)
     }
 }
 
