@@ -2,6 +2,23 @@
 
 All notable changes to omux are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.13.3] - 2026-12-24
+
+Brings back the **Allow** button for Claude Code 2.1.358, fixes two freezes and makes the message box steadier.
+
+### Improved
+- **Message box.** The `/` and `@` menus open over the conversation instead of inside the box, which kept changing its height as you typed. New lines, attachments and sent messages change its height in one short movement, and a saved draft opens at its full height. **Stop** has its own place, so the buttons beside it no longer move when an agent starts.
+- **Commands.** Return sends a command you typed in full. It used to take two.
+
+### Fixed
+- **Freezing.** omux could stop responding for seconds while an iPhone simulator or a large build started. It no longer waits for the list of every process on your Mac.
+- **Freezing on the way to the chat.** Switching a session from its terminal to the chat could hang omux while the terminal had the keyboard.
+- **Conversation behind the message box.** The newest lines stay in view as the box grows, and the conversation keeps following the reply.
+- **Allow button.** Claude Code 2.1.358 changed the wording of its prompts, and omux showed only **Deny** on permission requests. **Allow once** and the other choices are back, and so are **Authenticate** and **Reconnect** for MCP servers.
+- **Agent questions.** The message box stays in place when an agent asks something, with your text, cursor and undo history. Return doesn't send until you've answered.
+- **Long prompts.** Typing in a prompt of several pages is quicker.
+- **Files.** The panel lists only files of the project you're in. **Mentioned in session** also listed paths from other projects and folders, and briefly kept the previous session's.
+
 ## [0.13.2] - 2026-12-22
 
 Coordinate your local projects from one conversation in **HQ**, and open a project’s **Home** to see what needs you. This release also closes four security issues, so update when you can.

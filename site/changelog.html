@@ -55,11 +55,33 @@
     <h1>Changelog</h1>
     <p class="lede muted">What changed in each release, newest first. Versions follow <a href="https://semver.org">semantic versioning</a>; the source is <a href="https://github.com/onurozcan/omux/blob/main/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <div class="timeline">
+<article class="release" id="v0.13.3">
+  <div class="release-rail"><span class="node"></span></div>
+  <div class="release-meta">
+    <h2><a href="#v0.13.3">0.13.3</a></h2>
+    <span class="badge badge-latest">Latest</span>
+    <p><time datetime="2026-12-24">December 24, 2026</time></p>
+    <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.13.3">Release on GitHub</a></p>
+  </div>
+  <div class="release-body">
+<p class="release-intro">Brings back the <strong>Allow</strong> button for Claude Code 2.1.358, fixes two freezes and makes the message box steadier.</p>
+<ul class="entries">
+<li class="entry"><span class="chip chip-improved">Improved</span><div class="entry-text"><strong>Message box.</strong> The <code>/</code> and <code>@</code> menus open over the conversation instead of inside the box, which kept changing its height as you typed. New lines, attachments and sent messages change its height in one short movement, and a saved draft opens at its full height. <strong>Stop</strong> has its own place, so the buttons beside it no longer move when an agent starts.</div></li>
+<li class="entry"><span class="chip chip-improved">Improved</span><div class="entry-text"><strong>Commands.</strong> Return sends a command you typed in full. It used to take two.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Freezing.</strong> omux could stop responding for seconds while an iPhone simulator or a large build started. It no longer waits for the list of every process on your Mac.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Freezing on the way to the chat.</strong> Switching a session from its terminal to the chat could hang omux while the terminal had the keyboard.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Conversation behind the message box.</strong> The newest lines stay in view as the box grows, and the conversation keeps following the reply.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Allow button.</strong> Claude Code 2.1.358 changed the wording of its prompts, and omux showed only <strong>Deny</strong> on permission requests. <strong>Allow once</strong> and the other choices are back, and so are <strong>Authenticate</strong> and <strong>Reconnect</strong> for MCP servers.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Agent questions.</strong> The message box stays in place when an agent asks something, with your text, cursor and undo history. Return doesn't send until you've answered.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Long prompts.</strong> Typing in a prompt of several pages is quicker.</div></li>
+<li class="entry"><span class="chip chip-fixed">Fixed</span><div class="entry-text"><strong>Files.</strong> The panel lists only files of the project you're in. <strong>Mentioned in session</strong> also listed paths from other projects and folders, and briefly kept the previous session's.</div></li>
+</ul>
+  </div>
+</article>
 <article class="release" id="v0.13.2">
   <div class="release-rail"><span class="node"></span></div>
   <div class="release-meta">
     <h2><a href="#v0.13.2">0.13.2</a></h2>
-    <span class="badge badge-latest">Latest</span>
     <p><time datetime="2026-12-22">December 22, 2026</time></p>
     <p><a href="https://github.com/onurozcan/omux/releases/tag/v0.13.2">Release on GitHub</a></p>
   </div>
