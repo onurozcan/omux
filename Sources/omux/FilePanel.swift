@@ -56,6 +56,9 @@ final class FileNode: Identifiable {
 final class TreeReads {
     /// Goes up when the panel turns to another folder: a read that started before is not shown.
     var folder = 0
+    /// The folder on show. Read from here, not from the view: a watcher's callback holds the
+    /// panel as it was when that watcher was made, with the folder of that time.
+    var root: URL?
     var busy = false
     /// The folder changed while it was being read, or while the tree was out of view.
     var stale = false
@@ -86,13 +89,17 @@ final class FolderWatcher {
         FSEventStreamStart(stream)
     }
 
-    deinit {
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-        }
+    /// No more callbacks. The panel stops a watcher itself when it turns to another folder:
+    /// one replaced was still running long after, as was its view of the panel.
+    func stop() {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+        self.stream = nil
     }
+
+    deinit { stop() }
 }
 
 // MARK: - Panel
@@ -359,7 +366,9 @@ struct FilePanel: View {
         previewURL = nil
         // Whatever is still being read belongs to the folder before: this one starts its own.
         reads.folder += 1
+        reads.root = root
         reads.visible = visible
+        watcher?.stop()
         watcher = FolderWatcher(path: root.path) { refresh() }
         // Read once even behind another tab, so the tree is there when Files is turned to.
         read(expanded: [])
@@ -377,7 +386,7 @@ struct FilePanel: View {
         reads.busy = true
         reads.stale = false
         reads.expanded = expanded
-        let folder = reads.folder, root = root, byDate = byDate
+        let folder = reads.folder, root = reads.root ?? root, byDate = byDate
         if rootNode == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 if folder == reads.folder, rootNode == nil { waiting = true }
