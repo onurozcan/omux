@@ -3,6 +3,35 @@
     <channel>
         <title>omux</title>
         <item>
+            <title>0.13.3</title>
+            <pubDate>Thu, 24 Dec 2026 19:52:48 +0300</pubDate>
+            <link>https://omux.app</link>
+            <sparkle:version>29</sparkle:version>
+            <sparkle:shortVersionString>0.13.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<html><body style="font: 13px -apple-system, sans-serif">
+<p>Brings back the <strong>Allow</strong> button for Claude Code 2.1.358, fixes two freezes and makes the message box steadier.</p>
+<h3>Improved</h3>
+<ul>
+<li><strong>Message box.</strong> The <code>/</code> and <code>@</code> menus open over the conversation instead of inside the box, which kept changing its height as you typed. New lines, attachments and sent messages change its height in one short movement, and a saved draft opens at its full height. <strong>Stop</strong> has its own place, so the buttons beside it no longer move when an agent starts.</li>
+<li><strong>Commands.</strong> Return sends a command you typed in full. It used to take two.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li><strong>Freezing.</strong> omux could stop responding for seconds while an iPhone simulator or a large build started. It no longer waits for the list of every process on your Mac.</li>
+<li><strong>Freezing on the way to the chat.</strong> Switching a session from its terminal to the chat could hang omux while the terminal had the keyboard.</li>
+<li><strong>Conversation behind the message box.</strong> The newest lines stay in view as the box grows, and the conversation keeps following the reply.</li>
+<li><strong>Allow button.</strong> Claude Code 2.1.358 changed the wording of its prompts, and omux showed only <strong>Deny</strong> on permission requests. <strong>Allow once</strong> and the other choices are back, and so are <strong>Authenticate</strong> and <strong>Reconnect</strong> for MCP servers.</li>
+<li><strong>Agent questions.</strong> The message box stays in place when an agent asks something, with your text, cursor and undo history. Return doesn't send until you've answered.</li>
+<li><strong>Long prompts.</strong> Typing in a prompt of several pages is quicker.</li>
+<li><strong>Files.</strong> The panel lists only files of the project you're in. <strong>Mentioned in session</strong> also listed paths from other projects and folders, and briefly kept the previous session's.</li>
+</ul>
+</body></html>
+]]></description>
+            <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.13.3/omux-0.13.3.zip" length="38958120" type="application/octet-stream" sparkle:edSignature="a5k7CQpSFh0lq7Gc9JDX9K5zexQl4pBYIrQs1iTGC10Py/4DzfwdQ0zPrKFCZVyDKQKqBKSTZBdRUOvwa1VWBg=="/>
+        </item>
+        <item>
             <title>0.13.2</title>
             <pubDate>Tue, 22 Dec 2026 00:36:20 +0300</pubDate>
             <link>https://omux.app</link>
@@ -70,48 +99,6 @@
 </body></html>
 ]]></description>
             <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.13.1/omux-0.13.1.zip" length="37922182" type="application/octet-stream" sparkle:edSignature="wmgdWzRflAmona5Ug/WYle/iFzf3Jqufxp6xLBuUWw+NPMCq13hrHuxVygx5qiuwaI/Fbb8RqtWUxH7LwMU0CA=="/>
-        </item>
-        <item>
-            <title>0.13.0</title>
-            <pubDate>Sun, 20 Dec 2026 19:52:46 +0300</pubDate>
-            <link>https://omux.app</link>
-            <sparkle:version>26</sparkle:version>
-            <sparkle:shortVersionString>0.13.0</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<html><body style="font: 13px -apple-system, sans-serif">
-<p>Many agents. One workspace.</p>
-<p>Run Claude Code, Codex and Gemini side by side on your Mac. Visit <strong>Workspace</strong> to start a session, <strong>Inbox</strong> to see what needs your attention, or <strong>Agents</strong> to follow background work.</p>
-<h3>Added</h3>
-<ul>
-<li><strong>Project workspaces.</strong> Rearrange widgets, pin projects and keep the rail visible with the sidebar closed. Open a project’s Board, Canvas, Notes or Workflows from the same place.</li>
-<li><strong>Workflows and templates.</strong> Connect tasks on Canvas, drag cards on the Board and add approval steps. Start with a feature team, marketing campaign or short drama. New plans stay in Backlog until you queue them.</li>
-<li><strong>Gemini CLI for local projects.</strong> Choose a model, answer tool requests and reopen Gemini conversations. Install and sign in to the CLI first.</li>
-<li><strong>Shared MCP.</strong> Choose which local projects and agents can use each server in Settings. Restart affected sessions to apply changes.</li>
-<li><strong>Session navigation.</strong> Hold Control and press Tab to switch sessions. Press ⇧⌘F to search local conversation text. Split panes show which session will receive your next message.</li>
-<li><strong>Project notes.</strong> Start typing to create <code>notes-omux.md</code> in the project folder. Turn selected notes into a task or plan.</li>
-<li><strong>Codex controls.</strong> Change effort, permissions and plan mode from the composer. Resume the latest conversation in a folder directly from a shell.</li>
-</ul>
-<h3>Improved</h3>
-<ul>
-<li>Prompt cards expand more smoothly as responses arrive. Review a diff beside its conversation or switch to Focus for reading.</li>
-<li>Track child agents from a session, a prompt card or the Agents view. The settings search helps you find provider controls.</li>
-<li>The sidebar, inspector and composer adapt to narrow windows. Files load in the background, and the theme previews fit their tiles.</li>
-</ul>
-<h3>Fixed</h3>
-<ul>
-<li>Large images in Codex history and live responses could disconnect the transcript. Gemini also handles large image updates while continuing to receive events.</li>
-<li>Codex preserves the conversation when it starts a short-lived helper thread. Stopped sessions show their last conversation, and the first message waits for startup questions to be answered.</li>
-<li>Linux session hosts for Intel and ARM now go through a reconnect and output replay check before packaging.</li>
-</ul>
-<h3>Installation</h3>
-<ul>
-<li>Download the DMG for an Apple Silicon Mac running macOS 14 or later. Open it and drag omux to Applications. The ZIP contains the same app.</li>
-<li>Upgrading keeps the regular omux workspace. The separate omux Beta profile stays independent.</li>
-</ul>
-</body></html>
-]]></description>
-            <enclosure url="https://github.com/onurozcan/omux/releases/download/v0.13.0/omux-0.13.0.zip" length="37768515" type="application/octet-stream" sparkle:edSignature="YBJP2eoOdYKSQTVnJwNdODBWSfbvtfZbKcwq2Ke0Z2yLdaCgl4SOrJm+uZ3zJBj8Nv21HCRI7AUwmov6qDaUDw=="/>
         </item>
     </channel>
 </rss>
