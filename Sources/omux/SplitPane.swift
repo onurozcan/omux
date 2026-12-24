@@ -71,13 +71,11 @@ struct SplitPane: View {
                 .onDrag { NSItemProvider(object: tabID.uuidString as NSString) }
             if let term = store.terminal(for: tabID) {
                 SessionSurface(tabID: tabID, theme: theme, slot: tabID.uuidString, hooks: hooks) {
-                    TerminalHost(termView: term, theme: theme, onClick: {
-                        if store.selectedTabID != tabID { store.selectedTabID = tabID }
-                    }, onDragEdge: hooks.edgeChanged, onDropSession: hooks.dropped)
+                    TerminalHost(termView: term, theme: theme, onClick: { store.selectPane(tabID) }, onDragEdge: hooks.edgeChanged, onDropSession: hooks.dropped)
                     .padding(Persistence.workspaceEnabled ? 9 : 0)
                     .background(Color(nsColor: theme.background))
                 }
-                .onTapGesture { if store.selectedTabID != tabID { store.selectedTabID = tabID } }
+                .onTapGesture { store.selectPane(tabID) }
             } else {
                 Color(nsColor: theme.background)
             }
@@ -92,7 +90,9 @@ struct SplitPane: View {
     }
 
     private func focus() {
-        store.selectedTabID = tabID
+        // The header's own buttons can remove this pane before its tap arrives.
+        guard store.shownIDs.contains(tabID) else { return }
+        store.selectPane(tabID)
         if !SessionViewMode.showsTranscript(tabID, store: store), let term = store.terminal(for: tabID) {
             term.window?.makeFirstResponder(term)
         }
