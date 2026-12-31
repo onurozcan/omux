@@ -200,9 +200,10 @@ public enum ClaudeGoBack {
 
     private static func contains(_ line: UnsafeRawBufferPointer, _ text: [UInt8]) -> Bool { find(text, in: line, from: 0) != nil }
 
-    private static func find(_ text: [UInt8], in line: UnsafeRawBufferPointer, from: Int) -> Int? {
+    /// Many times as fast as `memmem` where pictures and long results are most of a line, and there
+    /// on every Linux.
+    static func find(_ text: [UInt8], in line: UnsafeRawBufferPointer, from: Int) -> Int? {
         guard let base = line.baseAddress, let first = text.first else { return nil }
-        // Many times as fast as `memmem` where pictures and long results are most of a line.
         var at = from
         let last = line.count - text.count
         while at <= last, let hit = memchr(base + at, Int32(first), last - at + 1) {

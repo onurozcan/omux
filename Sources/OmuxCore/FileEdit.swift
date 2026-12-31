@@ -252,14 +252,10 @@ public struct FileEdit: Equatable, Sendable {
         guard !piece.isEmpty, piece.count <= text.count else { return [] }
         var found: [Int] = []
         text.withUnsafeBytes { all in
-            piece.withUnsafeBytes { wanted in
-                var from = 0
-                while from + wanted.count <= all.count, found.count < 5000,
-                      let hit = memmem(all.baseAddress! + from, all.count - from, wanted.baseAddress!, wanted.count) {
-                    let at = UnsafeRawPointer(hit) - all.baseAddress!
-                    found.append(at)
-                    from = at + wanted.count
-                }
+            var from = 0
+            while found.count < 5000, let at = ClaudeGoBack.find(piece, in: all, from: from) {
+                found.append(at)
+                from = at + piece.count
             }
         }
         return found
