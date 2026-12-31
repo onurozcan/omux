@@ -216,7 +216,7 @@
 .diff, .page, .web { flex: 1 1 0; min-height: 0; overflow: auto }
 .diff { padding: 8px 0 12px; font: 11.5px/1.65 var(--mono); color: var(--body) }
 .diff > span { display: flex; padding-right: 10px; white-space: pre-wrap }
-.diff i { flex: 0 0 34px; padding-right: 8px; text-align: right; font-style: normal; color: #7d868c; user-select: none }
+.diff i { flex: 0 0 34px; padding-right: 8px; text-align: right; font-style: normal; color: #a6aeb4; user-select: none }
 .diff > span:not(.hunk) { min-height: 1.65em }
 .diff code { flex: 1; min-width: 0; margin-left: 6px; font: inherit; overflow-wrap: anywhere }
 .diff .hunk { padding: 2px 12px 2px 40px; background: #ffffff07; color: var(--soft) }
@@ -350,7 +350,8 @@
   .drawer #demo-sidebar { display: flex }
   .drawer .demo-work { opacity: .42 }
   .window .drawer-shade { position: absolute; inset: var(--bar) 0 0 var(--rail); z-index: 3; cursor: default; background: transparent; border-radius: 0 }
-  .meter, .bar-main button > span { display: none }
+  .meter { display: none }
+  .bar-main button > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   .bar-main button svg { font-size: 15px }
   .filters button { display: inline-flex }
   .demo figcaption { justify-content: center }
