@@ -32,7 +32,7 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css?v=8">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is T3 Code a terminal?", "acceptedAnswer": {"@type": "Answer", "text": "Not primarily. It talks to agents through their SDKs and shows each task as a thread, with a terminal available when you need one. omux is the other way round: every session is a terminal first, with the sidebar and panels built around it."}}, {"@type": "Question", "name": "Can I use omux and T3 Code together?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. They don't interfere, since each starts its own agent processes. Many people keep a desktop tool for focused work and a phone app for checking in."}}, {"@type": "Question", "name": "Which one is more mature?", "acceptedAnswer": {"@type": "Answer", "text": "T3 Code has the larger community and ships often, and its own site says to expect bugs. omux is a younger, smaller project with a narrower scope. Read both changelogs and pick the one whose direction matches your work."}}]}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is T3 Code a terminal?", "acceptedAnswer": {"@type": "Answer", "text": "Not primarily. It talks to agents through their SDKs and shows each task as a thread, with a terminal available when you need one. omux is the other way round: every session is a real terminal, and you can look at it as a chat."}}, {"@type": "Question", "name": "Can I use omux and T3 Code together?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. They don't interfere, since each starts its own agent processes. Many people keep a desktop tool for focused work and a phone app for checking in."}}, {"@type": "Question", "name": "Which one is more mature?", "acceptedAnswer": {"@type": "Answer", "text": "T3 Code has the larger community and ships often, and its own site says to expect bugs. omux is a younger, smaller project with a narrower scope. Read both changelogs and pick the one whose direction matches your work."}}]}</script>
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "omux", "item": "https://omux.app/"}, {"@type": "ListItem", "position": 2, "name": "T3 Code alternative", "item": "https://omux.app/t3-code-alternative"}]}</script>
 </head>
 <body>
@@ -57,7 +57,7 @@
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">omux</a> › T3 Code alternative</nav>
     <h1>T3 Code alternative: a native Mac terminal instead of a control plane</h1>
 <p class="lede">T3 Code is the open-source control plane for coding agents from T3 Tools: a desktop app, a web app and iOS and Android apps that drive Claude Code, Codex, Antigravity, OpenCode, Cursor and Grok through their SDKs. Every thread gets its own branch, and a button commits, pushes and opens a pull request with a generated title. It's free, MIT-licensed and moving fast.</p>
-<p class="lede">omux is smaller and closer to the metal. It's one native Swift window that runs the real Claude Code and Codex terminals side by side under projects, reads their own signals for status, and puts Allow and Deny in the sidebar. No server, no Electron, no reimplemented chat view. This page is a fair look at which shape fits you.</p>
+<p class="lede">omux is smaller and closer to the metal. It's one native Swift window that runs the real Claude Code and Codex terminals side by side under projects, reads their own signals for status, and puts Allow and Deny in the sidebar. No server and no Electron, and a session can show as a chat or as the terminal it is. This page is a fair look at which shape fits you.</p>
 
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/onurozcan/omux/releases/latest" data-download>Download omux for macOS</a>
@@ -80,8 +80,8 @@
     <ul class="facts" aria-label="omux in numbers"><li><strong>Swift</strong><span>native Mac app, no Electron</span></li><li><strong>0</strong><span>accounts, credits or telemetry</span></li><li><strong>6</strong><span>sessions side by side per project</span></li><li><strong>MIT</strong><span>free and open source</span></li></ul>
 
     <figure class="shot compare-shot">
-      <img src="shots/hero.png" srcset="shots/hero.png 1600w, shots/hero@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="omux with the project rail, one project's sessions, a Claude Code conversation in turn cards, and the Changes panel showing a diff">
-      <figcaption>omux: projects on a rail and their sessions on the left, the agent in the middle, its diff on the right.</figcaption>
+      <img src="shots/chat.webp" srcset="shots/chat.webp 1240w, shots/chat@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="omux with three projects and their sessions on the left, a conversation with Claude Code in the middle and the changes it made on the right">
+      <figcaption>omux: projects and their sessions on the left, the agent in the middle, what it changed on the right.</figcaption>
     </figure>
 
     <h2>Where the agent lives</h2>
@@ -108,14 +108,14 @@
       <tbody>
 <tr><th scope="row">What it is</th><td>A session manager with a real terminal per Claude Code or Codex session</td><td>A control plane that drives agent harnesses through their SDKs, one chat-style thread per task</td></tr>
 <tr><th scope="row">Runs on</th><td>macOS, native Swift</td><td>macOS, Windows and Linux desktop (Electron), web, iOS and Android</td></tr>
-<tr><th scope="row">Agents</th><td>Claude Code and Codex, plus plain shells</td><td>Claude Code, Codex, Antigravity, OpenCode, Cursor and Grok, with more added often</td></tr>
-<tr><th scope="row">How you see the agent</th><td>Its own terminal UI, exactly as in Terminal</td><td>A thread view rendered by T3 Code; a terminal is available too</td></tr>
+<tr><th scope="row">Agents</th><td>Claude Code, Codex and Gemini, plus plain shells</td><td>Claude Code, Codex, Antigravity, OpenCode, Cursor and Grok, with more added often</td></tr>
+<tr><th scope="row">How you see the agent</th><td>Its own terminal, or the same session as a chat, one click apart</td><td>A thread view rendered by T3 Code; a terminal is available too</td></tr>
 <tr><th scope="row">Agent status</th><td><span class="mark yes" aria-label="yes">✓</span> working, needs you, done, read from the agents' own signals</td><td><span class="mark yes" aria-label="yes">✓</span> per thread, with push notifications on the phone apps</td></tr>
-<tr><th scope="row">Answer a permission prompt</th><td>Allow and Deny buttons in the sidebar and header, without switching</td><td><span class="mark yes" aria-label="yes">✓</span> inside the thread</td></tr>
+<tr><th scope="row">Answer a permission prompt</th><td>Buttons in the session, on Home and in the menu bar, without switching</td><td><span class="mark yes" aria-label="yes">✓</span> inside the thread</td></tr>
 <tr><th scope="row">Subagents</th><td>Listed under the session with transcripts</td><td>Shown inside the thread</td></tr>
 <tr><th scope="row">Git</th><td>Optional worktree per session, pull request status, merge and clean up</td><td>A branch per thread, one-button commit, push and PR with generated titles; draft and stacked PRs</td></tr>
 <tr><th scope="row">Diff review</th><td>Changes panel with review notes sent to the agent</td><td>Inline diff review before pushing</td></tr>
-<tr><th scope="row">Split panes</th><td><span class="mark yes" aria-label="yes">✓</span> a resizable canvas per project, up to six sessions</td><td><span class="mark no" aria-label="no">✕</span></td></tr>
+<tr><th scope="row">Split panes</th><td><span class="mark yes" aria-label="yes">✓</span> resizable panes per project, up to six sessions</td><td><span class="mark no" aria-label="no">✕</span></td></tr>
 <tr><th scope="row">From your phone</th><td><span class="mark no" aria-label="no">✕</span></td><td><span class="mark yes" aria-label="yes">✓</span> native iOS and Android apps that reach your machine</td></tr>
 <tr><th scope="row">Scripting</th><td><span class="mark yes" aria-label="yes">✓</span> omux CLI over a local socket</td><td>Not a focus</td></tr>
 <tr><th scope="row">Maturity</th><td>Young, small and focused</td><td>Early by its own description, with a large community</td></tr>
@@ -127,46 +127,38 @@
     <h2>A closer look at omux</h2>
     <div class="gallery">
         <figure class="shot">
-          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
-          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
+          <img src="shots/home.webp" srcset="shots/home.webp 1240w, shots/home@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Home: what each session last said, a question with two choices, a command to allow, and a list of tasks and notes on the right">
+          <figcaption>Home shows every session as one conversation. Answer a question, allow a command or write to a project without opening it, with your tasks and notes beside it.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
-          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
+          <img src="shots/question.webp" srcset="shots/question.webp 1240w, shots/question@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code asking where downloaded maps should be kept, with two choices on a card above the message box">
+          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Pick an answer or write your own.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
-          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
+          <img src="shots/panes.webp" srcset="shots/panes.webp 1240w, shots/panes@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code and Codex side by side in one project, with one message box under both that names the pane it writes to">
+          <figcaption>Sessions side by side, with one message box under them that writes to the pane you picked.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
-          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
+          <img src="shots/review.webp" srcset="shots/review.webp 1240w, shots/review@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Changes panel after a review: Codex found two problems in what Claude Code changed, each with its file and line">
+          <figcaption>Changes lists what a session did and shows each diff. The other agent can read it and say what it would fix, and one click sends that back.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
-          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
+          <img src="shots/files.webp" srcset="shots/files.webp 1240w, shots/files@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Files panel showing a release plan in Markdown as a page, with a note and a checklist">
+          <figcaption>The Files panel shows Markdown as a page and has a small editor for code, with ⌘S to save.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
-          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
-          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
-          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
+          <img src="shots/browser.webp" srcset="shots/browser.webp 1240w, shots/browser@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Browser panel showing a usage chart on localhost beside the conversation that built it">
+          <figcaption>A browser beside the conversation. The local server a session names opens there by itself.</figcaption>
         </figure>
     </div>
     <div class="split">
       <div class="card pick pick-other">
         <h2><span class="pick-icon" aria-hidden="true">→</span> Pick T3 Code if</h2>
-        <ul><li>You want to check on and steer agents from your phone, or from a browser on another machine.</li><li>You run agents beyond Claude Code and Codex and want them all in one place.</li><li>You like the branch-per-thread flow with generated pull requests and stacked PRs built in.</li></ul>
+        <ul><li>You want to check on and steer agents from your phone, or from a browser on another machine.</li><li>You run agents beyond Claude Code, Codex and Gemini and want them all in one place.</li><li>You like the branch-per-thread flow with generated pull requests and stacked PRs built in.</li></ul>
       </div>
       <div class="card pick pick-omux">
         <h2><span class="pick-icon" aria-hidden="true">★</span> Pick omux if</h2>
-        <ul><li>You want the real terminal UI of Claude Code and Codex, not a rendering of it, with status and permissions read from the agents themselves.</li><li>You want a native app with no server and no Electron, and split panes so several sessions share one project view.</li><li>You prefer a worktree per session with the pull request's state and the diff right next to the agent.</li></ul>
+        <ul><li>You want the real terminal of Claude Code and Codex one click behind the chat, with status and permissions read from the agents themselves.</li><li>You want a native app with no server and no Electron, and split panes so several sessions share one project view.</li><li>You prefer a worktree per session with the pull request's state and the diff right next to the agent.</li></ul>
       </div>
     </div>
 
@@ -179,6 +171,7 @@
       <li>Resumes each Claude Code and Codex conversation after a relaunch</li>
       <li>Git worktree per session, with pull request status and merge</li>
       <li>Files, Changes (diff with review notes) and Browser panels</li>
+      <li>Sessions on a Linux machine over SSH that keep running without the Mac</li>
       <li>Claude and Codex plan usage limits in the sidebar</li>
       <li>Split panes: up to six sessions side by side per project, layouts saved</li>
       <li>An omux command line: list, status, send, new, close and wait on sessions</li>
@@ -186,7 +179,7 @@
     </ul>
 
     <h2>Questions</h2>
-<details><summary>Is T3 Code a terminal?</summary><p>Not primarily. It talks to agents through their SDKs and shows each task as a thread, with a terminal available when you need one. omux is the other way round: every session is a terminal first, with the sidebar and panels built around it.</p></details>
+<details><summary>Is T3 Code a terminal?</summary><p>Not primarily. It talks to agents through their SDKs and shows each task as a thread, with a terminal available when you need one. omux is the other way round: every session is a real terminal, and you can look at it as a chat.</p></details>
 <details><summary>Can I use omux and T3 Code together?</summary><p>Yes. They don't interfere, since each starts its own agent processes. Many people keep a desktop tool for focused work and a phone app for checking in.</p></details>
 <details><summary>Which one is more mature?</summary><p>T3 Code has the larger community and ships often, and its own site says to expect bugs. omux is a younger, smaller project with a narrower scope. Read both changelogs and pick the one whose direction matches your work.</p></details>
 

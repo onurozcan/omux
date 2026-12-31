@@ -116,91 +116,36 @@ h1 span {
 .led.done { color: var(--mint) }
 .led.queued { color: var(--violet) }
 .led.waiting { color: #ffbd69 }
-.step small { display: flex; align-items: center; gap: 8px }
-.workflow-bar button:hover { background: #ffffff0e; color: #fff }
-.workflow-bar button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  color: #aab3bf; font-size: 13px; font-weight: 540; padding: 7px 11px; line-height: 1.3; border-radius: 7px;
-}
-.workflow-bar button[aria-pressed=true] { background: #ffffff14; color: var(--text) }
 /* Feature tour and screenshot viewer */
 .section { padding-block: var(--gap) }
 .eyebrow { color: var(--mint); font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: .13em; margin-bottom: 20px }
 .section h2 { font-size: clamp(38px, 3.65vw, 50px); line-height: 1.06; letter-spacing: -.032em }
-.tour-grid, .beta-grid, .install { display: grid; gap: clamp(40px, 5vw, 82px); align-items: center }
-.tour-grid { grid-template-columns: 1fr minmax(345px, .62fr) }
-@media (min-width: 951px) { .tour-grid > :first-child { grid-column: 2; grid-row: 1 } }
-.tour-options { margin-top: 32px }
-.tour-options button { display: flex; align-items: flex-start; width: 100%; gap: 15px; text-align: left; padding: 15px 0; color: var(--hint) }
-.tour-options button + button { border-top: 1px solid var(--stroke) }
-.tour-options svg { width: 21px; height: 21px; margin-top: 2px }
-.tour-options strong, h3, summary { display: block; font-size: 19px; font-weight: 550; letter-spacing: -.012em; line-height: 1.35 }
-.tour-options strong { color: #b8c1ca; font-size: 18px }
-.tour-options button[aria-pressed=true] svg, .tour-options button:hover svg { color: var(--mint) }
-.tour-options button[aria-pressed=true] strong, .tour-options button:hover strong { color: var(--text) }
-.tour-options span span, .section p { color: var(--muted); font-size: 16px; line-height: 1.56; letter-spacing: -.01em }
-.tour-options span span { display: block; margin-top: 9px; font-size: 15px }
-.ready .tour-options [aria-pressed=false] span span { display: none }
+.install { display: grid; gap: clamp(40px, 5vw, 82px); align-items: center }
+h3, summary { display: block; font-size: 19px; font-weight: 550; letter-spacing: -.012em; line-height: 1.35 }
+.section p { color: var(--muted); font-size: 16px; line-height: 1.56; letter-spacing: -.01em }
 kbd { letter-spacing: 0; padding: 1px 4px; border: 1px solid var(--stroke); color: var(--text); border-radius: 5px; font-family: inherit; background: #ffffff08 }
-.tour-image {
-  display: grid; place-items: center; width: 100%; aspect-ratio: 1.48; min-width: 0; padding: 4%;
-  position: relative; cursor: zoom-in; border: 1px solid #ffffff1a; border-radius: 17px;
-  background: radial-gradient(ellipse at top left, #204842, transparent 70%),
-    radial-gradient(ellipse at bottom right, #39335b, transparent 70%), #151e29;
-}
-.tour-image img {
-  width: auto; height: auto; max-width: 93%; max-height: 90%; position: absolute;
-  border: 1px solid #ffffff2b; border-radius: 10px; box-shadow: 0 15px 40px #0006;
-}
+.tour .scene-copy, .more .scene-copy { text-align: center; max-width: none }
+.tour-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 34px }
+.tour-tabs button { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 20px; font-size: 15px; font-weight: 550; color: var(--muted) }
+.tour-tabs button svg { width: 17px; height: 17px }
+.tour-tabs button:hover { color: var(--text); background: #ffffff0a }
+.tour-tabs [aria-pressed=true] { color: var(--text); background: #ffffff14 }
+.tour-tabs [aria-pressed=true] svg { color: var(--mint) }
+.section .tour-text { max-width: 68ch; min-height: 3.2em; margin: 20px auto 26px; text-align: center; text-wrap: balance; font-size: 17px }
+.tour-image { display: block; position: relative; width: 100%; cursor: zoom-in; border-radius: 16px }
+.tour-image img { width: 100%; border: 1px solid #ffffff2e; border-radius: 14px; box-shadow: 0 0 0 6px #c7e6ff0a, 0 22px 70px #0007 }
 .zoom, #lightbox button {
   position: absolute; z-index: 1; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%;
   right: 14px; bottom: 14px; background: #121519eb; border: 1px solid #ffffff3a;
 }
+.zoom { opacity: 0; transition: opacity .2s }
+.tour-image:is(:hover, :focus-visible) .zoom { opacity: 1 }
 .tour-image:hover .zoom, #lightbox button:hover { color: var(--mint); background: #171a20 }
 #lightbox { width: fit-content; max-width: 96vw; max-height: 96vh; border-radius: 14px; padding: 0; border: 0; overflow: visible; background: transparent }
 dialog::backdrop { background: #06080ce8 }
 #lightbox button { top: 10px; right: 10px; bottom: auto }
 #lightbox img { width: auto; max-width: 96vw; max-height: 94vh; border-radius: 14px; object-fit: contain }
 html:has(dialog[open]) { overflow: hidden }
-
-/* Workflow examples in Canvas and Board */
-.beta { background: #101116; border-block: 1px solid var(--stroke) }
-.beta-grid { grid-template-columns: 1.38fr 1fr }
-.beta-grid > :first-child { grid-column: 2; grid-row: 1 }
-.beta .eyebrow { color: var(--violet) }
-.beta p { margin-top: 20px; font-size: 17px }
-.beta ul { padding: 0; margin: 22px 0; list-style: none; color: var(--muted); font-size: 15px }
-.beta li + li { margin-top: 11px }
-.beta li strong { color: var(--text); font-weight: 550 }
-.beta p.beta-note { font-size: 14px; line-height: 1.5; border-left: 2px solid var(--violet); padding-left: 14px; color: #c7bedb }
-.workflow { background: #13141a; border-radius: 16px; border: 1px solid #ffffff25; overflow: hidden; box-shadow: 0 25px 50px #0002 }
-.workflow-bar { background: #1c1d25; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--stroke); padding: 15px 17px }
-.workflow-bar strong { font-size: 15px; font-weight: 550; letter-spacing: -.008em }
-.workflow-bar > div { display: flex; gap: 3px }
-.workflow-body {
-  display: grid; position: relative; align-items: center; grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: 1fr 1fr; gap: 24px 7%; height: 314px; padding: 32px 5%;
-  background: radial-gradient(#ffffff18 .8px, transparent .95px) center / 18px 18px, radial-gradient(ellipse, #8059f316, transparent 85%);
-}
-.wires .narrow { display: none }
-.wires { position: absolute; width: 92%; height: 88%; left: 4%; top: 6%; stroke: #a997ff; stroke-width: 1.6; opacity: .74 }
-.step {
-  position: relative; min-width: 0; display: flex; align-items: flex-start; flex-direction: column;
-  border: 1px solid #ffffff29; border-radius: 11px; box-shadow: 0 6px 14px #0003;
-  background: #1d1f29; padding: 15px; color: var(--muted); font-size: 12px;
-}
-.step strong { color: var(--text); font-size: 15px; font-weight: 550; letter-spacing: -.008em; margin: 7px 0 1px }
-.step small { font-size: 12px; gap: 6px }
-.step:first-of-type { grid-area: 1 / 1 / 3 / 2 }
-.step:last-of-type { grid-area: 1 / 3 / 3 / 4 }
-[data-view=board] { gap: 18px; align-items: start; background: #13141a }
-[data-view=board] .wires { display: none }
-[data-view=board] .step:first-of-type { grid-column: 3 }
-[data-view=board] .step:last-of-type { grid-column: 1 }
-[data-view=board] .step { border-top: 2px solid #78bcff }
-[data-view=board] .step[data-phase=done] { border-top-color: var(--mint) }
-[data-view=board] .step[data-phase=review] { border-top-color: #ffbd69 }
-[data-view=board] .step[data-phase=next] { border-top-color: var(--violet) }
 
 /* Hands-on product examples */
 .scene {
@@ -229,7 +174,7 @@ html:has(dialog[open]) { overflow: hidden }
   mask-image: radial-gradient(ellipse at center, #000 8%, transparent 51%);
 }
 .activity-row, .sample-command, .approval-controls, .approval-controls > div, .branch-root, .branch-paths button,
-.branch-paths code, .branch-head, .line-note, .remote-log > div, .templates {
+.branch-paths code, .branch-head, .line-note, .remote-log > div {
   display: flex; align-items: center; gap: 10px;
 }
 .activity-stage > .activity-row, .permission-example {
@@ -344,12 +289,24 @@ html:has(dialog[open]) { overflow: hidden }
   @keyframes reconnect { from { stroke-dashoffset: 100 } to { stroke-dashoffset: 0 } }
 }
 
-/* Workflow templates */
-.templates { background: #16171f; padding: 10px 14px; border-bottom: 1px solid var(--stroke); gap: 5px }
-.templates button { font-weight: 500; font-size: 13px; padding: 7px 11px; color: #bdc2ce; border-radius: 7px }
-.templates button:hover { background: #ffffff0c }
-.templates [aria-pressed=true] { color: #d4c9ff; background: #b6a4ff1f }
-.workflow-example-link { margin: 0; padding: 15px 17px; color: #d2c7ff; border-top: 1px solid var(--stroke); width: 100%; font-size: 14px }
+/* Day to day */
+.more { border-block: 1px solid var(--stroke); background: radial-gradient(ellipse at 74% -10%, #2a225188, transparent 56%), #0e1014 }
+.more .eyebrow { color: var(--violet) }
+.more ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin: clamp(34px, 4vw, 56px) 0 0; padding: 0; list-style: none }
+.more li { display: flex; flex-direction: column; padding: 14px 14px 24px; border: 1px solid #ffffff1c; border-radius: 18px; background: #14171b }
+.more h3 { margin: 20px 8px 0 }
+.more li > p { margin: 8px 8px 0; font-size: 15px }
+.mock { display: grid; place-items: center; min-height: 176px; padding: 18px; border-radius: 11px; background: radial-gradient(#ffffff14 .8px, transparent 1px) center / 15px 15px, #0c0e11 }
+.mini { width: min(100%, 272px); padding: 13px; border: 1px solid #383c40; border-radius: 12px; background: #1b1e20; font-size: 13px; line-height: 1.4; box-shadow: 0 12px 30px #0006 }
+.mini strong { display: flex; align-items: center; gap: 7px; font-weight: 600; white-space: nowrap }
+.mini svg { width: 15px; height: 15px; color: #c5ccd3 }
+.mini i { width: 13px; height: 13px; border: 1.5px solid #7b848a; border-radius: 4px }
+.mini p { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; font-size: 12px; color: #a1a8ae }
+.mini code { padding: 3px 7px; border-radius: 6px; background: #ffffff0f; color: #d6dadd; font: 11px var(--mono) }
+.mini .tag { color: #8cc6ff }
+.mini div { display: flex; justify-content: flex-end; gap: 6px; margin-top: 13px; font-size: 12px; font-weight: 570 }
+.mini div span { padding: 5px 10px; border-radius: 7px; color: #a1a8ae }
+.mini div .go { background: #68ebc6; color: #082a22 }
 
 @media (max-width: 1080px) {
   .scene { gap: 38px }
@@ -394,9 +351,6 @@ html:has(dialog[open]) { overflow: hidden }
   .devices { padding: 0 }
   .remote-log { font-size: 12px }
   .remote-log > span { min-height: 36px }
-  .templates { padding: 10px 7px; justify-content: space-between; gap: 0 }
-  .templates button { font-size: 12px; padding: 8px 7px }
-  .workflow-example-link { font-size: 13px }
 }
 
 /* Install and site index */
@@ -424,8 +378,6 @@ summary:hover { color: var(--mint) }
 
 @media (max-width: 1120px) {
   :root { --gutter: 4vw }
-  .workflow-body { padding-inline: 3%; gap: 14px 4.5% }
-  .step { padding-inline: 10px }
 }
 @media (max-width: 950px) {
   :root { --gap: 80px }
@@ -433,20 +385,11 @@ summary:hover { color: var(--mint) }
   .mast-actions, nav { gap: 15px }
   .mast { min-height: 70px }
   .hero-text { padding-top: 60px }
-  .tour-grid, .beta-grid { grid-template-columns: 1fr }
-  .tour-grid { gap: 24px }
   .section h2 br { display: none }
   .section h2 { font-size: 40px }
-  .tour-options { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; align-items: start; margin-top: 16px }
-  .tour-options button + button { border: 0 }
-  .ready .tour-options [aria-pressed=false] span span { display: block }
-  .tour-options button[aria-pressed=true] strong { color: var(--mint) }
-  .beta-grid > :first-child { grid-column: 1 }
-  .beta-grid, .install { gap: 36px }
+  .more ul { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .install { gap: 36px }
   .install { align-items: start }
-  .workflow-body { padding-inline: 6%; gap: 24px 9% }
-  [data-view=board] { column-gap: 20px }
-  .step { padding-inline: 16px }
 }
 @media (max-width: 760px) {
   :root { --gutter: 22px; --gap: 64px }
@@ -475,8 +418,6 @@ summary:hover { color: var(--mint) }
   .section h2 { font-size: 37px }
   .install { grid-template-columns: 1fr }
   .install img { width: 54px }
-  .workflow-body { padding-inline: 4%; column-gap: 5% }
-  .step { padding-inline: 13px }
   .footer-top { flex-direction: column; align-items: flex-start; gap: 20px }
   .footer nav { column-gap: 16px }
 }
@@ -495,26 +436,10 @@ summary:hover { color: var(--mint) }
   .hero-text .button.primary svg { width: 18px; height: 18px }
   .requirements > span + span::before { margin-inline: 8px }
   .hero-text > p:first-of-type { max-width: 36ch; font-size: 16px }
-  .tour-options { grid-template-columns: 1fr }
-  .tour-options button + button { border-top: 1px solid var(--stroke) }
-  .ready .tour-options [aria-pressed=false] span span { display: none }
-  .tour-options button { padding: 14px 0 }
-  .tour-options strong { font-size: 17px }
-  .workflow-bar { padding: 12px 10px }
-  .workflow-bar strong { font-size: 13px }
-  .workflow-bar button { padding: 8px 7px; font-size: 12px }
-  .workflow-body { height: auto; padding: 20px 4%; grid-template: 1fr 1fr 1fr / 1fr 1fr; gap: 26px 12px }
-  .step { padding: 10px 14px }
-  .step strong { margin-top: 3px }
-  .step:first-of-type, .step:last-of-type { grid-area: auto / 1 / auto / 3; width: 48%; margin: auto }
-  .step:last-of-type { grid-row: 3 }
-  .wires .wide { display: none }
-  .wires .narrow { display: block }
-  [data-view=board] { display: flex; flex-direction: column; gap: 12px }
-  [data-view=board] .step { width: 100%; display: grid; grid-template-columns: 1fr auto; align-items: center }
-  [data-view=board] small { grid-column: 2; grid-row: 1 / 3 }
-  [data-view=board] [data-phase=next] { order: -1 }
-  [data-view=board] [data-phase=done] { order: 1 }
+  .tour-tabs { gap: 2px; margin-top: 24px }
+  .tour-tabs button { height: 38px; padding: 0 11px; font-size: 14px; gap: 6px }
+  .section .tour-text { font-size: 16px; margin: 14px auto 18px; min-height: 4.8em }
+  .more ul { grid-template-columns: minmax(0, 1fr) }
 }
 @media (max-width: 389px) {
   :root { --gutter: 15px }
@@ -523,10 +448,6 @@ summary:hover { color: var(--mint) }
   .mast-actions { gap: 6px }
   .button.small { padding-inline: 10px }
   .requirements { font-size: 11px }
-  .workflow-bar { flex-wrap: wrap; gap: 6px }
-  .workflow-bar button { font-size: 11px }
-  .step { padding: 10px }
-  .step strong { font-size: 13px }
 }
 @media (max-width: 350px) {
   .installer-methods { gap: 10px }
@@ -537,7 +458,6 @@ summary:hover { color: var(--mint) }
 }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth }
-  .tour-options span span, .step { animation: appear .2s ease-out }
   @keyframes appear { from { opacity: .3; transform: translateY(3px) } }
 }
 @media (prefers-reduced-motion: reduce) {

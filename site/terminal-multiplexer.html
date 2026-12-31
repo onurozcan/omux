@@ -32,7 +32,7 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css?v=8">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is omux a terminal multiplexer?", "acceptedAnswer": {"@type": "Answer", "text": "In the everyday sense, yes: many terminal sessions in one window, split into panes and switched from the keyboard. It is not a drop-in replacement for tmux. omux is a Mac app rather than a program that runs inside another terminal, and local sessions don't detach; sessions on a remote machine do keep running without it."}}, {"@type": "Question", "name": "What is a terminal multiplexer?", "acceptedAnswer": {"@type": "Answer", "text": "A program that runs several terminal sessions inside one window, usually with split panes and a way to keep sessions alive after the window closes. tmux, GNU Screen and Zellij are the best known."}}, {"@type": "Question", "name": "Can I run tmux or Zellij inside omux?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. A shell session in omux is a normal login shell, so any multiplexer runs in it. omux's agent features apply to sessions that run Claude Code or Codex directly."}}, {"@type": "Question", "name": "Does omux work with agents other than Claude Code and Codex?", "acceptedAnswer": {"@type": "Answer", "text": "A shell session runs any program. Live status, Allow and Deny, subagents and resumed conversations are built for Claude Code and Codex."}}, {"@type": "Question", "name": "Is omux free?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. It is MIT licensed, with no account and no telemetry. Claude Code and Codex run on the plans you already have."}}]}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Is omux a terminal multiplexer?", "acceptedAnswer": {"@type": "Answer", "text": "In the everyday sense, yes: many terminal sessions in one window, split into panes and switched from the keyboard. It is not a drop-in replacement for tmux. omux is a Mac app rather than a program that runs inside another terminal, and local sessions don't detach; sessions on a remote machine do keep running without it."}}, {"@type": "Question", "name": "What is a terminal multiplexer?", "acceptedAnswer": {"@type": "Answer", "text": "A program that runs several terminal sessions inside one window, usually with split panes and a way to keep sessions alive after the window closes. tmux, GNU Screen and Zellij are the best known."}}, {"@type": "Question", "name": "Can I run tmux or Zellij inside omux?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. A shell session in omux is a normal login shell, so any multiplexer runs in it. omux's agent features apply to sessions that run Claude Code or Codex directly."}}, {"@type": "Question", "name": "Does omux work with agents other than Claude Code and Codex?", "acceptedAnswer": {"@type": "Answer", "text": "Gemini has sessions of its own, with its status, its questions and its conversations. A shell session runs any other program."}}, {"@type": "Question", "name": "Is omux free?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. It is MIT licensed, with no account and no telemetry. Claude Code and Codex run on the plans you already have."}}]}</script>
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "omux", "item": "https://omux.app/"}, {"@type": "ListItem", "position": 2, "name": "Terminal multiplexer", "item": "https://omux.app/terminal-multiplexer"}]}</script>
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "omux", "applicationCategory": "DeveloperApplication", "applicationSubCategory": "Terminal multiplexer", "operatingSystem": "macOS 14 or later", "url": "https://omux.app/", "license": "https://opensource.org/license/mit", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}</script>
 </head>
@@ -68,8 +68,8 @@
     <ul class="facts" aria-label="omux in numbers"><li><strong>Swift</strong><span>native Mac app, no Electron</span></li><li><strong>0</strong><span>accounts, credits or telemetry</span></li><li><strong>6</strong><span>sessions side by side per project</span></li><li><strong>MIT</strong><span>free and open source</span></li></ul>
 
     <figure class="shot compare-shot">
-      <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" alt="Two Claude Code sessions side by side in one omux window, with one message box under both that names the pane it writes to">
-      <figcaption>Two agent sessions multiplexed in one window, with one message box under them that writes to the active pane.</figcaption>
+      <img src="shots/panes.webp" srcset="shots/panes.webp 1240w, shots/panes@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" alt="Claude Code and Codex side by side in one omux window, with one message box under both that names the pane it writes to">
+      <figcaption>Two agents in one window, with one message box under them that writes to the pane you picked.</figcaption>
     </figure>
 
     <h2>What a terminal multiplexer does, and what omux adds</h2>
@@ -116,36 +116,28 @@
     <h2>A closer look at omux</h2>
     <div class="gallery">
         <figure class="shot">
-          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
-          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
+          <img src="shots/home.webp" srcset="shots/home.webp 1240w, shots/home@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Home: what each session last said, a question with two choices, a command to allow, and a list of tasks and notes on the right">
+          <figcaption>Home shows every session as one conversation. Answer a question, allow a command or write to a project without opening it, with your tasks and notes beside it.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
-          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
+          <img src="shots/question.webp" srcset="shots/question.webp 1240w, shots/question@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code asking where downloaded maps should be kept, with two choices on a card above the message box">
+          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Pick an answer or write your own.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
-          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
+          <img src="shots/panes.webp" srcset="shots/panes.webp 1240w, shots/panes@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code and Codex side by side in one project, with one message box under both that names the pane it writes to">
+          <figcaption>Sessions side by side, with one message box under them that writes to the pane you picked.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
-          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
+          <img src="shots/review.webp" srcset="shots/review.webp 1240w, shots/review@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Changes panel after a review: Codex found two problems in what Claude Code changed, each with its file and line">
+          <figcaption>Changes lists what a session did and shows each diff. The other agent can read it and say what it would fix, and one click sends that back.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
-          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
+          <img src="shots/files.webp" srcset="shots/files.webp 1240w, shots/files@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Files panel showing a release plan in Markdown as a page, with a note and a checklist">
+          <figcaption>The Files panel shows Markdown as a page and has a small editor for code, with ⌘S to save.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
-          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
-          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
-          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
+          <img src="shots/browser.webp" srcset="shots/browser.webp 1240w, shots/browser@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Browser panel showing a usage chart on localhost beside the conversation that built it">
+          <figcaption>A browser beside the conversation. The local server a session names opens there by itself.</figcaption>
         </figure>
     </div>
     <div class="split">
@@ -168,6 +160,7 @@
       <li>Resumes each Claude Code and Codex conversation after a relaunch</li>
       <li>Git worktree per session, with pull request status and merge</li>
       <li>Files, Changes (diff with review notes) and Browser panels</li>
+      <li>Sessions on a Linux machine over SSH that keep running without the Mac</li>
       <li>Claude and Codex plan usage limits in the sidebar</li>
       <li>Split panes: up to six sessions side by side per project, layouts saved</li>
       <li>An omux command line: list, status, send, new, close and wait on sessions</li>
@@ -178,7 +171,7 @@
 <details><summary>Is omux a terminal multiplexer?</summary><p>In the everyday sense, yes: many terminal sessions in one window, split into panes and switched from the keyboard. It is not a drop-in replacement for tmux. omux is a Mac app rather than a program that runs inside another terminal, and local sessions don't detach; sessions on a remote machine do keep running without it.</p></details>
 <details><summary>What is a terminal multiplexer?</summary><p>A program that runs several terminal sessions inside one window, usually with split panes and a way to keep sessions alive after the window closes. tmux, GNU Screen and Zellij are the best known.</p></details>
 <details><summary>Can I run tmux or Zellij inside omux?</summary><p>Yes. A shell session in omux is a normal login shell, so any multiplexer runs in it. omux's agent features apply to sessions that run Claude Code or Codex directly.</p></details>
-<details><summary>Does omux work with agents other than Claude Code and Codex?</summary><p>A shell session runs any program. Live status, Allow and Deny, subagents and resumed conversations are built for Claude Code and Codex.</p></details>
+<details><summary>Does omux work with agents other than Claude Code and Codex?</summary><p>Gemini has sessions of its own, with its status, its questions and its conversations. A shell session runs any other program.</p></details>
 <details><summary>Is omux free?</summary><p>Yes. It is MIT licensed, with no account and no telemetry. Claude Code and Codex run on the plans you already have.</p></details>
 
     <p class="muted">Compared one to one: <a href="/terminal-alternative">Terminal alternative</a>, <a href="/tmux-alternative">tmux alternative</a>, <a href="/cmux-alternative">cmux alternative</a>, <a href="/warp-alternative">Warp alternative</a>, <a href="/herdr-alternative">herdr alternative</a>, <a href="/t3-code-alternative">T3 Code alternative</a>, <a href="/vscode-alternative">VS Code alternative</a>, <a href="/cursor-alternative">Cursor alternative</a>, <a href="/antigravity-alternative">Antigravity alternative</a>, <a href="/devin-alternative">Devin alternative</a>. Facts about other tools come from their public documentation as of 2026-11-16; if something is out of date, <a href="https://github.com/onurozcan/omux/issues">open an issue</a>.</p>

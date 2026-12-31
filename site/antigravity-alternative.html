@@ -80,8 +80,8 @@
     <ul class="facts" aria-label="omux in numbers"><li><strong>Swift</strong><span>native Mac app, no Electron</span></li><li><strong>0</strong><span>accounts, credits or telemetry</span></li><li><strong>6</strong><span>sessions side by side per project</span></li><li><strong>MIT</strong><span>free and open source</span></li></ul>
 
     <figure class="shot compare-shot">
-      <img src="shots/hero.png" srcset="shots/hero.png 1600w, shots/hero@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="omux with the project rail, one project's sessions, a Claude Code conversation in turn cards, and the Changes panel showing a diff">
-      <figcaption>omux: projects on a rail and their sessions on the left, the agent in the middle, its diff on the right.</figcaption>
+      <img src="shots/chat.webp" srcset="shots/chat.webp 1240w, shots/chat@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="omux with three projects and their sessions on the left, a conversation with Claude Code in the middle and the changes it made on the right">
+      <figcaption>omux: projects and their sessions on the left, the agent in the middle, what it changed on the right.</figcaption>
     </figure>
 
     <h2>Where the agent lives</h2>
@@ -113,12 +113,12 @@
 <tr><th scope="row">Many agents at once</th><td><span class="mark yes" aria-label="yes">✓</span> sessions under projects, split panes per project</td><td><span class="mark yes" aria-label="yes">✓</span> the Agent Manager and the app run local agents in parallel</td></tr>
 <tr><th scope="row">Agent status</th><td>Working, needs you, done, from the agents' own signals</td><td>An inbox of agent runs with artifacts to review</td></tr>
 <tr><th scope="row">Answer a permission prompt</th><td>Allow and Deny from the sidebar</td><td>In the agent's thread</td></tr>
-<tr><th scope="row">Browser</th><td>A browser panel for you; agents don't drive it</td><td><span class="mark yes" aria-label="yes">✓</span> browser-in-the-loop agents for frontend work</td></tr>
+<tr><th scope="row">Browser</th><td>A browser panel beside the chat. Agents can open local pages in it if you allow that, but not click</td><td><span class="mark yes" aria-label="yes">✓</span> browser-in-the-loop agents for frontend work</td></tr>
 <tr><th scope="row">Artifacts and verification</th><td>Changes panel with review notes sent to the agent</td><td>Agents produce task lists, screenshots and recordings</td></tr>
 <tr><th scope="row">Scheduled agents</th><td><span class="mark no" aria-label="no">✕</span></td><td><span class="mark yes" aria-label="yes">✓</span> recurring messages in the app</td></tr>
 <tr><th scope="row">Conversations after a restart</th><td>Each session resumes its exact conversation</td><td>Conversations persist in the app</td></tr>
 <tr><th scope="row">Worktrees and pull requests</th><td>One worktree per session, PR status, merge and clean up</td><td>Workspaces; git through the IDE</td></tr>
-<tr><th scope="row">Editing code</th><td><span class="mark no" aria-label="no">✕</span></td><td>A full IDE, forked from VS Code</td></tr>
+<tr><th scope="row">Editing code</th><td>A small editor in the Files panel, for quick fixes</td><td>A full IDE, forked from VS Code</td></tr>
 <tr><th scope="row">Price and license</th><td>Free, MIT</td><td>Free for individuals with quotas; paid Google AI plans raise them; proprietary</td></tr>
       </tbody>
     </table>
@@ -127,36 +127,28 @@
     <h2>A closer look at omux</h2>
     <div class="gallery">
         <figure class="shot">
-          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
-          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
+          <img src="shots/home.webp" srcset="shots/home.webp 1240w, shots/home@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Home: what each session last said, a question with two choices, a command to allow, and a list of tasks and notes on the right">
+          <figcaption>Home shows every session as one conversation. Answer a question, allow a command or write to a project without opening it, with your tasks and notes beside it.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
-          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
+          <img src="shots/question.webp" srcset="shots/question.webp 1240w, shots/question@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code asking where downloaded maps should be kept, with two choices on a card above the message box">
+          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Pick an answer or write your own.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
-          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
+          <img src="shots/panes.webp" srcset="shots/panes.webp 1240w, shots/panes@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code and Codex side by side in one project, with one message box under both that names the pane it writes to">
+          <figcaption>Sessions side by side, with one message box under them that writes to the pane you picked.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
-          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
+          <img src="shots/review.webp" srcset="shots/review.webp 1240w, shots/review@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Changes panel after a review: Codex found two problems in what Claude Code changed, each with its file and line">
+          <figcaption>Changes lists what a session did and shows each diff. The other agent can read it and say what it would fix, and one click sends that back.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
-          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
+          <img src="shots/files.webp" srcset="shots/files.webp 1240w, shots/files@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Files panel showing a release plan in Markdown as a page, with a note and a checklist">
+          <figcaption>The Files panel shows Markdown as a page and has a small editor for code, with ⌘S to save.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
-          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
-          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
-          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
+          <img src="shots/browser.webp" srcset="shots/browser.webp 1240w, shots/browser@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Browser panel showing a usage chart on localhost beside the conversation that built it">
+          <figcaption>A browser beside the conversation. The local server a session names opens there by itself.</figcaption>
         </figure>
     </div>
     <div class="split">
@@ -179,6 +171,7 @@
       <li>Resumes each Claude Code and Codex conversation after a relaunch</li>
       <li>Git worktree per session, with pull request status and merge</li>
       <li>Files, Changes (diff with review notes) and Browser panels</li>
+      <li>Sessions on a Linux machine over SSH that keep running without the Mac</li>
       <li>Claude and Codex plan usage limits in the sidebar</li>
       <li>Split panes: up to six sessions side by side per project, layouts saved</li>
       <li>An omux command line: list, status, send, new, close and wait on sessions</li>

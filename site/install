@@ -27,7 +27,7 @@ install_omux() (
     case "$dest" in /*) ;; *) fail "Choose an absolute destination path." ;; esac
     app="$dest/omux.app"
     if [ -e "$app" ] || [ -L "$app" ]; then
-        printf '%s\n' "$app already exists. Open omux and choose Help → Check for Updates."
+        printf '%s\n' "$app already exists. Open omux and choose omux → Check for Updates… in the menu bar."
         exit 0
     fi
     [ -d "$dest" ] && [ -w "$dest" ] || fail "Choose a writable folder or use the DMG at https://omux.app."

@@ -2,11 +2,11 @@
 
 This directory contains the static homepage, changelog, comparison pages and app update feed. No build step is required.
 
-- `index.html`, `home.css` and `home.js` form the homepage. The screenshot tour and the enlarged viewer both use the current app captures. The SSH example simulates sleep and reconnection locally.
-- `demo.css` and `demo.js` power the interactive workspace. The session data, approval prompts and workflow examples are fictional. Notes, bookmarks, decisions and task positions stay in memory until reset or reload. The demo never runs commands, calls a provider or changes a real project. Claude and OpenAI marks come from `Resources/icons/` under the terms described in `Resources/icons/LICENSE.md`.
+- `index.html`, `home.css` and `home.js` form the homepage. The picture tour and the enlarged viewer both use the current app captures. The SSH example simulates sleep and reconnection locally.
+- `demo.css` and `demo.js` power the interactive window, in the look of the app's dark appearance. Its projects, sessions and answers are fictional. Messages, decisions, tasks and notes stay in memory until reset or reload. The demo never runs commands, calls a provider or changes a real project, and says so when you write to an agent. Claude and OpenAI marks come from `Resources/icons/` under the terms described in `Resources/icons/LICENSE.md`.
 - `main.js` is shared with the other pages. It requests the latest GitHub release, prefers a DMG and falls back to a ZIP. If the request fails or scripts are disabled, download links open GitHub Releases. It also reports download and GitHub clicks to the existing Google Analytics tag. The homepage loads that tag only on omux.app and www.omux.app.
 - `style.css` styles the changelog and comparison pages. Homepage styles are separate.
-- `shots/` holds the product screenshots. `omux-social.jpg` is the 1200 × 630 Open Graph and Twitter card. `_redirects` keeps the previous image URL working. `favicon.svg` and `apple-touch-icon.png` use the omux app icon.
+- `shots/` holds the product screenshots. `omux-social.jpg` is the 1200 × 630 Open Graph and Twitter card. `_redirects` keeps the previous image URLs working. `favicon.svg` and `apple-touch-icon.png` use the omux app icon.
 - `_headers` sets the Cloudflare Pages response headers. `appcast.xml` is the desktop app’s update feed.
 
 ## Check the homepage
@@ -15,9 +15,9 @@ The terminal installer below the headline shares its [shell script](install) wit
 
 Open `site/index.html` in a browser or run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site` from the repository root and visit `http://127.0.0.1:8000/`. The homepage resolves local comparison and changelog links to their HTML files. Cloudflare Pages serves the extensionless production URLs.
 
-Check desktop and phone layouts. Open Billing tests in Split, make an approval decision and check Inbox and the shell. Switch projects, edit a note, move a task in Board and confirm its status in Canvas. Check the mobile sidebar, quick switch, keyboard navigation, reset, screenshot viewer and script-free fallback. When a release changes the installation requirements, check the static version fallback and the public feature copy against the release notes.
+Check the page at desktop, tablet and phone widths. In the demo, send the prepared message and use the switch it adds in the Browser, answer Billing tests from the session and from Home, go back to before a message and undo it, commit, ask for a review and send what it finds, start a task, open two sessions side by side and go to a session with ⌘K. Check the session list on a phone, keyboard navigation, reset, the picture viewer and the page without scripts. When a release changes the installation requirements, check the static version fallback and the public feature copy against the release notes.
 
-Below the demo, approve or deny the billing command and check that the same decision appears in the session. Inspect both branches and follow each link to the corresponding diff. Simulate sleep, reconnect and replay the example. Open the release, marketing and short drama templates in both Canvas and Board. The template, tasks and owners should match the preview.
+Below the demo, cancel or allow the billing command and check that the same decision appears in the session. Inspect both branches and follow each link to the corresponding diff. Simulate sleep, reconnect and replay the example.
 
 ## Regenerate the social card
 
@@ -59,13 +59,16 @@ Certificates are issued by Cloudflare once the records resolve; it usually takes
 
 ## Updating the product screenshots
 
-The feature tour uses four native captures of a sample workspace in the current app. The script-free hero also uses the project overview. The browser loads each subsequent image on selection. Opening the viewer reuses that same image.
+The feature tour and the comparison pages use captures of a sample workspace in the current app, 1240 × 775 points. Each picture is there twice: `name.webp` at 1240 pixels and `name@2x.webp` at 2480. The page without scripts and the repository README use `chat`.
 
 | Image in `site/shots/` | Capture |
 | --- | --- |
-| `workspace-projects.png` | Expanded project rail with session counts |
-| `workspace-prompts.png` | Two prompt cards with an expanded edit |
-| `workspace-split.png` | Two sessions and a shared composer |
-| `workspace-review.png` | The expanded Changes inspector and its conversation |
+| `chat` | A conversation with its changes beside it |
+| `home` | Home with a question, a command to allow, tasks and notes |
+| `panes` | Two sessions side by side with one message box |
+| `review` | Changes with what the other agent found |
+| `files` | A Markdown file as a page |
+| `browser` | A local page beside the conversation |
+| `question` | A question with its choices above the message box |
 
-Capture only sample content. Check for account names, paths and unrelated windows before copying a new shot into the site. Update the matching alternative text and filename in `index.html` and `home.js`. Images are cached for a week, so use new filenames for immediate changes.
+Capture only sample content. Check for account names, paths and unrelated windows before copying a new shot into the site. Update the matching alternative text and filename in `index.html`, `home.js` and `scripts/build-pages.py`, and run that script. When a filename goes, add its old address to `_redirects`. Images are cached for a week, so use new filenames for immediate changes.

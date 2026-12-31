@@ -90,10 +90,18 @@
   }
 
   const shots = {
-    rail: ["projects", "Four named projects on the rail, with the weekly usage chart session open in orbit-web."],
-    cards: ["prompts", "Two prompt cards show the dashboard edit and three passing tests for the usage chart."],
-    panes: ["split", "The usage chart and billing test sessions share a composer that targets the left pane."],
-    changes: ["review", "The Changes panel shows a diff for UsageChart.tsx beside the conversation."]
+    home: ["Every session in one conversation. Answer a question, allow a command or write to a project without opening it, with your tasks and notes beside it.",
+      "Home: what each session last said, a question with two choices, a command to allow, and a list of tasks and notes on the right."],
+    chat: ["Read what an agent did and said without the noise of its terminal. Its steps, files and test results wait behind one line, and the terminal is one click away.",
+      "A conversation with Claude Code about a usage chart, with three changed files and the diff of UsageChart.tsx beside it."],
+    panes: ["Watch two agents work in the same project. One message box writes to the pane you picked, and a card shows up in the pane that needs you.",
+      "Claude Code and Codex side by side. Codex waits for permission to run the billing tests."],
+    review: ["Have Codex check what Claude Code changed, or the other way around. Problems show up at their line, and one click sends them back to be fixed.",
+      "Codex found two problems in Claude Code’s changes. The first one stands under its line in the diff."],
+    files: ["Open what an agent wrote without leaving the chat. Markdown reads as a page, code opens in a small editor, and ⌘S saves.",
+      "The Files panel shows a release plan in Markdown as a page with a note and a checklist."],
+    browser: ["The local server a session names opens beside the chat. Pick an element on the page to send it to the agent.",
+      "The Browser panel shows the new usage chart on localhost beside the conversation that built it."]
   };
   const screen = find("#tour-screen");
   const imageButton = find(".tour-image");
@@ -101,24 +109,21 @@
   for (const button of all("[data-shot]")) button.addEventListener("click", () => {
     const key = button.dataset.shot;
     select("shot", key);
-    const [file, description] = shots[key];
+    const [text, description] = shots[key];
+    find(".tour-text").textContent = text;
     screen.alt = description;
-    screen.src = "shots/workspace-" + file + ".png";
-    imageButton.setAttribute("aria-label", "Enlarge screenshot. " + screen.alt);
+    screen.srcset = "shots/" + key + ".webp 1240w, shots/" + key + "@2x.webp 2480w";
+    screen.src = "shots/" + key + ".webp";
+    imageButton.setAttribute("aria-label", "Enlarge the screenshot of " + button.textContent.trim());
   });
   imageButton.addEventListener("click", () => {
     const full = find("#full-screen");
     full.alt = screen.alt;
-    full.src = screen.src;
+    full.src = screen.src.replace(/(?<!@2x)\.webp$/, "@2x.webp");
     dialog.showModal();
   });
   dialog.addEventListener("click", event => {
     if (event.target === dialog || event.target.closest("button")) dialog.close();
-  });
-
-  for (const button of all("[data-layout]")) button.addEventListener("click", () => {
-    select("layout", button.dataset.layout);
-    find(".workflow-body").dataset.view = button.dataset.layout;
   });
 
   const host = find("#host-demo");

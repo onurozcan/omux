@@ -21,6 +21,7 @@ OMUX_FEATURES = [
     ("Resumes each Claude Code and Codex conversation after a relaunch", "yes"),
     ("Git worktree per session, with pull request status and merge", "yes"),
     ("Files, Changes (diff with review notes) and Browser panels", "yes"),
+    ("Sessions on a Linux machine over SSH that keep running without the Mac", "yes"),
     ("Claude and Codex plan usage limits in the sidebar", "yes"),
     ("Split panes: up to six sessions side by side per project, layouts saved", "yes"),
     ("An omux command line: list, status, send, new, close and wait on sessions", "yes"),
@@ -89,14 +90,14 @@ PAGES = [
             ("Conversations after a restart", "Each session resumes its exact Claude or Codex conversation", "Sessions are gone when the server stops, unless you add a resurrect plugin and resume by hand"),
             ("Git worktrees and pull requests", "One worktree per session, PR status in the sidebar, merge and clean up", "Manual"),
             ("Diff, files and browser next to the agent", "Built-in panels", "Other tools in other panes"),
-            ("Split panes", "Yes: a resizable canvas per project, up to six sessions", "Yes, any layout"),
-            ("Detach and reattach", "No: sessions live as long as the app runs", "Yes, the server keeps running"),
-            ("Remote machines over SSH", "No", "Yes, tmux runs on the remote end"),
+            ("Split panes", "Yes: resizable panes per project, up to six sessions", "Yes, any layout"),
+            ("Detach and reattach", "On a remote machine: sessions keep running when omux quits. Local ones end with the app and resume their conversation", "Yes, the server keeps running"),
+            ("Remote machines over SSH", "Yes: a project can run on a Linux machine you reach with ssh", "Yes, tmux runs on the remote end"),
             ("Scripting", "Yes: the omux command lists, steers and waits on sessions over a local socket", "Full CLI, scriptable"),
             ("Price and license", "Free, MIT", "Free, ISC"),
         ],
         "better_other": [
-            "You work on Linux, over SSH, or on a remote box: tmux runs where the shell runs.",
+            "You work from Linux, or on whatever box you happen to be logged in to: tmux runs where the shell runs.",
             "You rely on detach and reattach, or on custom pane layouts and keybindings.",
             "You script your sessions, or drive them from other tools.",
         ],
@@ -107,7 +108,7 @@ PAGES = [
         ],
         "faq": [
             ("Can I use omux and tmux together?", "Yes. A plain shell session in omux is a normal login shell, so you can run tmux inside it. omux's agent-aware features apply to sessions that run Claude Code or Codex directly."),
-            ("Does omux replace tmux for remote work?", "No. omux runs sessions on your Mac only. For agents on remote machines, tmux or a tool like herdr is the better fit."),
+            ("Does omux replace tmux for remote work?", "For agents, it can. A project can run on a Linux machine you reach with ssh, and its sessions keep running when your Mac sleeps or omux quits. For everything else you do on that machine, tmux is the better fit."),
             ("Does omux need Claude Code or Codex to be installed?", "For agent sessions, yes: Claude Code as claude, and optionally the Codex CLI as codex. Plain shell sessions work without either."),
         ],
     },
@@ -127,14 +128,14 @@ PAGES = [
             ("Built with", "SwiftUI and SwiftTerm", "Swift and AppKit on libghostty; reads your Ghostty config"),
             ("Organizing work", "Projects, each with sessions; optional worktree per session", "Workspaces with vertical tabs showing branch, directory, ports and PR status"),
             ("Agent needs attention", "Status from Claude Code's and Codex's own protocols: working, needs you, done, and what it's doing", "Notification rings and a notification panel, fed by OSC 9/99/777 and the cmux notify CLI"),
-            ("Answer a permission prompt", "Allow and Deny buttons in the sidebar and header; Codex approvals show the command", "Jump to the pane"),
+            ("Answer a permission prompt", "Buttons in the session, on Home and in the menu bar, with the command it is about", "Jump to the pane"),
             ("Subagents", "Listed per session with transcripts; Codex child agents too", "Claude Code Teams mode, teammates as native splits"),
             ("Conversations after a restart", "Each session resumes its exact Claude or Codex conversation", "Layout, directories and saved session ids restored; supported agents resume"),
             ("Pull requests", "PR status per worktree session, create, merge, clean up", "PR status shown in the sidebar"),
             ("Side panels", "Files, Changes (diff with review notes sent to the agent) and Browser", "In-app browser with a scriptable automation API"),
             ("Usage limits", "Claude and Codex plan limits in the sidebar", "No"),
-            ("Split panes", "Yes: split right and down on a per-project canvas, dividerless, layouts saved", "Yes, right and down"),
-            ("Remote machines over SSH", "No", "Yes, cmux ssh"),
+            ("Split panes", "Yes: split right and down, one layout per project, saved", "Yes, right and down"),
+            ("Remote machines over SSH", "Yes: a project can run on a Linux machine you reach with ssh, and its sessions survive a closed laptop", "Yes, cmux ssh"),
             ("Scripting", "Yes: omux CLI over a local socket, scoped so an agent can only steer sessions it started", "CLI and Unix socket API"),
             ("Updates", "In-app, signed, notarized", "In-app via Sparkle, DMG and Homebrew"),
             ("License", "MIT", "GPL-3.0 for the app"),
@@ -142,7 +143,7 @@ PAGES = [
         "better_other": [
             "You want SSH workspaces, a browser automation API, or Ghostty rendering.",
             "You already use Ghostty and want its rendering and config.",
-            "You run agents beyond Claude Code and Codex and want them all treated the same way.",
+            "You run agents beyond Claude Code, Codex and Gemini and want them all treated the same way.",
         ],
         "better_omux": [
             "Your sessions are Claude Code and Codex, and you want status, permissions and subagents read from the agents themselves rather than from notifications.",
@@ -191,7 +192,7 @@ PAGES = [
         ],
         "faq": [
             ("Does omux include an AI agent?", "No. It runs Claude Code and Codex, which you install and sign in to yourself. omux never sees your prompts or your API keys."),
-            ("Can omux run agents in the cloud?", "No. Sessions run on your Mac. For cloud or scheduled agents, Warp and similar platforms are built for that."),
+            ("Can omux run agents in the cloud?", "Not in a cloud of its own. Sessions run on your Mac or on a Linux machine you reach with ssh. For managed cloud or scheduled agents, Warp and similar platforms are built for that."),
             ("Is omux really free?", "Yes. It's MIT-licensed and the app has no paid tier. Your only cost is the Claude or Codex plan you use with it."),
         ],
     },
@@ -200,21 +201,21 @@ PAGES = [
         "other": "herdr",
         "other_url": "https://github.com/ogulcancelik/herdr",
         "title": "herdr alternative: omux, a native macOS app for Claude Code and Codex sessions",
-        "meta": "herdr alternative with a native macOS interface: omux runs Claude Code and Codex sessions in a window with status, Allow/Deny buttons, subagent transcripts, worktrees and pull request status. Where herdr's TUI and remote machines win, and where omux is better.",
+        "meta": "herdr alternative with a native macOS interface: omux runs Claude Code and Codex sessions in a window with status, Allow/Deny buttons, subagent transcripts, worktrees and pull request status. Where herdr's TUI wins, and where omux is better.",
         "h1": "herdr alternative with a native macOS interface",
         "intro": [
             "herdr is a terminal multiplexer made for coding agents: one Rust binary, a background server that keeps terminals alive, panes marked working, blocked or idle, and a socket API that lets agents spawn and wait on each other. It runs in whatever terminal you already use, on several machines at once.",
-            "omux solves the same visibility problem with a window instead of a TUI. It's macOS only and has no server or API, but it shows status, permissions, subagents, diffs and pull requests for Claude Code and Codex sessions in a sidebar and panels you click. Which one fits depends on where your agents run and how you like to look at them.",
+            "omux solves the same visibility problem with a window instead of a TUI. It's macOS only, and it shows status, permissions, subagents, diffs and pull requests for Claude Code and Codex sessions in a sidebar and panels you click. Which one fits depends on where your agents run and how you like to look at them.",
         ],
         "rows": [
             ("Runs on", "macOS, as a native app", "macOS, Linux and Windows, inside any terminal"),
             ("Interface", "Sidebar, session header and side panels", "Terminal UI with keyboard and mouse"),
-            ("Agents supported", "Claude Code and Codex, with provider-specific integration; plain shells too", "Claude Code, Codex, Cursor, OpenCode, Grok and others"),
+            ("Agents supported", "Claude Code, Codex and Gemini, each with its own integration; plain shells too", "Claude Code, Codex, Cursor, OpenCode, Grok and others"),
             ("Agent status", "Working, needs you, done, plus what it's doing and its subagents", "Working, blocked or idle per pane"),
             ("Answer a permission prompt", "Allow and Deny buttons without switching", "Switch to the pane"),
             ("Conversations after a restart", "Each session resumes its exact conversation", "Layouts restored; supported agent sessions resume"),
-            ("Detach and reattach", "No", "Yes, terminals persist in a background server"),
-            ("Remote machines", "No", "Yes, local and SSH machines in one list"),
+            ("Detach and reattach", "On a remote machine; local sessions end with the app and resume their conversation", "Yes, terminals persist in a background server"),
+            ("Remote machines", "Yes: a project can run on a Linux machine you reach with ssh", "Yes, local and SSH machines in one list"),
             ("Agents controlling the multiplexer", "Yes: the omux CLI lets a session start, send to and wait on its own child sessions", "Yes, CLI and socket API; agents can spawn panes and wait on each other"),
             ("Git worktrees and pull requests", "One worktree per session, PR status, merge and clean up", "Not built in"),
             ("Diff, files and browser", "Built-in panels, review notes sent to the agent", "Other tools"),
@@ -222,9 +223,9 @@ PAGES = [
             ("License", "MIT", "Apache-2.0"),
         ],
         "better_other": [
-            "Your agents run on Linux or remote machines, or you need to detach and reattach.",
+            "You work from Linux or Windows, or you need to detach and reattach local sessions.",
             "You want agents on different machines orchestrating each other through one API.",
-            "You run a mix of agent CLIs beyond Claude Code and Codex.",
+            "You run a mix of agent CLIs beyond Claude Code, Codex and Gemini.",
         ],
         "better_omux": [
             "You work on a Mac and prefer a window with a sidebar, notifications and panels to a TUI.",
@@ -233,8 +234,8 @@ PAGES = [
         ],
         "faq": [
             ("Can I run herdr inside omux?", "Yes, in a plain shell session, though you'd then have two layers doing similar jobs. Use omux's own sessions for Claude Code and Codex to get its status and permission buttons."),
-            ("Does omux work over SSH?", "No. Sessions run locally. herdr is a better fit for remote machines."),
-            ("Which has fewer moving parts?", "omux: it's one app with no server and no API. herdr runs a background server so terminals outlive the client."),
+            ("Does omux work over SSH?", "Yes. A project can run on a Linux machine you reach with ssh, and its sessions keep running when your Mac sleeps or omux quits. omux itself stays a Mac app, so to look at them from Linux, herdr is the better fit."),
+            ("Which has fewer moving parts?", "omux, as long as you work on your Mac: it's one app and nothing runs behind it. For a remote machine it installs a small helper there. herdr always runs a background server so terminals outlive the client."),
         ],
     },
 ]
@@ -249,19 +250,19 @@ PAGES += [
         "h1": "T3 Code alternative: a native Mac terminal instead of a control plane",
         "intro": [
             "T3 Code is the open-source control plane for coding agents from T3 Tools: a desktop app, a web app and iOS and Android apps that drive Claude Code, Codex, Antigravity, OpenCode, Cursor and Grok through their SDKs. Every thread gets its own branch, and a button commits, pushes and opens a pull request with a generated title. It's free, MIT-licensed and moving fast.",
-            "omux is smaller and closer to the metal. It's one native Swift window that runs the real Claude Code and Codex terminals side by side under projects, reads their own signals for status, and puts Allow and Deny in the sidebar. No server, no Electron, no reimplemented chat view. This page is a fair look at which shape fits you.",
+            "omux is smaller and closer to the metal. It's one native Swift window that runs the real Claude Code and Codex terminals side by side under projects, reads their own signals for status, and puts Allow and Deny in the sidebar. No server and no Electron, and a session can show as a chat or as the terminal it is. This page is a fair look at which shape fits you.",
         ],
         "rows": [
             ("What it is", "A session manager with a real terminal per Claude Code or Codex session", "A control plane that drives agent harnesses through their SDKs, one chat-style thread per task"),
             ("Runs on", "macOS, native Swift", "macOS, Windows and Linux desktop (Electron), web, iOS and Android"),
-            ("Agents", "Claude Code and Codex, plus plain shells", "Claude Code, Codex, Antigravity, OpenCode, Cursor and Grok, with more added often"),
-            ("How you see the agent", "Its own terminal UI, exactly as in Terminal", "A thread view rendered by T3 Code; a terminal is available too"),
+            ("Agents", "Claude Code, Codex and Gemini, plus plain shells", "Claude Code, Codex, Antigravity, OpenCode, Cursor and Grok, with more added often"),
+            ("How you see the agent", "Its own terminal, or the same session as a chat, one click apart", "A thread view rendered by T3 Code; a terminal is available too"),
             ("Agent status", "Yes: working, needs you, done, read from the agents' own signals", "Yes: per thread, with push notifications on the phone apps"),
-            ("Answer a permission prompt", "Allow and Deny buttons in the sidebar and header, without switching", "Yes, inside the thread"),
+            ("Answer a permission prompt", "Buttons in the session, on Home and in the menu bar, without switching", "Yes, inside the thread"),
             ("Subagents", "Listed under the session with transcripts", "Shown inside the thread"),
             ("Git", "Optional worktree per session, pull request status, merge and clean up", "A branch per thread, one-button commit, push and PR with generated titles; draft and stacked PRs"),
             ("Diff review", "Changes panel with review notes sent to the agent", "Inline diff review before pushing"),
-            ("Split panes", "Yes: a resizable canvas per project, up to six sessions", "No"),
+            ("Split panes", "Yes: resizable panes per project, up to six sessions", "No"),
             ("From your phone", "No", "Yes: native iOS and Android apps that reach your machine"),
             ("Scripting", "Yes: omux CLI over a local socket", "Not a focus"),
             ("Maturity", "Young, small and focused", "Early by its own description, with a large community"),
@@ -269,16 +270,16 @@ PAGES += [
         ],
         "better_other": [
             "You want to check on and steer agents from your phone, or from a browser on another machine.",
-            "You run agents beyond Claude Code and Codex and want them all in one place.",
+            "You run agents beyond Claude Code, Codex and Gemini and want them all in one place.",
             "You like the branch-per-thread flow with generated pull requests and stacked PRs built in.",
         ],
         "better_omux": [
-            "You want the real terminal UI of Claude Code and Codex, not a rendering of it, with status and permissions read from the agents themselves.",
+            "You want the real terminal of Claude Code and Codex one click behind the chat, with status and permissions read from the agents themselves.",
             "You want a native app with no server and no Electron, and split panes so several sessions share one project view.",
             "You prefer a worktree per session with the pull request's state and the diff right next to the agent.",
         ],
         "faq": [
-            ("Is T3 Code a terminal?", "Not primarily. It talks to agents through their SDKs and shows each task as a thread, with a terminal available when you need one. omux is the other way round: every session is a terminal first, with the sidebar and panels built around it."),
+            ("Is T3 Code a terminal?", "Not primarily. It talks to agents through their SDKs and shows each task as a thread, with a terminal available when you need one. omux is the other way round: every session is a real terminal, and you can look at it as a chat."),
             ("Can I use omux and T3 Code together?", "Yes. They don't interfere, since each starts its own agent processes. Many people keep a desktop tool for focused work and a phone app for checking in."),
             ("Which one is more mature?", "T3 Code has the larger community and ships often, and its own site says to expect bugs. omux is a younger, smaller project with a narrower scope. Read both changelogs and pick the one whose direction matches your work."),
         ],
@@ -300,13 +301,13 @@ PAGES += [
             ("Agents", "Claude Code and Codex, each in its own terminal", "Copilot, Claude and Codex harnesses in the Agents window; the integrated terminal runs anything"),
             ("Account", "No: only your Claude or Codex login", "GitHub account; a Copilot plan, a provider account or your own API key"),
             ("Agent status", "Yes: working, needs you, done, plus what it's doing, in the sidebar", "Yes: a session list in the Agents window"),
-            ("Answer a permission prompt", "Allow and Deny from the sidebar and header, without switching", "Confirm in the chat or terminal"),
+            ("Answer a permission prompt", "In the session, on Home or from the menu bar, without switching", "Confirm in the chat or terminal"),
             ("Subagents", "Listed under the session with transcripts", "Depends on the harness"),
             ("Conversations after a restart", "Each session resumes its exact conversation", "Session history for Copilot sessions; terminal agents resume by hand"),
             ("Worktrees and pull requests", "One worktree per session, PR status, merge and clean up", "Yes: a session can edit in a worktree; pull requests through GitHub"),
             ("Cloud and scheduled agents", "No", "Yes: cloud sessions and automations, in preview"),
-            ("Split panes", "Yes: a canvas per project, up to six sessions", "Yes: editor groups and terminal splits"),
-            ("Editing code", "No: open files in your editor from the Files panel", "Its whole purpose"),
+            ("Split panes", "Yes: panes per project, up to six sessions", "Yes: editor groups and terminal splits"),
+            ("Editing code", "A small editor in the Files panel; bigger edits open in your own", "Its whole purpose"),
             ("Extensions", "No", "Tens of thousands"),
             ("Size and feel", "Native Swift, a small download", "Electron, a few hundred MB"),
             ("Price and license", "Free, MIT", "Free, MIT for the open-source core; Copilot plans are paid"),
@@ -322,7 +323,7 @@ PAGES += [
             "You want something small and native that stays out of the way of your editor.",
         ],
         "faq": [
-            ("Can I use omux with VS Code?", "Yes. omux runs the agents; VS Code edits the files. The Files panel in omux opens any file in your default editor, and the Changes panel shows the diff without leaving the agent."),
+            ("Can I use omux with VS Code?", "Yes. omux runs the agents; VS Code edits the files. The Files panel in omux has a small editor and opens any file in your default one, and the Changes panel shows the diff without leaving the agent."),
             ("Does omux replace Copilot?", "No. omux has no agent of its own and no completions. It hosts the Claude Code and Codex sessions you already have."),
             ("Why not run Claude Code in the VS Code terminal?", "That works well for one or two sessions. omux is for when you have many: it shows each one's status from the agent's own signals, lists subagents, puts Allow and Deny in the sidebar, and brings every conversation back after a relaunch."),
         ],
@@ -350,7 +351,7 @@ PAGES += [
             ("Conversations after a restart", "Each session resumes its exact conversation", "Chats persist in the editor"),
             ("Worktrees and pull requests", "One worktree per session, PR status, merge and clean up", "Worktrees for parallel agents; pull requests from cloud agents"),
             ("Code review", "Changes panel with notes sent back to the agent", "Bugbot on GitHub and the diff view in the editor"),
-            ("Editing code", "No", "Its whole purpose"),
+            ("Editing code", "A small editor in the Files panel, for quick fixes", "Its whole purpose"),
             ("Telemetry", "None", "Collected, with a privacy mode"),
             ("Price and license", "Free, MIT", "Proprietary; free tier and paid plans"),
         ],
@@ -389,12 +390,12 @@ PAGES += [
             ("Many agents at once", "Yes: sessions under projects, split panes per project", "Yes: the Agent Manager and the app run local agents in parallel"),
             ("Agent status", "Working, needs you, done, from the agents' own signals", "An inbox of agent runs with artifacts to review"),
             ("Answer a permission prompt", "Allow and Deny from the sidebar", "In the agent's thread"),
-            ("Browser", "A browser panel for you; agents don't drive it", "Yes: browser-in-the-loop agents for frontend work"),
+            ("Browser", "A browser panel beside the chat. Agents can open local pages in it if you allow that, but not click", "Yes: browser-in-the-loop agents for frontend work"),
             ("Artifacts and verification", "Changes panel with review notes sent to the agent", "Agents produce task lists, screenshots and recordings"),
             ("Scheduled agents", "No", "Yes: recurring messages in the app"),
             ("Conversations after a restart", "Each session resumes its exact conversation", "Conversations persist in the app"),
             ("Worktrees and pull requests", "One worktree per session, PR status, merge and clean up", "Workspaces; git through the IDE"),
-            ("Editing code", "No", "A full IDE, forked from VS Code"),
+            ("Editing code", "A small editor in the Files panel, for quick fixes", "A full IDE, forked from VS Code"),
             ("Price and license", "Free, MIT", "Free for individuals with quotas; paid Google AI plans raise them; proprietary"),
         ],
         "better_other": [
@@ -429,15 +430,15 @@ PAGES += [
             ("Where the agent runs", "On your Mac, in your checkout", "Devin's cloud machines, or locally in Devin Desktop"),
             ("Whose agent", "Claude Code and Codex, with their own logins", "Devin, on frontier and open models chosen in the app"),
             ("Account and billing", "None; you pay only your Claude or Codex plan", "Cognition account; free tier, Pro, Max, Teams and Enterprise"),
-            ("Start a task", "Type in the terminal, or use the omux CLI", "Chat, Slack, Linear, Jira or GitHub"),
+            ("Start a task", "Write it on Home or in the session, or use the omux CLI", "Chat, Slack, Linear, Jira or GitHub"),
             ("Many agents at once", "Yes: sessions under projects, split panes per project", "Yes: parallel cloud sessions, up to a plan limit"),
             ("Agent status", "Working, needs you, done, from the agents' own signals", "A session list with progress in Devin's app"),
             ("Answer a permission prompt", "Allow and Deny from the sidebar", "Devin asks in its chat when unsure"),
             ("Subagents", "Listed under the session with transcripts", "Not exposed"),
             ("Worktrees and pull requests", "One worktree per session, PR status, merge and clean up", "Devin opens the pull request from its machine"),
             ("Code review", "Changes panel with notes sent to the agent", "Review the PR on GitHub; Devin can review too"),
-            ("Works while you're away", "Sessions run as long as your Mac and omux are open", "Yes: cloud sessions continue"),
-            ("Editing code", "No", "Devin Desktop"),
+            ("Works while you're away", "Sessions on your Mac run while it is awake; on a remote machine they keep going", "Yes: cloud sessions continue"),
+            ("Editing code", "A small editor in the Files panel, for quick fixes", "Devin Desktop"),
             ("Price and license", "Free, MIT", "Proprietary; free tier and paid plans from about $20 a month"),
         ],
         "better_other": [
@@ -458,7 +459,7 @@ PAGES += [
     },
 ]
 
-GLANCE = {'terminal-alternative': [('Ships with macOS', False, True), ('Agent status and Allow/Deny', True, False), ('Subagent transcripts', True, False), ('Resumes agent conversations', True, False), ('Worktrees and pull requests', True, False), ('Notifications when an agent needs you', True, 'partial'), ('Split panes and profiles', 'partial', True), ('Free and open source', True, 'partial')], 'tmux-alternative': [('Native macOS app', True, False), ('Runs on Linux and over SSH', False, True), ('Agent status and Allow/Deny', True, False), ('Resumes agent conversations', True, 'partial'), ('Worktrees and pull requests', True, False), ('Split panes', True, True), ('Detach and reattach', False, True), ('Free and open source', True, True)], 'cmux-alternative': [('Native macOS app', True, True), ("Status from the agents' own protocols", True, False), ('Allow/Deny buttons', True, False), ('Subagent transcripts', True, 'partial'), ('Worktrees with PR merge and cleanup', True, 'partial'), ('Split panes', True, True), ('SSH workspaces', False, True), ('CLI and socket API', True, True), ('Free and open source', True, True)], 'warp-alternative': [('No account or credits', True, False), ('Runs your own Claude Code and Codex', True, True), ('Agent status and Allow/Deny', True, 'partial'), ('Worktrees and pull requests', True, False), ('Cloud and scheduled agents', False, True), ('Cross-platform', False, True), ('No telemetry', True, False), ('Free and open source', True, 'partial')], 'herdr-alternative': [('Native macOS window', True, False), ('Linux, Windows and remote machines', False, True), ('Agent status', True, True), ('Allow/Deny buttons', True, False), ('Subagent transcripts', True, False), ('Detach and reattach', False, True), ('Agents controlling the tool via API', 'partial', True), ('Worktrees and pull requests', True, False), ('Free and open source', True, True)]}
+GLANCE = {'terminal-alternative': [('Ships with macOS', False, True), ('Agent status and Allow/Deny', True, False), ('Subagent transcripts', True, False), ('Resumes agent conversations', True, False), ('Worktrees and pull requests', True, False), ('Notifications when an agent needs you', True, 'partial'), ('Split panes and profiles', 'partial', True), ('Free and open source', True, 'partial')], 'tmux-alternative': [('Native macOS app', True, False), ('Runs on Linux', False, True), ('Agents on remote machines', True, True), ('Agent status and Allow/Deny', True, False), ('Resumes agent conversations', True, 'partial'), ('Worktrees and pull requests', True, False), ('Split panes', True, True), ('Detach and reattach', 'partial', True), ('Free and open source', True, True)], 'cmux-alternative': [('Native macOS app', True, True), ("Status from the agents' own protocols", True, False), ('Allow/Deny buttons', True, False), ('Subagent transcripts', True, 'partial'), ('Worktrees with PR merge and cleanup', True, 'partial'), ('Split panes', True, True), ('Agents on remote machines', True, True), ('CLI and socket API', True, True), ('Free and open source', True, True)], 'warp-alternative': [('No account or credits', True, False), ('Runs your own Claude Code and Codex', True, True), ('Agent status and Allow/Deny', True, 'partial'), ('Worktrees and pull requests', True, False), ('Cloud and scheduled agents', False, True), ('Cross-platform', False, True), ('No telemetry', True, False), ('Free and open source', True, 'partial')], 'herdr-alternative': [('Native macOS window', True, False), ('Runs on Linux and Windows', False, True), ('Agents on remote machines', True, True), ('Agent status', True, True), ('Allow/Deny buttons', True, False), ('Subagent transcripts', True, False), ('Detach and reattach', 'partial', True), ('Agents controlling the tool via API', 'partial', True), ('Worktrees and pull requests', True, False), ('Free and open source', True, True)]}
 
 def esc(s): return html.escape(s, quote=False)
 
@@ -467,7 +468,7 @@ GLANCE.update({
     'vscode-alternative': [('Native macOS app', True, False), ('Claude Code and Codex in real terminals', True, True), ('Status without switching', True, 'partial'), ('Allow/Deny buttons', True, False), ('Split panes', True, True), ('Code editor and extensions', False, True), ('Cloud sessions and automations', False, True), ('Windows and Linux', False, True), ('Free and open source', True, True)],
     'cursor-alternative': [('No account or credits', True, False), ('Runs your own Claude Code and Codex', True, 'partial'), ('Agent status and Allow/Deny', True, 'partial'), ('Split panes', True, True), ('Worktrees and pull requests', True, True), ('Cloud agents', False, True), ('Code editor', False, True), ('No telemetry', True, False), ('Free and open source', True, False)],
     'antigravity-alternative': [('Native macOS app', True, 'partial'), ('No account', True, False), ('Runs your own Claude Code and Codex', True, False), ('Agent status and Allow/Deny', True, 'partial'), ('Split panes', True, True), ('Agents that drive a browser', False, True), ('Scheduled agents', False, True), ('Full IDE', False, True), ('Free and open source', True, 'partial')],
-    'devin-alternative': [('Runs on your Mac, code stays local', True, 'partial'), ('No account', True, False), ('Runs your own Claude Code and Codex', True, False), ('Agent status and Allow/Deny', True, 'partial'), ('Split panes', True, False), ('Keeps working when your laptop is closed', False, True), ('Start tasks from Slack or Linear', False, True), ('Worktrees and pull requests', True, True), ('Free and open source', True, False)],
+    'devin-alternative': [('Runs on your Mac, code stays local', True, 'partial'), ('No account', True, False), ('Runs your own Claude Code and Codex', True, False), ('Agent status and Allow/Deny', True, 'partial'), ('Split panes', True, False), ('Keeps working when your laptop is closed', 'partial', True), ('Start tasks from Slack or Linear', False, True), ('Worktrees and pull requests', True, True), ('Free and open source', True, False)],
 })
 
 # "Where the agent lives": the other tool's stack, top to bottom. omux's side is the same on every page.
@@ -605,36 +606,28 @@ def glance_html(p):
 GALLERY = '''    <h2>A closer look at omux</h2>
     <div class="gallery">
         <figure class="shot">
-          <img src="shots/rail.png" srcset="shots/rail.png 1600w, shots/rail@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The project rail opened under the pointer, each project a tile with its initials in its own colour, its name and its session count">
-          <figcaption>Every project is a tile on a rail, its initials in its own colour. Rest the pointer on it and it opens with each project's name and what its sessions are doing.</figcaption>
+          <img src="shots/home.webp" srcset="shots/home.webp 1240w, shots/home@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Home: what each session last said, a question with two choices, a command to allow, and a list of tasks and notes on the right">
+          <figcaption>Home shows every session as one conversation. Answer a question, allow a command or write to a project without opening it, with your tasks and notes beside it.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/cards.png" srcset="shots/cards.png 1600w, shots/cards@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="A conversation as turn cards: an earlier turn folded to one line, then two turns with the command the agent ran and its answer">
-          <figcaption>Each turn is a card: what you asked on top, what the agent ran and said under it, the steps and the time at the foot. Earlier turns fold to one line.</figcaption>
+          <img src="shots/question.webp" srcset="shots/question.webp 1240w, shots/question@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code asking where downloaded maps should be kept, with two choices on a card above the message box">
+          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Pick an answer or write your own.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/prompt.png" srcset="shots/prompt.png 1600w, shots/prompt@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Claude Code asking a question with two choices, shown as a card above the message box">
-          <figcaption>Whatever an agent asks is a card above the message box: a question with its choices, a command to allow, a folder to trust. Answer there, or type your own reply.</figcaption>
+          <img src="shots/panes.webp" srcset="shots/panes.webp 1240w, shots/panes@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="Claude Code and Codex side by side in one project, with one message box under both that names the pane it writes to">
+          <figcaption>Sessions side by side, with one message box under them that writes to the pane you picked.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="Two Claude Code sessions side by side in one project, with one message box under both that names the pane it writes to">
-          <figcaption>Sessions side by side, with one message box under them all that writes to the active pane.</figcaption>
+          <img src="shots/review.webp" srcset="shots/review.webp 1240w, shots/review@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Changes panel after a review: Codex found two problems in what Claude Code changed, each with its file and line">
+          <figcaption>Changes lists what a session did and shows each diff. The other agent can read it and say what it would fix, and one click sends that back.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/tabs.png" srcset="shots/tabs.png 1600w, shots/tabs@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The session list closed: a project's sessions as tabs along the top, the open one wide, and the conversation in turn cards across the window">
-          <figcaption>Close the session list and a project's sessions become tabs along the top, agents on the left and shells apart on the right. A tab that waits for you blinks.</figcaption>
+          <img src="shots/files.webp" srcset="shots/files.webp 1240w, shots/files@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Files panel showing a release plan in Markdown as a page, with a note and a checklist">
+          <figcaption>The Files panel shows Markdown as a page and has a small editor for code, with ⌘S to save.</figcaption>
         </figure>
         <figure class="shot">
-          <img src="shots/changes.png" srcset="shots/changes.png 1600w, shots/changes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Changes panel beside the conversation, showing the diff of a layout file with added and removed lines">
-          <figcaption>The Changes panel lists what the session changed and shows each diff. Click a line to leave a note for the agent.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/editor.png" srcset="shots/editor.png 1600w, shots/editor@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Files panel showing a test file next to the conversation, with ⌘S to save">
-          <figcaption>Edit files in the Files panel, with syntax colors and ⌘S to save, while the agent keeps working.</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="shots/browser.png" srcset="shots/browser.png 1600w, shots/browser@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="The Browser panel showing a web page beside the conversation">
-          <figcaption>A browser beside the conversation. Local servers a session prints, like localhost:3000, open there by themselves.</figcaption>
+          <img src="shots/browser.webp" srcset="shots/browser.webp 1240w, shots/browser@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="The Browser panel showing a usage chart on localhost beside the conversation that built it">
+          <figcaption>A browser beside the conversation. The local server a session names opens there by itself.</figcaption>
         </figure>
     </div>'''
 
@@ -672,8 +665,8 @@ def page_html(p):
     {facts_html()}
 
     <figure class="shot compare-shot">
-      <img src="shots/hero.png" srcset="shots/hero.png 1600w, shots/hero@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" loading="lazy" alt="omux with the project rail, one project's sessions, a Claude Code conversation in turn cards, and the Changes panel showing a diff">
-      <figcaption>omux: projects on a rail and their sessions on the left, the agent in the middle, its diff on the right.</figcaption>
+      <img src="shots/chat.webp" srcset="shots/chat.webp 1240w, shots/chat@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" loading="lazy" alt="omux with three projects and their sessions on the left, a conversation with Claude Code in the middle and the changes it made on the right">
+      <figcaption>omux: projects and their sessions on the left, the agent in the middle, what it changed on the right.</figcaption>
     </figure>
 
     <h2>Where the agent lives</h2>
@@ -766,7 +759,7 @@ MUX = {
         ("Is omux a terminal multiplexer?", "In the everyday sense, yes: many terminal sessions in one window, split into panes and switched from the keyboard. It is not a drop-in replacement for tmux. omux is a Mac app rather than a program that runs inside another terminal, and local sessions don't detach; sessions on a remote machine do keep running without it."),
         ("What is a terminal multiplexer?", "A program that runs several terminal sessions inside one window, usually with split panes and a way to keep sessions alive after the window closes. tmux, GNU Screen and Zellij are the best known."),
         ("Can I run tmux or Zellij inside omux?", "Yes. A shell session in omux is a normal login shell, so any multiplexer runs in it. omux's agent features apply to sessions that run Claude Code or Codex directly."),
-        ("Does omux work with agents other than Claude Code and Codex?", "A shell session runs any program. Live status, Allow and Deny, subagents and resumed conversations are built for Claude Code and Codex."),
+        ("Does omux work with agents other than Claude Code and Codex?", "Gemini has sessions of its own, with its status, its questions and its conversations. A shell session runs any other program."),
         ("Is omux free?", "Yes. It is MIT licensed, with no account and no telemetry. Claude Code and Codex run on the plans you already have."),
     ],
 }
@@ -809,8 +802,8 @@ def mux_html():
     {facts_html()}
 
     <figure class="shot compare-shot">
-      <img src="shots/panes.png" srcset="shots/panes.png 1600w, shots/panes@2x.png 2400w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1600" height="984" alt="Two Claude Code sessions side by side in one omux window, with one message box under both that names the pane it writes to">
-      <figcaption>Two agent sessions multiplexed in one window, with one message box under them that writes to the active pane.</figcaption>
+      <img src="shots/panes.webp" srcset="shots/panes.webp 1240w, shots/panes@2x.webp 2480w" sizes="(min-width: 800px) 760px, calc(100vw - 32px)" width="1240" height="775" alt="Claude Code and Codex side by side in one omux window, with one message box under both that names the pane it writes to">
+      <figcaption>Two agents in one window, with one message box under them that writes to the pane you picked.</figcaption>
     </figure>
 
     <h2>What a terminal multiplexer does, and what omux adds</h2>
