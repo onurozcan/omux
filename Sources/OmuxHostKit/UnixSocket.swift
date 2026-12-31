@@ -16,7 +16,9 @@ public final class Connection: @unchecked Sendable {
     private let writing = DispatchQueue(label: "omux.connection.write")
     private var source: DispatchSourceRead?
     private var splitter = Wire.Splitter()
-    private var closed = false
+    /// Known on `writing`: nothing more is written.
+    private final class End: @unchecked Sendable { var isClosed = false }
+    private let end = End()
 
     /// `input` and `output` may be one descriptor, a socket, or two, a pair of pipes.
     public init(input: Int32, output: Int32) {
@@ -41,9 +43,16 @@ public final class Connection: @unchecked Sendable {
                 source.cancel()
             }
         }
-        source.setCancelHandler { [input, output] in
-            closeDescriptor(input)
-            if output != input { closeDescriptor(output) }
+        source.setCancelHandler { [input, output, writing, end] in
+            // Closed on the writing queue, behind what is still being written: a closed number goes
+            // to the next thing that is opened, and the rest of a message would land there. A write
+            // the other end no longer takes would wait for good, so it is woken.
+            _ = shutdown(output, Int32(SHUT_RDWR))
+            writing.async {
+                end.isClosed = true
+                closeDescriptor(input)
+                if output != input { closeDescriptor(output) }
+            }
             onClose()
         }
         source.resume()
@@ -52,12 +61,12 @@ public final class Connection: @unchecked Sendable {
     public func send<T: Encodable>(_ value: T) {
         guard let frame = try? Wire.encode(value) else { return }
         writing.async { [weak self] in
-            guard let self, !self.closed else { return }
+            guard let self, !self.end.isClosed else { return }
             frame.withUnsafeBytes { bytes in
                 var offset = 0
                 while offset < bytes.count {
                     let sent = write(self.output, bytes.baseAddress! + offset, bytes.count - offset)
-                    if sent > 0 { offset += sent } else if errno != EINTR { self.closed = true; return }
+                    if sent > 0 { offset += sent } else if errno != EINTR { self.end.isClosed = true; return }
                 }
             }
         }
@@ -66,7 +75,7 @@ public final class Connection: @unchecked Sendable {
     /// Lets what was sent go out, then hangs up.
     public func close() {
         writing.async { [weak self] in
-            self?.closed = true
+            self?.end.isClosed = true
             self?.source?.cancel()
         }
     }
@@ -85,10 +94,17 @@ public enum UnixSocket {
 
     private static func make() -> Int32 {
         #if canImport(Darwin)
-        return socket(AF_UNIX, SOCK_STREAM, 0)
+        return kept(socket(AF_UNIX, SOCK_STREAM, 0))
         #else
-        return socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        return kept(socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0))
         #endif
+    }
+
+    /// Not handed on to the programs a host starts. One that goes on after its session would keep
+    /// the host's socket open, and with the host gone a client would wait there for an answer.
+    private static func kept(_ descriptor: Int32) -> Int32 {
+        if descriptor >= 0 { _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC) }
+        return descriptor
     }
 
     private static func with<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) throws -> T {
@@ -143,7 +159,7 @@ public enum UnixSocket {
             let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: DispatchQueue(label: "omux.listener"))
             self.source = source
             source.setEventHandler {
-                let accepted = accept(descriptor, nil, nil)
+                let accepted = UnixSocket.kept(accept(descriptor, nil, nil))
                 if accepted >= 0 { onConnection(Connection(input: accepted, output: accepted)) }
             }
             source.setCancelHandler { close(descriptor); unlink(path) }

@@ -83,6 +83,62 @@ final class PtyProcessTests: XCTestCase {
         XCTAssertEqual(out.status, 128 + 1)
     }
 
+    /// On macOS a terminal closes with its program, a moment before the program's end is told. Its
+    /// number goes to whatever is opened next, and what waited there was read as last words.
+    func testNothingElseIsReadAtAProgramsEnd() throws {
+        /// Opens pipes with something in them, as fast as it can, and looks whether it is still there.
+        final class Others: @unchecked Sendable {
+            private let lock = NSLock()
+            private var isOver = false, lost = 0
+            private let done = DispatchGroup()
+            init() {
+                for _ in 0..<2 {
+                    done.enter()
+                    Thread.detachNewThread { [self] in
+                        while !lock.withLock({ isOver }) {
+                            var ends: [Int32] = [-1, -1], buffer = [UInt8](repeating: 0, count: 16)
+                            guard pipe(&ends) == 0 else { continue }
+                            _ = fcntl(ends[0], F_SETFL, O_NONBLOCK)
+                            _ = write(ends[1], "not yours", 9)
+                            usleep(20)
+                            if read(ends[0], &buffer, 16) != 9 { lock.withLock { lost += 1 } }
+                            close(ends[0]); close(ends[1])
+                        }
+                        done.leave()
+                    }
+                }
+            }
+            func stop() -> Int { lock.withLock { isOver = true }; done.wait(); return lost }
+        }
+        let others = Others()
+        var said = ""
+        for _ in 0..<80 {
+            let (process, collected) = try run("exit 0")
+            until { collected.status != nil }
+            said += collected.text
+            withExtendedLifetime(process) {}
+        }
+        XCTAssertEqual(others.stop(), 0, "read from under somebody else")
+        XCTAssertEqual(said, "")
+    }
+
+    /// What is typed or resized after the end reaches nothing that was opened since.
+    func testNothingIsTypedElsewhereAfterTheEnd() throws {
+        var ends: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&ends), 0)
+        let number = dup(ends[1])
+        close(number)   // the lowest that is free: the terminal gets it
+        let (process, collected) = try run("exit 0")
+        until { collected.status != nil && fcntl(number, F_GETFD) < 0 }
+        XCTAssertEqual(dup2(ends[1], number), number)
+        process.write("typed")
+        Thread.sleep(forTimeInterval: 0.1)
+        _ = fcntl(ends[0], F_SETFL, O_NONBLOCK)
+        var buffer = [UInt8](repeating: 0, count: 16)
+        XCTAssertLessThan(read(ends[0], &buffer, 16), 0)
+        (ends + [number]).forEach { close($0) }
+    }
+
     func testAProgramThatIsNotThere() {
         XCTAssertThrowsError(try PtyProcess(executable: "/nonexistent/program", environment: [:], onOutput: { _ in }, onExit: { _ in }))
     }

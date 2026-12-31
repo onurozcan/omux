@@ -27,6 +27,10 @@ public final class PtyProcess: @unchecked Sendable {
     private let master: Int32
     private let queue = DispatchQueue(label: "omux.pty", qos: .userInitiated)
     private let source: DispatchSourceRead
+    /// Whether `master` is still this program's, known on `queue`. Closed, its number goes to the
+    /// next thing that is opened, such as another session: what is read or written then is theirs.
+    private final class Terminal: @unchecked Sendable { var isOpen = true }
+    private let terminal = Terminal()
 
     /// Starts `executable` in `directory`. `onOutput` and `onExit` are called on a private
     /// queue, `onExit` once with the exit code, or 128 plus the signal that ended the program.
@@ -117,7 +121,9 @@ public final class PtyProcess: @unchecked Sendable {
         self.source = source
         _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
         // Reads whatever is there. False once the terminal has closed for good.
+        let terminal = terminal
         let drain: @Sendable () -> Bool = {
+            guard terminal.isOpen else { return false }
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
             while true {
                 let count = read(master, &buffer, buffer.count)
@@ -128,7 +134,7 @@ public final class PtyProcess: @unchecked Sendable {
             }
         }
         source.setEventHandler { if !drain() { source.cancel() } }
-        source.setCancelHandler { close(master); if hold >= 0 { close(hold) } }
+        source.setCancelHandler { terminal.isOpen = false; close(master); if hold >= 0 { close(hold) } }
         source.resume()
         // Waiting blocks, so it has a thread to itself for the life of the program.
         let queue = queue
@@ -137,7 +143,8 @@ public final class PtyProcess: @unchecked Sendable {
             while waitpid(pid, &status, 0) < 0, errno == EINTR {}
             let signal = status & 0x7f
             let code = signal == 0 ? (status >> 8) & 0xff : 128 + signal
-            // On the reading queue, after what the program last printed: the exit comes last.
+            // On the reading queue, after what the program last printed: the exit comes last. On
+            // macOS the terminal closes with the program, and is mostly closed here by then.
             queue.async {
                 _ = drain()
                 source.cancel()
@@ -152,7 +159,8 @@ public final class PtyProcess: @unchecked Sendable {
 
     /// Types `data` into the program.
     public func write(_ data: Data) {
-        queue.async { [master] in
+        queue.async { [master, terminal] in
+            guard terminal.isOpen else { return }
             data.withUnsafeBytes { bytes in
                 var offset = 0
                 while offset < bytes.count {
@@ -167,7 +175,7 @@ public final class PtyProcess: @unchecked Sendable {
 
     /// Tells the program its terminal is now this big; it gets a window-size signal.
     public func resize(_ size: Size) {
-        queue.async { [master] in Self.setSize(size, on: master) }
+        queue.async { [master, terminal] in if terminal.isOpen { Self.setSize(size, on: master) } }
     }
 
     /// Hangs up, as closing a terminal window does: the program's whole session is told.

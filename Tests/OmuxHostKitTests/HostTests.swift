@@ -221,6 +221,53 @@ final class HostTests: XCTestCase {
         if case .failed = answer.message {} else { XCTFail() }
     }
 
+    /// A message still to be sent when the other end hangs up. The number of a closed descriptor
+    /// goes to the next thing that is opened, and that is where the message went.
+    func testWhatIsLeftToSendGoesNowhereElse() throws {
+        var pair: [Int32] = [-1, -1], ends: [Int32] = [-1, -1]
+        #if canImport(Darwin)
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        #else
+        XCTAssertEqual(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &pair), 0)
+        #endif
+        XCTAssertEqual(pipe(&ends), 0)
+        let over = DispatchSemaphore(value: 0)
+        let connection = Connection(input: pair[0], output: pair[0])
+        connection.start(onFrame: { _ in }, onClose: { over.signal() })
+        close(pair[1])
+        XCTAssertEqual(over.wait(timeout: .now() + 5), .success)
+        until { fcntl(pair[0], F_GETFD) < 0 }
+        dup2(ends[1], pair[0])
+        connection.send(ClientFrame(id: 1, message: .list))
+        Thread.sleep(forTimeInterval: 0.1)
+        _ = fcntl(ends[0], F_SETFL, O_NONBLOCK)
+        var buffer = [UInt8](repeating: 0, count: 256)
+        XCTAssertLessThan(read(ends[0], &buffer, 256), 0)
+        (ends + [pair[0]]).forEach { close($0) }
+    }
+
+    /// A program that goes on after its session kept the host's socket open: with the host gone, a
+    /// client connected all the same and waited for an answer.
+    func testProgramsDoNotGetTheHostsSockets() throws {
+        let client = try client()
+        XCTAssertEqual(client.request(.list), .sessions(list: []))
+        var own = 0
+        for descriptor in Int32(3)..<256 {
+            // The host's end of a connection has the path as its name, and the client's as the other's.
+            for name in [getsockname, getpeername] {
+                var address = sockaddr_un(), size = socklen_t(MemoryLayout<sockaddr_un>.size)
+                let asked = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { name(descriptor, $0, &size) } }
+                guard asked == 0, address.sun_family == sa_family_t(AF_UNIX) else { continue }
+                let path = withUnsafeBytes(of: address.sun_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+                guard path.hasSuffix(socket) else { continue }
+                own += 1
+                XCTAssertNotEqual(fcntl(descriptor, F_GETFD) & FD_CLOEXEC, 0, "\(descriptor)")
+                break
+            }
+        }
+        XCTAssertGreaterThanOrEqual(own, 3, "the one it listens on and both ends of the connection")
+    }
+
     func testWhichVersionsCanTalk() {
         XCTAssertTrue(HostProtocol.speaks(version: HostProtocol.version, oldest: HostProtocol.oldest))
         XCTAssertTrue(HostProtocol.speaks(version: HostProtocol.version + 3, oldest: HostProtocol.version), "a newer host that still speaks ours")

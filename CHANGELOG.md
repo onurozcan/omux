@@ -62,6 +62,7 @@ A steadier chat, Claude Code and Codex connected directly instead of through the
 - **Typing after leaving Files.** What you typed after going from the editor to another tab still went into the hidden file.
 - **Claude Code sessions.** The context display is right after `/compact` and with models that hold a million tokens. **Continue latest in folder** no longer opens a conversation that another session is using. Sessions with their own `CLAUDE_CONFIG_DIR` show their chat and can be started again. The agents of a running workflow are listed while they work.
 - **Edits.** A file that Claude Code wrote anew counted all its lines as added; the chat and the session list now show only what changed. In files with Windows line ends, unchanged lines counted as changed. An edit by Gemini far down in a file wasn’t in the step you opened.
+- **Sessions on another Mac.** A session that ended could swallow a message meant for another one, which then stood still, or show in the wrong session. A program that went on after its session could keep the host’s connection open.
 - **New shells open as a terminal.** With sessions shown as transcripts, a new shell opened as a message box.
 - **Models.** Picking a model or an effort in the message box also changed the default of every new Claude Code session.
 
