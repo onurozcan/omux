@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://omux.app/">Website</a> ·
   <a href="https://omux.app/#tour">Try the interactive demo</a> ·
-  <a href="docs/workflows.md">Explore workflows</a>
+  <a href="docs/features.md">Features</a>
 </p>
 
 <p align="center">
@@ -15,16 +15,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/onurozcan/omux" alt="MIT licence"></a>
 </p>
 
-Run [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli) and [Gemini CLI](https://github.com/google-gemini/gemini-cli) side by side on your Mac. Plan workflows, approve commands and review changes in one native app.
+Run [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli) and [Gemini CLI](https://github.com/google-gemini/gemini-cli) side by side on your Mac. Answer them, review what they changed and start the next task, all in one native app.
 
-![An omux project with a conversation and the Changes inspector](site/shots/workspace-review.png)
+![omux with three projects on the left, a conversation with Claude Code in the middle and the changes it made on the right](site/shots/chat@2x.webp)
 
-<table>
-<tr>
-<td width="50%"><img src="site/shots/workspace-projects.png" alt="Projects and sessions in the expanded rail"><br><sub>Switch projects and find sessions that need you.</sub></td>
-<td width="50%"><img src="site/shots/workspace-split.png" alt="Two sessions with a shared composer"><br><sub>Work in split panes and choose which session gets your message.</sub></td>
-</tr>
-</table>
+![Home: what each session last said, a question with two choices, a command to allow, and a list of tasks and notes](site/shots/home@2x.webp)
 
 [**Download the latest release**](https://github.com/onurozcan/omux/releases/latest) · signed and notarized · Apple Silicon, macOS 14+
 
@@ -34,9 +29,9 @@ Run [Claude Code](https://claude.com/claude-code), [Codex](https://developers.op
 
 Open a project and give Claude Code a bug report. Have Codex try a fix in its own worktree while Gemini drafts regression tests. You can follow each conversation separately and review the changes before merging.
 
-- **Workspace, Inbox and Agents.** Rearrange your workspace, see pending decisions in one queue and open a background agent from its parent session.
-- **Plan on Canvas, track on Board.** Connect tasks, pass results between steps and pause for review. Try a [workflow template](docs/workflows.md#creative-workflows) or build your own. Tasks start in Backlog. Queuing a task authorizes a run.
-- **Answer without switching.** Review permission choices from Claude Code, Codex, and Gemini in the sidebar or above the message box. A notification takes you to the session that needs you.
+- **See who needs you.** Each session shows whether it works, waits for you or is done. One shortcut goes to the next one waiting, and background agents open from their parent session.
+- **Answer without switching.** Review permission choices from Claude Code, Codex and Gemini on Home, in the sidebar, above the message box, from the menu bar or on the notification itself.
+- **Take a wrong turn back.** Go back to before any message you wrote: the chat, the files, or both.
 - **Pick up where you left off.** Press ⇧⌘F to search conversation text across projects, or ⇧⌘O to reopen a recent conversation.
 - **On your Mac or on another machine.** A project can run on a machine you reach with ssh; its sessions keep going when the Mac sleeps or omux quits.
 - **Parallel work that stays apart.** A worktree session gets its own branch and folder. The pull request's checks and reviews appear next to it, and failing checks go to the agent in one click.
@@ -49,23 +44,30 @@ Open a project and give Claude Code a bug report. Have Codex try a fix in its ow
 
 | Feature | What it does |
 | --- | --- |
-| **Projects and sessions** | Pin projects, choose a default agent and switch between the current project’s sessions, notes and workflows. |
-| **Project notes** | Type in Notes to save `notes-omux.md` in the project folder. Turn selected text into a task or plan. |
+| **Projects and sessions** | Pin projects, choose a default agent and switch between the current project’s sessions and notes. |
+| **Home** (⇧⌘H) | All sessions in one conversation: answer whoever needs you, reply, start new work, and keep tasks and general notes. |
+| **Project notes** | Type in Notes to save `notes-omux.md` in the project folder. Add selected text to your next prompt. |
 | **Shared MCP** | Grant a server to specific local projects and agents in Settings. Restart the affected sessions to apply changes. |
-| **Workflows** | Connect tasks on Canvas, drag cards on the Board, and add approval steps. [Getting started](docs/workflows.md) |
 | **Remote machines** | Edit Project › Machine, or File › New Remote Project… (⌃⌘N): sessions run on a machine you reach with ssh and survive the Mac sleeping or omux quitting. omux installs itself there over the same connection. Files, Changes, the transcript and Codex work as they do locally. Linux on Intel and ARM. |
 | **Conversations that resume** | omux keeps the session IDs for Claude Code and local Gemini sessions and the thread ID for Codex. |
-| **Live status** | Working, needs you or done, per session. The Dock badge counts sessions waiting on you, and a notification brings you to the right one. |
+| **Live status** | Working, needs you or done, per session, with a line that says what its agent is doing, what it asks or what it did last. The Dock badge counts sessions waiting on you, and a notification brings you to the right one. |
 | **Allow or deny from the sidebar** | Choose Review beside a session to see the request and the permission scopes the agent offers. |
-| **Panes** | Sessions of a project arranged in the window: a shell beside or below from a session's menu (⌘D, ⇧⌘D), or drag from the sidebar onto an edge; resize, move, maximize, and ⌥⌘ with an arrow to go to the next pane. One message box under them all writes to the active pane. One arrangement per project, saved. |
-| **The `omux` command** | Programs in a session can list the project's sessions, read their screens, and start sessions of their own to send text to. Scoped to the project, children only, every action shown as a banner. [docs/cli.md](docs/cli.md) |
+| **Menu bar** | The number beside omux's mark is how many sessions wait for you. Click it to answer them, or to start something, from any app. |
+| **Go back to a message** | ↶ under each of your messages takes the chat, the files or both back to before it, with Undo. **Messages** (⌥⌘6) lists everything you wrote. |
+| **Commit from the chat** | **Commit…** under an answer has the session's files ticked and a title suggested. Commit on the branch or a new one, push, or go on to the pull request. |
+| **Panes** | Sessions of a project arranged in the window: a shell beside or below from a session's menu (⌘D, ⇧⌘D), the session you are in with ⌥⌘S, or drag one from the sidebar onto an edge; resize, move, maximize, and ⌥⌘ with an arrow to go to the next pane. One message box under them all writes to the active pane. One arrangement per project, saved. |
+| **The `omux` command** | Programs in a session can list the project's sessions, read their screens, and start sessions of their own to send text to. Scoped to the project, children only, every action shown as a banner. Before an agent opens a shell or types into one, omux shows you the text and asks. [docs/cli.md](docs/cli.md) |
 | **Subagents** | Every subagent of Claude Code or Codex listed with its current tool. Click one to read its transcript. |
-| **Project defaults** | Each project can choose Terminal or Transcript for its sessions, and the model and effort new sessions start with. A project can also start Claude Code without permission prompts (`--dangerously-skip-permissions`), off by default. |
+| **Project defaults** | Each project can choose Terminal or Chat for its sessions, and the model and effort new sessions start with. A project can also start Claude Code without permission prompts (`--dangerously-skip-permissions`), off by default. |
 | **Worktree sessions** (⌥⌘T) | A session on its own branch and folder, so parallel agents never touch each other's files. A per-project setup command runs first, like `cp "$OMUX_REPO/.env" . && npm install`. |
 | **Pull request status** | With the [GitHub CLI](https://cli.github.com): checks, reviews and merges next to the session. Failing checks' logs sent to the agent in one click. Merged pull requests offer to clean up the worktree. |
 | **Changes** (⌥⌘2) | The session's diff against its base branch. Click a line to leave a note, then send all notes to the agent in one message. |
-| **Files** (⌥⌘1) | The session's folder, with previews of code, Markdown, images, PDFs and anything Quick Look shows. Text files open in a small editor with syntax colors: make a change, ⌘S saves. ⌘-click a path in the terminal to open it. |
-| **Transcript view** | Settings › Sessions shows every session as chat instead of the terminal. Each request, its work and its answer are one card, with the steps, the time and the files changed at its foot; older turns fold to a line. Questions, permissions and plans are cards above the message box, and prompts sent while the agent works wait on a shelf on top of it. Read from Claude Code's transcript file or Codex's thread; the terminal keeps running underneath, and the eye in the header shows it. |
+| **Goals** | **+ › Work Towards a Goal**: Claude Code or Codex keeps going until what you wrote is true, within a limit you set. |
+| **A second opinion** | **Review with Codex** or **Review with Claude Code** in Changes: the other agent reads the changes and lists what it would fix. Send what you agree with to the session. |
+| **Try with Claude and Codex** | Both get the same task in their own worktrees, side by side. Keep the one you like. |
+| **omux tools for agents** | Off by default, per project: agents can open local pages, show files, notify you, use the notes and work with the project’s other sessions. [docs/cli.md](docs/cli.md#tools-for-the-agents-in-a-project) |
+| **Files** (⌥⌘1) | The project folder of the session, with previews of code, images, PDFs and anything Quick Look shows. Markdown opens as a page to read, with tables, pictures and links that open the file they name. Text files open in a small editor with syntax colors: make a change, ⌘S saves. ⌘-click a path in the terminal to open it. |
+| **Chat** | Settings › Sessions shows every session as chat instead of the terminal. Your messages are bubbles and the answers plain text under the agent's name; the steps open from the time it worked, and the files changed stand under the answer. Older messages wait behind one line. Questions, permissions and plans show above the message box, and prompts sent while the agent works wait on a shelf on top of it. Read from Claude Code's transcript file or Codex's thread; the terminal keeps running underneath, and **Terminal** in the header shows it. |
 | **Browser** (⌥⌘3) | A web view per session that opens the local server the session prints. Pick an element to send its HTML, styles and a screenshot to the prompt. |
 | **Images and files in the prompt** | Paste an image or drop files onto the terminal, and the agent gets their paths as attachments. |
 | **Recent conversations** (⇧⌘O) | Reopen Claude Code, Codex and local Gemini conversations as sessions. |
@@ -124,23 +126,26 @@ Beta builds, distribution builds and tests are in [docs/building.md](docs/buildi
 | Interrupt (Ctrl-C) | ⇧⌘. |
 | Clear terminal and its scrollback | ⇧⌘K |
 | Delete to line start / line start / line end (terminal) | ⌘⌫ / ⌘← / ⌘→ |
-| Find in terminal / next / previous | ⌘F / ⌘G / ⇧⌘G |
+| Find in terminal or conversation / next / previous | ⌘F / ⌘G / ⇧⌘G |
 | Start or continue the session | ⇧⌘↩ |
-| Find a project, session or workflow | ⌘K |
+| Find a project, session or notes | ⌘K |
+| Next session waiting for you / send and go there | ⌥⇧⌘] / ⇧⌘↩ |
 | Search conversation text | ⇧⌘F |
 | Switch between recent sessions | Ctrl+Tab / Ctrl+Shift+Tab |
 | Next / previous session | ⇧⌘] / ⇧⌘[ |
-| Session 1–9 in the current project | ⌘1 … ⌘9 |
+| Session 1–9 of the current project, in the order of the list | ⌘1 … ⌘9 |
 | New shell to the right / below | ⌘D / ⇧⌘D |
+| Show in panes / remove from panes | ⌥⌘S |
 | Pane to the left / right / above / below | ⌥⌘← / ⌥⌘→ / ⌥⌘↑ / ⌥⌘↓ |
 | Right panel / Files / Changes / Browser | ⌥⌘F / ⌥⌘1 / ⌥⌘2 / ⌥⌘3 |
-| Terminal font bigger / smaller / default | ⌘+ or ⌘= / ⌘− / ⌘0 |
+| Reload the page in the Browser while it has the keyboard / without the cache | ⌘R / ⇧⌘R |
+| Chat or terminal text bigger / smaller / default | ⌘+ or ⌘= / ⌘− / ⌘0 |
 
 ---
 
 ## Privacy
 
-The omux app has no telemetry. Provider CLIs, workflow tasks and MCP servers use the accounts, permissions and services you configure. omux can also check for updates, display usage limits, fetch pull request status and connect to your SSH hosts.
+The omux app has no telemetry. Provider CLIs and MCP servers use the accounts, permissions and services you configure. omux can also check for updates, display usage limits, fetch pull request status and connect to your SSH hosts.
 
 Read [Privacy](docs/privacy.md) for details on network connections, project files and local history.
 

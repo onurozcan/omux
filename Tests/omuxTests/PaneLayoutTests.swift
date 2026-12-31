@@ -177,57 +177,54 @@ extension PaneLayoutTests {
     }
 
     @MainActor
-    func testRemovingBackgroundPaneAndStandaloneSessionPreservesHome() {
+    func testASessionShownAloneJoinsThePanesOrTheOneUsedLast() {
+        let settings = WorkspaceSettings.shared, before = settings.layout
+        defer { settings.layout = before }
+        let one = TabItem(name: "one"), two = TabItem(name: "two"), three = TabItem(name: "three")
+        let four = TabItem(name: "four"), alone = TabItem(name: "alone")
+        let store = Store(testing: [TabGroup(name: "Studio", tabs: [one, two, three, four]), TabGroup(name: "API", tabs: [alone])])
+        settings.layout = WorkspaceLayout()
+        settings.layout.recent = [alone.id, four.id, three.id, two.id]
+        settings.layout.archived = [four.id]
+
+        store.selectedTabID = one.id
+        store.toggleSplit(one.id)
+        XCTAssertEqual(store.shownIDs, [one.id, three.id], "the one used last in this project, not an archived one")
+        XCTAssertEqual(store.selectedTabID, one.id)
+
+        store.selectedTabID = two.id
+        store.toggleSplit(two.id)
+        XCTAssertEqual(store.shownIDs, [one.id, three.id, two.id], "the panes there are stay")
+        XCTAssertEqual(store.selectedTabID, two.id)
+        store.toggleSplit(two.id)
+        XCTAssertEqual(store.splitIDs, [one.id, three.id])
+
+        XCTAssertNil(store.lastUsed(beside: alone.id), "nothing to show it with")
+        store.toggleSplit(alone.id)
+        XCTAssertEqual(store.layouts.count, 1)
+    }
+
+    @MainActor
+    func testRemovingPanesInTheBackgroundKeepsTheSelection() {
         let one = TabItem(name: "one"), two = TabItem(name: "two"), single = TabItem(name: "single")
-        let group = TabGroup(name: "Studio", tabs: [one, two, single])
-        let home = HomeState()
-        let store = Store(testing: [group], home: home)
+        let store = Store(testing: [TabGroup(name: "Studio", tabs: [one, two, single])])
         store.splitPane(one.id, with: two.id, axis: .horizontal)
         store.selectedTabID = single.id
-        home.page = .hq
-        home.shown = true
-
         store.removeFromSplit(single.id)
         XCTAssertEqual(store.selectedTabID, single.id)
         XCTAssertEqual(store.splitIDs, [one.id, two.id])
-        XCTAssertTrue(store.viewingHQ)
         store.removeFromSplit(two.id)
         XCTAssertEqual(store.selectedTabID, single.id)
         XCTAssertTrue(store.splitIDs.isEmpty)
-        XCTAssertTrue(store.viewingHQ)
     }
 
     @MainActor
-    func testRemovingSelectedPaneBehindHomeDoesNotNavigate() {
-        let one = TabItem(name: "one"), two = TabItem(name: "two")
-        let group = TabGroup(name: "Studio", tabs: [one, two])
-        let home = HomeState()
-        let store = Store(testing: [group], home: home)
-        store.splitPane(one.id, with: two.id, axis: .horizontal)
-        home.shown = true
-        store.removeFromSplit(two.id)
-        XCTAssertTrue(home.shown)
-        XCTAssertEqual(store.selectedTabID, one.id)
-        XCTAssertNil(store.visibleSelection)
-        store.selectedTabID = one.id
-        XCTAssertFalse(home.shown)
-        XCTAssertEqual(store.visibleSelection?.tab, one.id)
-    }
-
-    @MainActor
-    func testBackgroundReplacementKeepsStatsAndMovingVisibleSessionUpdatesProject() {
+    func testTheProjectOnShowFollowsAMovedSession() {
         let one = TabItem(name: "one"), two = TabItem(name: "two")
         let from = TabGroup(name: "Studio", tabs: [one, two]), to = TabGroup(name: "API", tabs: [])
         let store = Store(testing: [from, to])
         store.splitPane(one.id, with: two.id, axis: .horizontal)
-        store.showStats = true
-        XCTAssertNil(store.visibleSelection)
         store.removeFromSplit(two.id)
-        XCTAssertTrue(store.showStats)
-        XCTAssertNil(store.visibleSelection)
-        XCTAssertEqual(store.selectedTabID, one.id)
-        store.selectedTabID = one.id
-        XCTAssertFalse(store.showStats)
         XCTAssertEqual(store.visibleSelection, .init(tab: one.id, project: from.id))
         store.moveTab(one.id, toGroup: to.id)
         XCTAssertEqual(store.visibleSelection, .init(tab: one.id, project: to.id))
@@ -259,12 +256,10 @@ extension PaneLayoutTests {
         let four = TabItem(name: "four"), five = TabItem(name: "five")
         let from = TabGroup(name: "from", tabs: [one, two, three]), to = TabGroup(name: "to", tabs: [four, five])
         for drag in [false, true] {
-            let home = HomeState()
-            let store = Store(testing: [from, to], home: home)
+            let store = Store(testing: [from, to])
             store.splitPane(four.id, with: five.id, axis: .horizontal)
             store.splitPane(one.id, with: three.id, axis: .horizontal)
             store.splitPane(one.id, with: two.id, axis: .vertical)
-            home.shown = true
             if drag {
                 let rows: [SidebarRow] = [.group(from), .tab(one, groupID: from.id), .tab(two, groupID: from.id),
                                           .tab(three, groupID: from.id), .group(to), .tab(four, groupID: to.id),
@@ -278,7 +273,6 @@ extension PaneLayoutTests {
             XCTAssertEqual(store.layouts[to.id]?.ids, [four.id, five.id])
             XCTAssertEqual(store.selectedTabID, two.id)
             XCTAssertEqual(store.shownIDs, [two.id])
-            XCTAssertTrue(home.shown)
         }
     }
 

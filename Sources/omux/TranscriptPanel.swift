@@ -69,17 +69,17 @@ struct TranscriptPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var codex = CodexManager.shared
     @ObservedObject private var agents = BackgroundAgents.shared
+    /// What Claude Code tells omux itself; quiet for other agents.
+    @ObservedObject private var hooks: ClaudeLink
     @StateObject private var model: SessionTranscript
     let tabID: UUID
     let name: String
     private let initialProvider: SessionProvider
     let theme: Theme
-    /// In the main panel the session header above already names the session; only the metrics show.
-    let compact: Bool
     /// The page this panel draws into; a page outlives the sessions it shows, so switching is a redraw, not a reload.
     let slot: String
     /// Sessions dragged onto the page's edges split the pane, as on a terminal.
-    var hooks: DropHooks? = nil
+    var drop: DropHooks? = nil
 
     /// The session's provider: the agent running, else what the session is set up for. A shell
     /// becomes an agent session when the agent starts; a stopped agent session stays one.
@@ -87,9 +87,16 @@ struct TranscriptPanel: View {
         store.tab(tabID).map(store.transcriptProvider(of:)) ?? initialProvider
     }
     @State private var workingSince: Date?
-    @State private var sendNotice: String?
+    /// Messages waiting for the agent, and what the box says: both outlive this view.
+    @ObservedObject private var delivery = PromptDelivery.shared
+    private var sendNotice: String? {
+        get { delivery.notice(tabID) }
+        nonmutating set { delivery.say(newValue, tabID) }
+    }
     /// The reply as it appears on the terminal, ahead of the transcript file.
     @State private var liveText: String?
+    /// The API fails and Claude Code tries again: its own words, for as long as they stand on its screen.
+    @State private var retrying: String?
     /// The turn has ended but its reply isn't in the transcript yet: the card stays on Working
     /// until the record lands, so Done never shows over a blank with the text popping in after.
     @State private var replyPending = false
@@ -100,15 +107,10 @@ struct TranscriptPanel: View {
     private struct LiveReadKey: Equatable { let output: UInt64?; let version: Int }
     /// The page has drawn the conversation; until then a native stand-in shows the tail.
     @State private var pageReady = false
-    /// Prompts held back while Claude Code shows a permission dialog, since Return there would answer it.
-    @State private var held: [String] = []
-    /// Prompts waiting for the agent to come up, sent in order once it has: the hand-off
-    /// written on a switch, then what the user typed meanwhile.
-    @State private var starting: [(text: String, echoed: Bool, advance: Bool)] = []
     @AppStorage(Prefs.accent) private var accentChoice = "neutral"
     @AppStorage(Prefs.transcriptFont) private var transcriptFont = ""
     @AppStorage(Prefs.transcriptSize) private var transcriptSize = 12.0
-    @AppStorage(Prefs.transcriptWidth) private var transcriptWidth = "full"
+    @AppStorage(Prefs.transcriptWidth) private var transcriptWidth = TranscriptStyle.defaultWidth
     @AppStorage(Prefs.transcriptDensity) private var transcriptDensity = "comfortable"
     @AppStorage(Prefs.transcriptBubbles) private var transcriptBubbles = "tinted"
     @AppStorage(Prefs.transcriptTimestamps) private var transcriptTimestamps = true
@@ -117,24 +119,30 @@ struct TranscriptPanel: View {
     private var style: TranscriptStyle {
         TranscriptStyle(accent: accentChoice, font: transcriptFont, size: transcriptSize, width: transcriptWidth,
                         density: transcriptDensity, bubbles: transcriptBubbles, timestamps: transcriptTimestamps, layout: transcriptLayout,
-                        readingMode: Persistence.workspaceEnabled ? (inspector.layout.focus ? "focus" : "review") : "",
+                        readingMode: inspector.layout.focus ? "focus" : "review",
                         colorBlind: colorBlindPalette)
     }
-    @AppStorage(Prefs.transcriptLayout) private var transcriptLayout = "cards"
+    @AppStorage(Prefs.transcriptLayout) private var transcriptLayout = TranscriptStyle.defaultLayout
+    /// This view, to the box under the panes; see `PaneCompose.remove`.
+    @State private var routeOwner = UUID()
     /// Whether the project is a git repository, checked once per folder rather than on every redraw.
     @State private var hasGit = false
+    /// The folder has changes that aren't committed.
+    @State private var uncommitted = false
+    @ObservedObject private var commits = CommitDesk.shared
+    @ObservedObject private var backs = GoBackDesk.shared
 
-    init(tab: TabItem, provider: SessionProvider, theme: Theme, compact: Bool = false, slot: String? = nil, hooks: DropHooks? = nil,
+    init(tab: TabItem, provider: SessionProvider, theme: Theme, slot: String, drop: DropHooks? = nil,
          claudeFile: @escaping () -> URL?, claudeFolder: @escaping () -> URL? = { nil }, codexThread: @escaping () -> String?) {
         tabID = tab.id
         name = tab.name
         initialProvider = provider
         self.theme = theme
-        self.compact = compact
-        self.slot = slot ?? "panel-\(tab.id.uuidString)"
-        self.hooks = hooks
+        self.slot = slot
+        self.drop = drop
+        hooks = ClaudeHooks.shared.link(tab.id)
         // A page that already loaded for this slot redraws in place: no stand-in needed.
-        _pageReady = State(initialValue: TranscriptPages.shared.isLoaded(self.slot))
+        _pageReady = State(initialValue: TranscriptPages.shared.isLoaded(slot))
         _model = StateObject(wrappedValue: TranscriptModels.shared.model(for: tab, provider: provider, claudeFile: claudeFile, claudeFolder: claudeFolder, codexThread: codexThread))
     }
 
@@ -145,20 +153,21 @@ struct TranscriptPanel: View {
     /// Drawn again whenever this session's live state changes; see `WithRuntime`.
     @ViewBuilder private var sessionBody: some View {
         let runtime = store.runtime[tabID] ?? TabRuntime()
-        let showStart = Persistence.workspaceEnabled && model.isEmptyConversation &&
+        let showStart = model.isEmptyConversation &&
             (runtime.statusState == nil || runtime.statusState == .idle || runtime.statusState == .done)
         let ready = pageReady && model.loaded
         VStack(spacing: 0) {
-            header(runtime)
             ZStack {
-                TranscriptWebView(slot: slot, tabID: tabID, model: model, blocksVersion: model.version, envelope: envelope(runtime), theme: theme, style: style,
-                                  onClick: select, onDragEdge: hooks?.edgeChanged, onDropSession: hooks?.dropped, onMessage: handle)
+                TranscriptWebView(slot: slot, model: model, blocksVersion: model.version, envelope: envelope(runtime), theme: theme, style: style,
+                                  onClick: select, onDragEdge: drop?.edgeChanged, onDropSession: drop?.dropped, onMessage: handle)
                     .opacity(ready && !showStart ? 1 : 0)
                     .accessibilityHidden(!ready || showStart)
                 if showStart {
                     SessionStartView(tabID: tabID)
                 } else if !ready {
-                    TranscriptStandIn(blocks: model.blocks, notice: model.notice, loading: !model.loaded)
+                    TranscriptStandIn(blocks: model.blocks, notice: model.notice, loading: !model.loaded, steps: transcriptLayout != "chat")
+                        .frame(maxWidth: columnWidth)
+                        .frame(maxWidth: .infinity)
                         .transition(.opacity)
                         .task(id: model.loaded) {
                             // A page that never reports in shouldn't hide the conversation for good.
@@ -170,7 +179,7 @@ struct TranscriptPanel: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: ready)
-                .onAppear { if runtime.statusState == .working { workingSince = Date() } }
+                .onAppear { if runtime.statusState == .working { workingSince = runtime.workingSince ?? Date() } }
                 .onChange(of: model.restartAsked) { _, _ in
                     // The user asked Claude Code to restart and it couldn't: omux does it, and the
                     // saved conversation comes back as it was.
@@ -181,19 +190,18 @@ struct TranscriptPanel: View {
                 .onChange(of: runtime.agentConnected) { _, connected in
                     // Codex went away with a prompt still on its way: again once it's back
                     // from its self-update, else back into the box.
-                    // HQ watches its own delivery even while the view is hidden.
-                    guard store.headquarters?.tab.id != tabID, !connected, provider == .codex,
-                          let text = model.takeUnsent() else { return }
+                    guard !connected, provider == .codex, !delivery.isWaiting(tabID), model.hasUnsent else { return }
+                    let text = model.takeUnsent().joined(separator: "\n\n")
                     if store.isStarting(tabID) {
-                        sendNotice = "Codex updated itself; sending again once it's back…"
-                        startAndSend(text, agentName: "Codex", echoed: false)
+                        delivery.say("Codex updated itself; sending again once it's back…", tabID, lasts: true)
+                        delivery.start(.init(text: text, echoed: false), to: tabID, agent: "Codex", in: store)
                         return
                     }
-                    ComposeDrafts.text[tabID] = text
-                    ComposeDrafts.version += 1
+                    giveBack(text)
                     sendNotice = "Codex quit before taking the prompt. It's back in the box."
                 }
                 .onChange(of: runtime.statusState) { old, state in
+                    if state != .blocked, sendNotice == Self.codexAsks || sendNotice == Self.geminiConnects && store.gemini[tabID]?.ready == true { sendNotice = nil }
                     let stateName = state.map { String(describing: $0) } ?? "none"
                     Timing.mark("status", tabID, stateName + (liveText != nil ? " live" : ""))
                     // Claude Code reports the turn over a moment before it writes the reply's
@@ -209,8 +217,9 @@ struct TranscriptPanel: View {
                     } else if state != .done {
                         replyPending = false
                     }
-                    workingSince = state == .working ? (workingSince ?? Date()) : nil
+                    workingSince = state == .working ? (workingSince ?? store.runtime[tabID]?.workingSince ?? Date()) : nil
                     if state != .working {
+                        retrying = nil
                         // The reply read off the screen stays until its record lands, so the turn
                         // doesn't show Done over a blank before the text; the record replaces it.
                         liveRead.key = nil
@@ -219,8 +228,6 @@ struct TranscriptPanel: View {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if liveText == lingering, store.runtime[tabID]?.statusState != .working { liveText = nil } }
                         }
                     }
-                    // The dialog is gone: what was held goes now, in order.
-                    if state != .blocked { releaseHeld() }
                     // Idle and staying idle: nothing is waiting in the agent's queue any more.
                     if state != .working, state != .blocked, model.hasQueuedEchoes {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
@@ -229,7 +236,14 @@ struct TranscriptPanel: View {
                         }
                     }
                 }
-                .onChange(of: model.version) { _, _ in
+                // A line of the reply as Claude Code writes it, without waiting for the next look.
+                .onChange(of: hooks.live) { _, live in if live?.ended == false { readLive() } }
+                .onChange(of: hooks.unconfirmed) { _, text in
+                    if text != nil { sendNotice = Self.unconfirmed } else if sendNotice == Self.unconfirmed { sendNotice = nil }
+                }
+                .onChange(of: model.version, initial: true) { _, _ in
+                    delivery.lookAgain(tabID)
+                    if provider == .codex { SessionNames.nameCodex(tabID, from: model.blocks, in: store) }
                     if replyPending, replyLanded { replyPending = false; Timing.mark("reply-shown", tabID) }
                     if liveText != nil, runtime.statusState != .working, !replyPending { liveText = nil }
                 }
@@ -238,42 +252,66 @@ struct TranscriptPanel: View {
                     guard runtime.statusState == .working else { return }
                     while !Task.isCancelled {
                         readLive()
+                        let retry = provider == .claude ? ClaudeScreen.retry(store.screenLines(tabID, count: 24)) : nil
+                        if retry != retrying { retrying = retry }
+                        await model.findFirstRecord()
                         try? await Task.sleep(for: .milliseconds(700))
                     }
                 }
             // The cards and the box are as wide as the conversation above them.
-            cards(runtime)
+            SessionCards(model: model, provider: provider, runtime: runtime)
                 .frame(maxWidth: columnWidth)
                 .frame(maxWidth: .infinity)
                 .transition(.opacity)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: runtime.statusState == .blocked)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: runtime.shownState == .blocked)
+                // Its whole height before the conversation's: the two shared the room by halves, and
+                // a line more in the message box pushed a question's buttons into its answers.
+                .layoutPriority(1)
+            if let goal = provider == .codex ? codex.goals[tabID] : provider == .claude && !runtime.exited ? model.goal : nil {
+                GoalBar(link: hooks, goal: goal, provider: provider, tabID: tabID, working: runtime.statusState == .working,
+                        send: { send($0, keepsDraft: true) }, dismiss: { model.dismissGoal() })
+                    .frame(maxWidth: columnWidth)
+                    .frame(maxWidth: .infinity)
+            }
+            GoBackSlot(tabID: tabID, messages: model.written)
+                .frame(maxWidth: columnWidth)
+                .frame(maxWidth: .infinity)
+                .layoutPriority(1)
+            // What the agent asks comes first.
+            if !runtime.needsDecision, backs.open[tabID] == nil {
+                CommitSlot(tabID: tabID, messages: model.promptCount)
+                    .frame(maxWidth: columnWidth)
+                    .frame(maxWidth: .infinity)
+                    .layoutPriority(1)
+            }
+            CompareBar(tabID: tabID)
+                .frame(maxWidth: columnWidth)
+                .frame(maxWidth: .infinity)
+            ReviewNotice(tabID: tabID)
+                .frame(maxWidth: columnWidth)
+                .frame(maxWidth: .infinity)
             if inPane {
                 // The panes share one box under them all; this pane tells it how to write here.
                 Color.clear.frame(height: 0)
                     .onAppear { routeCompose() }
                     .onChange(of: provider) { _, _ in routeCompose() }
-                    .onDisappear { PaneCompose.shared.remove(tabID) }
+                    .onDisappear { PaneCompose.shared.remove(tabID, by: routeOwner) }
             } else {
-                if store.headquarters?.tab.id == tabID {
-                    HQDeliveryBar(id: tabID, provider: provider)
-                        .frame(maxWidth: columnWidth)
-                }
-                ComposeBox(tabID: tabID, name: name, provider: provider, theme: theme, model: model, notice: $sendNotice, send: send, onFocus: select,
+                ComposeBox(tabID: tabID, name: name, provider: provider, model: model, notice: delivery.binding(tabID), send: { send($0, advance: $1, keepsDraft: $2) }, onFocus: select,
                            onQueue: { requeue(action: $0, id: $1) })
                     .frame(maxWidth: columnWidth)
                     .frame(maxWidth: .infinity)
                     .onTapGesture(perform: select)
             }
         }
-        .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.background))
+        .background(WorkspaceStyle.background)
         .onAppear {
             TranscriptModels.shared.show(model)
-            var ids = Set(store.allTabs.map { $0.tab.id })
-            if let hq = store.headquarters { ids.insert(hq.tab.id) }
+            let ids = Set(store.allTabs.map { $0.tab.id })
             TranscriptModels.shared.prune(keeping: ids, store: store)
             TranscriptPages.shared.prune(keeping: Set(ids.map(\.uuidString)).union(["single"]))
         }
-        .onDisappear { TranscriptModels.shared.hide(model) }
+        .onDisappear { TranscriptModels.shared.hide(model); delivery.leftScreen(tabID) }
         .task(id: store.conversationJump?.id) {
             guard let jump = store.conversationJump, jump.tab == tabID else { return }
             await reveal(jump)
@@ -288,10 +326,18 @@ struct TranscriptPanel: View {
                 showOverview(section, project: projectDirectory)
             }
         }
+        .onReceive(Changes.shared.$uncommitted.combineLatest(Changes.shared.$tabID)) { changed, tab in
+            let now = changed && tab == tabID
+            if now != uncommitted { uncommitted = now }
+        }
         .task(id: baseDirectory) { hasGit = FileManager.default.fileExists(atPath: (baseDirectory as NSString).appendingPathComponent(".git")) }
         .onChange(of: provider) { _, now in model.switchTo(now) }
-        // The conversation moved on, so whatever dialog the terminal showed is over.
-        .onChange(of: model.version) { _, _ in TerminalPeek.shared.hideAutomatic(tabID) }
+        // The conversation moved on, so whatever dialog the terminal showed is over. Not the answer
+        // to a /btw: Claude Code gives it while it works.
+        .onChange(of: model.version) { _, _ in
+            guard TerminalPeek.shared.tabs.contains(tabID), !ClaudeScreen.takesEscape(store.screenLines(tabID, count: ClaudeScreen.dialogLines)) else { return }
+            TerminalPeek.shared.hideAutomatic(tabID)
+        }
     }
 
     @MainActor private func reveal(_ jump: ConversationJump) async {
@@ -315,35 +361,9 @@ struct TranscriptPanel: View {
                            detail: "The matching excerpt is available in Search Conversations.", isError: false)
     }
 
-    // MARK: Header
+    // MARK: Names and numbers
 
-    @ViewBuilder
-    private func header(_ runtime: TabRuntime) -> some View {
-        if compact, slot == "single" || Persistence.workspaceEnabled {
-            // The window's own header carries the readout for the one session it shows.
-        } else if compact {
-            HStack(spacing: 10) {
-                Spacer()
-                SessionReadout(tabID: tabID, model: model)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-        } else {
-            HStack(spacing: 8) {
-                if let color = runtime.statusColor { Circle().fill(color).frame(width: 7, height: 7) }
-                Text(name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                Text(provider.label).foregroundStyle(.secondary)
-                Spacer()
-                SessionReadout(tabID: tabID, model: model, terminal: false)
-            }
-            .font(.system(size: 11))
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .overlay(alignment: .bottom) { Hairline() }
-        }
-    }
-
-    /// "claude-opus-5-5" → "Opus 5.5".
+    /// "claude-opus-5-6" → "Opus 5.6".
     static func shortModel(_ id: String) -> String {
         let parts = id.split(separator: "-").map(String.init)
         guard parts.count >= 2 else { return id }
@@ -357,49 +377,24 @@ struct TranscriptPanel: View {
             : n >= 1000 ? String(format: n >= 100_000 ? "%.0fk" : "%.1fk", Double(n) / 1000) : "\(n)"
     }
 
-    /// The context window a Claude model works in, as far as its name tells: a million tokens
-    /// for the models that have it, 200k otherwise. A session already past 200k has the larger
-    /// one. Nil for other agents, whose windows omux doesn't know.
-    static func contextWindow(model: String?, provider: SessionProvider, used: Int) -> Int? {
+    /// The context window a Claude model works in, as far as its name tells: a million tokens, but
+    /// for the ones up to Opus 4.6, Sonnet 4 and Haiku 4 without [1m]. A session already past 200k
+    /// has the larger one. Nil for other agents, whose windows omux doesn't know.
+    /// `reported` is the agent's own number, which goes before any guess.
+    static func contextWindow(model: String?, provider: SessionProvider, used: Int, reported: Int? = nil) -> Int? {
+        if let reported, provider.isAgent { return max(reported, used) }
         guard provider == .claude, let id = model?.lowercased() else { return nil }
-        let large = id.contains("[1m]") || id.contains("fable") || id.contains("mythos") || used > 200_000
-        return large ? 1_000_000 : 200_000
+        let small = !id.contains("[1m]") && id.contains(#/claude-3|(sonnet|haiku)-4|opus-4(?!-([7-9]|[1-9][0-9])(?![0-9]))/#)
+        return small && used <= 200_000 ? 200_000 : 1_000_000
     }
 
-    // MARK: Cards
-
-    @ViewBuilder
-    private func cards(_ runtime: TabRuntime) -> some View {
-        let pending = model.pendingTool
-        if provider == .gemini, let session = store.gemini[tabID] {
-            GeminiStatusCard(session: session, tabID: tabID, pending: pending)
-        } else if provider == .claude, runtime.statusState == .blocked, let pending, pending.name == "ExitPlanMode", let plan = pending.new {
-            PlanCard(tabID: tabID, plan: plan)
-        } else if provider == .claude, runtime.statusState == .blocked,
-                  runtime.awaitsQuestion || pending?.name == "AskUserQuestion" && !runtime.awaitsPermission {
-            ClaudeQuestion(model: model)
-        } else if runtime.awaitsPermission || codex.approval(for: tabID) != nil {
-            PermissionButtons(tabID: tabID, presentation: .expanded, pending: pending)
-        } else if provider == .codex, let input = codex.question(for: tabID) {
-            CodexQuestionCard(input: input, tabID: tabID, source: codex.source(of: input, in: tabID)).id(input.id)
-        } else if provider == .codex, runtime.statusState == .blocked {
-            // Non-approval prompts without a structured question.
-            Button { TerminalPeek.shared.show(tabID, store: store) } label: {
-                Label(runtime.statusDetail ?? "Codex needs input", systemImage: "terminal")
-                    .font(.system(size: 12)).lineLimit(2)
-            }.buttonStyle(.plain).help("Inspect original prompt").padding(.vertical, 4)
-        } else if provider == .claude, !runtime.exited, runtime.busy {
-            // Starting only once a prompt was sent and waits for it: a stopped session's shell
-            // is no start, whatever its screen shows.
-            ScreenPromptCard(tabID: tabID, starting: runtime.statusState == nil && !starting.isEmpty)
-        }
-    }
+    private static let unconfirmed = "Claude Code hasn't confirmed your message. Check the terminal (⌥⌘P) before sending it again."
 
     // MARK: What the page gets
 
     /// Everything but the blocks, which travel separately so a status tick doesn't resend them.
     private struct Envelope: Encodable {
-        struct Status: Encodable { var state: String; var detail: String?; var since: Int?; var workedFor: String?; var live: String?; var queueEditable = false }
+        struct Status: Encodable { var state: String; var detail: String?; var since: Int?; var workedFor: String?; var live: String?; var readsMidTurn = false }
         struct Agent: Encodable {
             var id: String
             var description: String
@@ -407,37 +402,62 @@ struct TranscriptPanel: View {
             var elapsed: String
             var finished: Bool
             var blocked: Bool
+            /// Started in the latest turn, whose step for it may not be saved yet.
+            var fresh: Bool
             var codex = false
             var gemini = false
         }
         struct Summary: Encodable { var started: Int?; var turns: Int; var files: Int; var branch: String?; var tokensOut: Int }
-        var name: String
+        /// Who answers: names the replies in the chat layout.
+        var agent: String
+        var agentName: String
         var summary: Summary?
         var status: Status?
+        /// The agent's turn isn't over, also while it waits for the user and the page shows no status.
+        var going: Bool
+        /// Messages that wait are on the compose box, not on the page.
+        var queueElsewhere: Bool
         var notice: String?
         var truncated: Bool
         var agents: [Agent]
         /// The session's folder is a Git checkout, so the Changes tab has something to show.
         var git: Bool
+        /// The last turn's line has the way to a commit.
+        var commit: Bool
+        /// The first message that can be gone back to, and the first block that goes while that is asked.
+        var back: Int?
+        var leaving: Int?
     }
 
     private func envelope(_ runtime: TabRuntime) -> String {
         var status: Envelope.Status?
-        if isAgent {
+        // Decided here and not once the state has changed: a page told "done" and then "working"
+        // folds the turn's steps, opens them and folds them again. `workingSince` still being set
+        // means the change to done hasn't been handled yet.
+        let awaited = runtime.statusState == .done && provider == .claude && !replyLanded && (replyPending || workingSince != nil)
+        let live = shownLive
+        // A message taken while the agent works opens a turn of its own on the page: each has its
+        // own time, and ends with the time it counted. One it goes on with by itself counts on.
+        func since(_ working: Date?) -> Int? {
+            let start = provider == .gemini ? model.lastPrompt ?? working
+                : model.rested > 0 ? model.lastPrompt?.addingTimeInterval(model.rested) : [working, model.lastPrompt].compactMap { $0 }.max()
+            return start.map { Int($0.timeIntervalSince1970 * 1000) }
+        }
+        let asksFirst = runtime.asks?.isStart == true
+        if isAgent, asksFirst { status = .init(state: "blocked") }
+        else if isAgent, runtime.wants == nil {
             switch runtime.statusState {
-            case .working:
-                status = .init(state: "working", detail: runtime.statusDetail, since: workingSince.map { Int($0.timeIntervalSince1970 * 1000) }, live: liveText, queueEditable: provider == .claude)
-            case .done where replyPending:
-                status = .init(state: "working", since: heldSince.map { Int($0.timeIntervalSince1970 * 1000) }, live: liveText, queueEditable: provider == .claude)
+            // In auto mode Claude Code can wait for an answer while its terminal says that it works.
+            case .working where hooks.shown == nil || hooks.shown?.agent != nil:
+                status = .init(state: "working", detail: retrying ?? runtime.statusDetail, since: since(workingSince), live: live, readsMidTurn: provider == .claude || provider == .codex && codex.canSend(tabID))
+            case .done where awaited:
+                status = .init(state: "working", since: since(workingSince ?? heldSince), live: live)
             case .done:
-                var worked: String?
-                if let start = model.lastPrompt, let end = model.lastWrite, end.timeIntervalSince(start) >= 2 {
-                    worked = SessionTranscript.duration(end.timeIntervalSince(start))
-                }
-                status = .init(state: "done", workedFor: worked, live: liveText)
+                status = .init(state: "done", detail: runtime.statusKind == TabRuntime.background ? runtime.statusDetail : nil, workedFor: model.worked, live: live)
             case .blocked where runtime.awaitsQuestion:
                 status = .init(state: "blocked")
-            case .blocked where provider != .codex && !runtime.awaitsPermission && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
+            case .blocked where provider != .codex && !runtime.awaitsPermission && hooks.shown?.plan == nil
+                && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
                 status = .init(state: "blocked", detail: runtime.statusDetail ?? runtime.statusKind)
             case .error:
                 status = .init(state: "error", detail: runtime.statusDetail)
@@ -447,41 +467,70 @@ struct TranscriptPanel: View {
                 if runtime.exited, !model.blocks.isEmpty { status = .init(state: "stopped") }
             }
         }
-        let live = agents.list(tabID, provider).map {
-            Envelope.Agent(id: $0.id, description: $0.name, activity: $0.label, elapsed: $0.elapsed,
-                           finished: $0.finished, blocked: $0.blocked, codex: provider == .codex, gemini: provider == .gemini)
+        let listed = agents.list(tabID, provider)
+        let children = Self.runs(of: listed) + listed.filter { $0.run == nil }.map { agent in
+            Envelope.Agent(id: agent.id, description: agent.name, activity: agent.label, elapsed: agent.elapsed,
+                           finished: agent.finished, blocked: agent.blocked, fresh: !agent.finished && isFresh(agent),
+                           codex: provider == .codex, gemini: provider == .gemini)
         }
         var summary: Envelope.Summary?
         if model.promptCount >= 1 {
             summary = .init(started: model.firstPrompt.map { Int($0.timeIntervalSince1970 * 1000) }, turns: model.promptCount,
                             files: model.filesTouched.count, branch: store.tab(tabID)?.worktree?.branch, tokensOut: model.totalOut)
         }
-        let envelope = Envelope(name: name, summary: summary, status: status, notice: model.blocks.isEmpty ? model.notice : nil,
-                                truncated: model.truncated, agents: live,
-                                git: hasGit)
-        let data = (try? JSONEncoder().encode(envelope)) ?? Data("{}".utf8)
+        let envelope = Envelope(agent: provider.rawValue, agentName: provider.label, summary: summary, status: status,
+                                going: isAgent && !runtime.exited && (awaited || asksFirst || runtime.statusState == .working || runtime.statusState == .blocked),
+                                queueElsewhere: ComposeBox.holdsQueue(runtime),
+                                notice: model.blocks.isEmpty ? model.notice : nil,
+                                truncated: model.truncated, agents: children,
+                                git: hasGit,
+                                commit: uncommitted && !model.filesTouched.isEmpty && commits.drafts[tabID] == nil && CommitDesk.offers(tabID, in: store),
+                                back: GoBackDesk.offers(tabID, in: store) ? model.firstMessage : nil, leaving: backs.leaving[tabID])
+        let encoder = JSONEncoder()
+        // In one order: the page draws anew when this text is another one.
+        encoder.outputFormatting = .sortedKeys
+        let data = (try? encoder.encode(envelope)) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The workflows at work, each as one line at the step that started it: their agents come and go.
+    private static func runs(of agents: [BackgroundAgent]) -> [Envelope.Agent] {
+        Dictionary(grouping: agents.filter { $0.run != nil }) { $0.run! }.sorted { $0.key.started < $1.key.started }.map { run, team in
+            .init(id: run.id, description: run.name, activity: "\(team.count) running" + (run.done > 0 ? ", \(run.done) done" : ""),
+                  elapsed: run.elapsedText, finished: false, blocked: team.contains(where: \.blocked), fresh: false)
+        }
+    }
+
+    /// Whether an agent no step on the page names belongs to the latest turn. One from an earlier
+    /// turn can run for hours: it isn't about what was asked since.
+    private func isFresh(_ agent: BackgroundAgent) -> Bool {
+        switch agent {
+        case .claude(let a): model.lastPrompt.map { a.started >= $0.addingTimeInterval(-2) } ?? false
+        case .codex(let a): !model.truncated && !model.blocks.contains { $0.agentIDs.contains(a.id) }
+        case .gemini: true
+        }
     }
 
     /// A click or focus in this pane makes it the selected session, so its border lights up.
     private func select() {
-        if store.foregroundSessionID != tabID { store.showConversation(tabID) }
+        if store.selectedTabID != tabID { store.selectedTabID = tabID }
     }
 
-    /// The page's own column: Settings › Appearance › Transcript › Width.
+    /// The page's own column: Settings › Chat & terminal › Width.
     private var columnWidth: CGFloat {
         switch transcriptWidth {
         case "wide": 900
-        case "narrow": 700
-        default: Persistence.workspaceEnabled && inspector.layout.focus && transcriptLayout == "cards" ? 850 : .infinity
+        case "narrow": 744
+        default: inspector.layout.focus && style.groupsTurns ? 850 : .infinity
         }
     }
 
     /// One of several panes on screen, as opposed to the one session the window shows.
-    private var inPane: Bool { slot != "single" && compact }
+    private var inPane: Bool { slot != "single" }
 
     private func routeCompose() {
-        PaneCompose.shared.set(.init(provider: provider, model: model, notice: $sendNotice, send: send, queue: { requeue(action: $0, id: $1) }), for: tabID)
+        PaneCompose.shared.set(.init(owner: routeOwner, provider: provider, model: model, notice: delivery.binding(tabID),
+                                     send: { send($0, advance: $1, keepsDraft: $2) }, queue: { requeue(action: $0, id: $1) }), for: tabID)
     }
 
     // MARK: Streaming from the screen
@@ -494,30 +543,55 @@ struct TranscriptPanel: View {
         model.blocks.last { [.user, .assistant, .tools, .thinking].contains($0.kind) }?.kind == .assistant
     }
 
+    /// Whether the last reply in the transcript is this one.
+    private func recorded(_ text: String) -> Bool {
+        Self.isRecorded(text, last: model.blocks.last { $0.kind == .assistant }?.text)
+    }
+
+    static func isRecorded(_ text: String, last: String?) -> Bool {
+        guard let last, !text.isEmpty else { return false }
+        return last.prefix(100).replacingOccurrences(of: "\n", with: " ").hasPrefix(text.prefix(80).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces))
+    }
+
+    /// The reply being written, until the very update that brings its record: both at once would
+    /// show it twice, below the tool it called and above it. A long one is cut at the front, so
+    /// it is told by Claude Code's own words.
+    private var shownLive: String? {
+        liveText.flatMap { recorded(hooks.live?.text ?? $0) ? nil : $0 }
+    }
+
+    /// The end of a long reply from the start of a paragraph, so the page isn't redrawing pages
+    /// of text with every line. The whole reply follows in its record.
+    static func tail(_ text: String, limit: Int = 8000) -> String {
+        guard text.count > limit else { return text }
+        let end = text.suffix(limit)
+        guard let paragraph = end.range(of: "\n\n") else { return "…" + end }
+        // Cut inside a code block, the rest of it would be drawn as prose.
+        let before = text[..<paragraph.lowerBound].components(separatedBy: "\n").filter { $0.hasPrefix("```") }.count
+        return "…\n\n" + (before % 2 == 1 ? "```\n" : "") + end[paragraph.upperBound...]
+    }
+
     /// `final` reads once more as the turn ends, for a reply written since the last look.
     private func readLive(final: Bool = false) {
         guard provider == .claude, final || store.runtime[tabID]?.statusState == .working else { return }
+        // Claude Code's own words, once it has sent any this turn.
+        if let live = hooks.live {
+            // The turn is over, but its state isn't here yet: the reply stays up until its record is.
+            if live.ended, !final, !recorded(live.text) { return }
+            let text = recorded(live.text) ? nil : Self.tail(live.text)
+            if text != liveText { liveText = text }
+            return
+        }
+        // It says so itself when it writes. Until then there is nothing to show: the screen has
+        // the tools it runs, not a reply.
+        if hooks.connected { if liveText != nil { liveText = nil }; return }
         // Nothing new on the screen and nothing new in the transcript: the last read still holds.
         guard final || liveRead.changed(to: LiveReadKey(output: store.outputGeneration(tabID), version: model.version)) else { return }
-        let lines = store.screenLines(tabID, count: 60)
-        guard let start = lines.lastIndex(where: { line in
-            let t = line.trimmingCharacters(in: .whitespaces)
-            // A reply, not a tool call such as "● Bash(npm test)".
-            return t.hasPrefix(ClaudeScreen.reply) && t.range(of: #"^● [A-Z][A-Za-z]+\("#, options: .regularExpression) == nil
-        }) else { if liveText != nil { liveText = nil }; return }
-        var collected: [String] = [String(lines[start].trimmingCharacters(in: .whitespaces).dropFirst(ClaudeScreen.reply.count))]
-        for line in lines[(start + 1)...] {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if ClaudeScreen.replyEnds.contains(where: { t.hasPrefix($0) }) { break }
-            collected.append(line.trimmingCharacters(in: .whitespaces))
-        }
-        var text = collected.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.count > 1500 { text = "…" + text.suffix(1500) }
-        // Already in the transcript: the file caught up.
-        if let last = model.blocks.last(where: { $0.kind == .assistant }), !text.isEmpty,
-           last.text.replacingOccurrences(of: "\n", with: " ").hasPrefix(text.prefix(80).replacingOccurrences(of: "\n", with: " ")) { text = "" }
-        let value = text.isEmpty ? nil : text
-        if value != liveText { liveText = value }
+        var text = ClaudeScreen.reply(store.screenLines(tabID, count: 60))
+        // Already in the transcript: the file caught up. Told by its start, so before it is cut.
+        if let read = text, recorded(read) { text = nil }
+        if let long = text, long.count > 1500 { text = "…" + long.suffix(1500) }
+        if text != liveText { liveText = text }
     }
 
     // MARK: Messages from the page
@@ -525,22 +599,16 @@ struct TranscriptPanel: View {
     private func handle(_ message: [String: Any]) {
         switch message["type"] as? String {
         case "reuse", "reviewTurn", "saveReply":
-            guard Persistence.workspaceEnabled, let id = message["id"] as? Int,
+            guard let id = message["id"] as? Int,
                   message["session"] as? String == tabID.uuidString,
                   model.blocks.indices.contains(id), let group = store.group(containing: tabID) else { return }
             let block = model.blocks[id]
-            if store.headquarters?.tab.id == tabID {
-                if message["type"] as? String == "reuse", block.kind == .user {
-                    PromptShelf.shared.reuse(block.text, in: tabID)
-                } else { sendNotice = "Open a project to review changes or save notes." }
-                return
-            }
             select()
             RailState.shared.noteSelection(in: store)
             inspector.select(group.id)
             switch message["type"] as? String {
             case "reuse" where block.kind == .user:
-                PromptShelf.shared.reuse(block.text, in: tabID)
+                PromptShelf.shared.reuse(SessionTranscript.ownWords(model.sentText(id) ?? block.text), in: tabID)
             case "reviewTurn":
                 guard let turn = TurnReview(tabID: tabID, startingAt: id, blocks: model.blocks) else { return }
                 store.showPanel(.changes)
@@ -561,48 +629,66 @@ struct TranscriptPanel: View {
             }
         case "changes":
             store.showPanel(.changes)
+        case "commit":
+            guard message["session"] as? String == tabID.uuidString else { return }
+            select()
+            CommitDesk.shared.open(tabID, in: store)
         case "path":
             guard let raw = message["path"] as? String else { return }
+            let line = message["line"] as? Int ?? 0
             if let group = store.group(containing: tabID), group.isRemote {
                 // A path on the session's machine: the Files tab gets it from there.
                 let folder = store.runtime[tabID]?.cwd ?? store.tab(tabID)?.directory ?? group.directory ?? "~"
-                store.previewRequest = raw.hasPrefix("/") || raw.hasPrefix("~") ? raw : folder + "/" + raw
+                let there = raw.hasPrefix("/") || raw.hasPrefix("~") ? raw : folder + "/" + raw
+                store.previewRequest = there
+                FileDocument.name(line, in: there)
                 return
             }
-            if let path = locate(raw) { store.preview(path) } else { sendNotice = "Couldn't find \(raw) in this project." }
+            if let path = locate(raw) { store.preview(path, line: line) } else { delivery.flash("Couldn't find \(raw) in this project.", tabID) }
         case "agent":
             guard let id = message["id"] as? String, message["session"] as? String == tabID.uuidString else { return }
-            if let agent = agents.list(tabID, provider).first(where: { $0.id == id }) {
+            let listed = agents.list(tabID, provider)
+            if let agent = listed.first(where: { $0.id == id }) {
                 store.openAgentTranscript(agent, in: tabID)
+            } else if listed.contains(where: { $0.run?.id == id }) {
+                store.openAgentList(in: tabID)
             }
         // The page draws what agents and tools wrote, so what it asks for is checked against
         // what omux put on it: a message from it is a request, not the user's word.
         case "send":
             // "Send again" on one of the user's own prompts: nothing else is sent as theirs.
-            if let text = message["text"] as? String, model.blocks.contains(where: { $0.kind == .user && $0.text == text }) { send(text) }
+            guard let id = message["id"] as? Int, message["session"] as? String == tabID.uuidString,
+                  model.blocks.indices.contains(id), model.blocks[id].kind == .user else { return }
+            sendAgain(model.blocks[id])
         case "manage":
             // The real command, which opens the agent's dialog on the terminal: the one an
             // overview on the page carries, and no other.
-            if provider != .gemini, let command = message["command"] as? String, command.hasPrefix("/"), !command.contains(" "),
-               model.blocks.contains(where: { $0.info?.command == command }),
-               store.sendText(command, to: tabID, submit: true) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { TerminalPeek.shared.show(tabID, store: store, automatic: true) }
-            }
+            if let command = message["command"] as? String, model.blocks.contains(where: { $0.info?.command == command }) { store.openInTerminal(command, tabID) }
         case "config":
             configure(message)
         case "rendered":
             guard message["session"] as? String == tabID.uuidString else { return }
             pageReady = true
-        case "queue":
-            if let action = message["action"] as? String, let id = message["id"] as? Int { requeue(action: action, id: id) }
         case "interrupt":
             // Escape with the conversation focused: stop the agent, as the stop button does.
-            if isAgent { store.interruptTurn(tabID) }
+            if GoBackDesk.shared.cancel(tabID) { return }
+            if isAgent, store.runtime[tabID]?.statusState == .working { store.interruptTurn(tabID) }
+        case "compose":
+            // The search was closed, or a letter typed with the conversation in front.
+            if let letter = message["text"] as? String { PromptShelf.shared.typed.send((tabID, letter)) } else { PromptShelf.shared.focus.send(tabID) }
+        case "fork":
+            guard let id = message["id"] as? Int, message["session"] as? String == tabID.uuidString,
+                  provider == .codex, model.blocks.indices.contains(id), let turn = model.blocks[id].turnID else { return }
+            if codex.turn(of: tabID) == turn { delivery.flash("Codex is still answering this one. Fork from it once the reply is done.", tabID); return }
+            store.forkCodex(tabID, after: turn)
+        case "back":
+            guard let id = message["id"] as? Int, message["session"] as? String == tabID.uuidString else { return }
+            select()
+            GoBackDesk.shared.ask(tabID, block: id, in: store)
         case "quote":
             if let text = message["text"] as? String {
                 let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
-                ComposeDrafts.text[tabID] = (ComposeDrafts.text[tabID] ?? "") + quoted + "\n\n"
-                ComposeDrafts.version += 1
+                PromptShelf.shared.reuse(quoted + "\n\n", in: tabID)
             }
         default:
             break
@@ -634,6 +720,17 @@ struct TranscriptPanel: View {
         let project = projectDirectory
         let scopes: Set<String> = ["user", "local", "project"]
         let tool = provider.isAgent ? provider.command : "claude"
+        if let row = Self.row(shown, action: action, message: message) {
+            let verb = String(action.drop { $0 != "-" }.dropFirst())
+            if action.hasPrefix("mcp-") { Task { await AgentDesk.shared.perform(verb, row, in: tabID, store: store) }; return }
+            if action.hasPrefix("plugin-"), tool == "claude" {
+                Task {
+                    await AgentDesk.shared.plugin(verb, row, in: tabID, store: store)
+                    refresh("plugins", block: blockID, project: project)
+                }
+                return
+            }
+        }
         var kind = "mcp"
         var work: (() async -> (Bool, String))?
         switch action {
@@ -680,30 +777,6 @@ struct TranscriptPanel: View {
             } else {
                 work = { await AgentConfig.run(["mcp", "add", "-s", scope, "-t", transport, name, target], project: project) }
             }
-        case "mcp-remove":
-            guard AgentConfig.validName(name), scopes.contains(arg) else { return }
-            work = { await AgentConfig.run(tool == "codex" ? ["mcp", "remove", name] : ["mcp", "remove", "-s", arg, name], tool: tool, project: project) }
-        case "mcp-login", "mcp-reconnect":
-            guard Self.validServerName(name) else { return }
-            let option = action == "mcp-login" ? "Authenticate" : "Reconnect"
-            // In the session's own /mcp dialog, so the running session gets the connection.
-            if tool == "claude", let rt = store.runtime[tabID], !rt.exited, rt.statusState != nil, rt.statusState != .working {
-                Task { @MainActor in
-                    let result = await mcpDialog(server: name, option: option)
-                    model.note(result)
-                    refresh("mcp", block: blockID, project: project)
-                }
-                return
-            }
-            guard action == "mcp-login", AgentConfig.validName(name) else {
-                model.note(action == "mcp-login" ? "Start the session to sign in to \(name)." : "Start the session to reconnect \(name)."); return
-            }
-            // No running session: the CLI signs in, in a terminal of its own, and sessions started afterwards connect.
-            model.note("Signing in to \(name): finish in the browser. Sessions started afterwards will be connected.")
-            work = { await AgentConfig.run(["mcp", "login", name], tool: tool, pty: true, project: project) }
-        case "mcp-logout":
-            guard AgentConfig.validName(name) else { return }
-            work = { await AgentConfig.run(["mcp", "logout", name], tool: tool, project: project) }
         case "mcp-import":
             guard tool == "codex" else { return }
             let plan = MCPImportPlan(AgentConfig.claudeUserServers())
@@ -720,22 +793,13 @@ struct TranscriptPanel: View {
                 if !failed.isEmpty { parts.append("failed: \(failed.joined(separator: ", "))") }
                 return (failed.isEmpty, parts.joined(separator: " · ") + ". Codex sessions started afterwards get them.")
             }
-        case "plugin-enable", "plugin-disable", "plugin-uninstall":
-            guard tool == "claude" else { return }
-            kind = "plugins"
-            let parts = arg.split(separator: "|", maxSplits: 1).map(String.init)
-            let id = parts.first ?? ""
-            let scope = parts.count > 1 && scopes.contains(parts[1]) ? parts[1] : "user"
-            guard id.range(of: #"^[\w.-]+@[\w.-]+$"#, options: .regularExpression) != nil else { return }
-            let verb = String(action.dropFirst("plugin-".count))
-            work = { await AgentConfig.run(["plugin", verb, "-s", scope, id], project: project) }
         case "perm-add":
             kind = "permissions"
             let rule = (fields["rule"] ?? "").trimmingCharacters(in: .whitespaces)
             let ruleKind = fields["kind"] ?? "allow"
             let file = AgentConfig.settingsFile(scope: fields["scope"] ?? "user", project: project)
             if let error = AgentConfig.editPermission(kind: ruleKind, rule: rule, file: file, add: true) { model.note("Couldn't add the rule: " + error) }
-            else { model.note("Added \(ruleKind) rule \(rule). Applies to sessions started afterwards.") }
+            else { model.note("Added \(ruleKind) rule \(rule).") }
             refresh(kind, block: blockID, project: project)
             return
         case "perm-remove":
@@ -816,49 +880,41 @@ struct TranscriptPanel: View {
         case "machines-open", "mcp-import", "gemini-cli": return overview.actionID == action
         default: break
         }
-        // A row's button: "mcp-remove" is "remove" on a row of the servers' overview.
+        return row(overview, action: action, message: message) != nil
+    }
+
+    /// The row whose button was pressed: "mcp-remove" is "remove" on a row of the servers' overview.
+    private static func row(_ overview: AgentConfig.Overview, action: String, message: [String: Any]) -> AgentConfig.Row? {
         let verb = action.split(separator: "-", maxSplits: 1).last.map(String.init) ?? action
         let arg = message["arg"] as? String ?? ""
-        return overview.rows.contains { row in
+        return overview.rows.first { row in
             guard row.actions.contains(verb), row.arg == arg else { return false }
             if action.hasPrefix("perm-") { return row.name == message["kind"] as? String && row.detail == message["rule"] as? String }
             return row.name == message["name"] as? String
         }
     }
 
-    /// Reorders or removes a queued prompt. Claude Code only lets the newest queued message be
-    /// pulled back (↑ into the prompt, ⌃U to clear), so the queue is drained newest first and
-    /// sent again in the order wanted.
-    private func requeue(action: String, id: Int) {
-        guard provider == .claude, store.runtime[tabID]?.statusState == .working else { return }
+    /// Reorders, removes or sends what waits in the agent's queue. False when it stays as it is.
+    private func requeue(action: String, id: Int) -> Bool {
+        if provider == .gemini { return store.gemini[tabID]?.requeue(action, block: id) == true }
+        guard provider == .claude, store.runtime[tabID]?.statusState == .working else { return false }
+        guard action == "now" else { return delivery.change(action, id, of: tabID, in: store) }
         // ⌃X ⌃S: Claude Code interrupts the turn and takes the queue now.
-        if action == "now" { store.sendKeys("\u{18}\u{13}", to: tabID); return }
-        // Only prompts Claude Code has confirmed as queued; one still on its way can't be pulled back yet.
-        let queued = model.blocks.filter { $0.kind == .user && $0.pending == .queued }
-        guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
-        if model.blocks.contains(where: { $0.kind == .user && $0.pending == .queuing }) { model.note("A prompt is still on its way to the queue; try again in a moment."); return }
-        // ⌃U clears one line of the prompt, so a multi-line prompt can't be pulled back cleanly.
-        if queued.contains(where: { $0.text.contains("\n") }) { model.note("A queued prompt spans several lines; reorder it with ↑ in the terminal."); return }
-        var texts = queued.map(\.text)
-        switch action {
-        case "remove": texts.remove(at: index)
-        case "up" where index > 0: texts.swapAt(index, index - 1)
-        case "down" where index < texts.count - 1: texts.swapAt(index, index + 1)
-        default: return
-        }
-        for block in queued { model.dismissEcho(block.id) }
-        let count = queued.count
-        Task { @MainActor in
-            for _ in 0..<count {
-                store.sendKeys("\u{1b}[A", to: tabID)
-                try? await Task.sleep(for: .milliseconds(220))
-                store.sendKeys("\u{15}", to: tabID)
-                try? await Task.sleep(for: .milliseconds(220))
-            }
-            for text in texts {
-                if store.sendText(text, to: tabID, submit: true) { model.echo(text, queued: true) }
-                try? await Task.sleep(for: .milliseconds(400))
-            }
+        store.sendKeys("\u{18}\u{13}", to: tabID)
+        return true
+    }
+
+    private func sendAgain(_ block: ChatBlock) {
+        let words = SessionTranscript.ownWords(model.sentText(block.id) ?? block.text)
+        if words.isEmpty && block.images.isEmpty {
+            sendNotice = "Only the conversation so far went out with this message; there is nothing of yours to send again."
+        } else if !block.images.isEmpty, TranscriptParser.imageFiles(in: words).isEmpty {
+            // The agent's record has the picture, and not where it came from.
+            PromptShelf.shared.reuse(words, in: tabID)
+            sendNotice = "Attach the picture again, then send."
+        } else {
+            PastedText.remember(words)
+            send(words, keepsDraft: true)
         }
     }
 
@@ -869,85 +925,18 @@ struct TranscriptPanel: View {
     private func showOverview(_ kind: String, project: String, replacing block: Int? = nil) {
         guard store.group(containing: tabID)?.isRemote != true else { return }
         let agent: SessionProvider = provider.isAgent ? provider : .claude
+        if kind == "mcp" {
+            // At once, and then as they turn out to be.
+            if block == nil {
+                model.present(AgentDesk.shared.lists[tabID] ?? .init(title: "MCP servers", summary: "", rows: [], command: "", kind: "mcp", empty: "Reading…"), in: store)
+            } else { Task { await AgentDesk.shared.look(tabID, fresh: true, in: store) } }
+            return
+        }
         Task { @MainActor in
             guard let overview = await HarnessCatalog.load(kind, project: project, provider: agent, tab: tabID),
                   store.tab(tabID) != nil, model.provider == agent || provider == .shell else { return }
-            model.presentTools(overview, project: project, replacing: block)
+            if let block { model.update(info: block, with: overview) } else { model.present(overview, in: store) }
         }
-    }
-
-    /// Server names as Claude Code shows them: "hubspot", "claude.ai Gmail", "plugin:x:y".
-    private static func validServerName(_ name: String) -> Bool {
-        name.range(of: #"^[\w.:-]+( [\w.:-]+)*$"#, options: .regularExpression) != nil && name.count <= 80
-    }
-
-    // MARK: The /mcp dialog
-
-    /// Drives Claude Code's /mcp dialog on the terminal: opens it, moves to the server, opens
-    /// it, picks the option, waits for it, and closes the dialog. The terminal shows meanwhile.
-    private func mcpDialog(server: String, option: String) async -> String {
-        func screen() -> [String] { store.screenLines(tabID, count: 60) }
-        func wait(_ seconds: Double, until condition: () -> Bool) async -> Bool {
-            let end = Date().addingTimeInterval(seconds)
-            while Date() < end {
-                if condition() { return true }
-                try? await Task.sleep(for: .milliseconds(150))
-            }
-            return condition()
-        }
-        /// What the highlighted row says: the text after ❯, without the status mark and column.
-        func highlighted() -> String? {
-            guard let line = screen().last(where: { $0.contains("❯") }), let mark = line.range(of: "❯") else { return nil }
-            var text = String(line[mark.upperBound...]).trimmingCharacters(in: .whitespaces)
-            while let first = text.first, "✔✓⚠!✘✗◯○● ".contains(first) { text.removeFirst() }
-            return text.components(separatedBy: "  ").first?.trimmingCharacters(in: .whitespaces)
-        }
-        func closeDialog() async {
-            store.sendKeys("\u{1b}", to: tabID)
-            try? await Task.sleep(for: .milliseconds(300))
-            if ClaudeMCPDialog.listsServers(screen()) || ClaudeMCPDialog.showsServer(screen()) { store.sendKeys("\u{1b}", to: tabID) }
-        }
-        TerminalPeek.shared.show(tabID, store: store, automatic: true)
-        guard store.sendText("/mcp", to: tabID, submit: true) else { return "The session isn't running." }
-        guard await wait(6, until: { ClaudeMCPDialog.listsServers(screen()) }) else { return "The /mcp dialog didn't open." }
-        try? await Task.sleep(for: .milliseconds(300))
-        // Down the list until the highlight is on the server.
-        var last: String?
-        var found = false
-        for _ in 0..<80 {
-            let now = highlighted()
-            if now == server { found = true; break }
-            if let now, now == last { break }
-            last = now
-            store.sendKeys("\u{1b}[B", to: tabID)
-            try? await Task.sleep(for: .milliseconds(120))
-        }
-        guard found else { await closeDialog(); return "\(server) isn't in the session's /mcp list." }
-        store.sendKeys("\r", to: tabID)
-        guard await wait(4, until: { ClaudeMCPDialog.showsServer(screen()) }) else { await closeDialog(); return "Couldn't open \(server) in the dialog." }
-        try? await Task.sleep(for: .milliseconds(200))
-        // Along the options until the highlight is on the one asked for: "1. Authenticate".
-        var picked = false
-        last = nil
-        for _ in 0..<6 {
-            let now = highlighted().map { $0.replacingOccurrences(of: #"^\d+\. ?"#, with: "", options: .regularExpression) }
-            if let now, now.hasPrefix(option) || (option == "Authenticate" && now.hasPrefix("Re-authenticate")) { picked = true; break }
-            if let now, now == last { break }
-            last = now
-            store.sendKeys("\u{1b}[B", to: tabID)
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-        guard picked else { await closeDialog(); return "\(server) has no \(option) option right now." }
-        store.sendKeys("\r", to: tabID)
-        if option == "Authenticate" {
-            // The browser opens; the dialog reports when the server is connected.
-            let done = await wait(180, until: { screen().contains { $0.contains("✔ connected") || $0.contains("✓ connected") } })
-            await closeDialog()
-            return done ? "\(server) is signed in and connected in this session." : "Sign-in to \(server) didn't finish. The browser may still be waiting."
-        }
-        let done = await wait(20, until: { screen().contains { $0.contains("✔ connected") || $0.contains("✓ connected") } })
-        await closeDialog()
-        return done ? "\(server) reconnected." : "\(server) didn't reconnect; its details are in the terminal's /mcp."
     }
 
     private var projectDirectory: String {
@@ -1006,8 +995,8 @@ struct TranscriptPanel: View {
         ComposeDrafts.version += 1
         let machines = RemoteMachines.shared
         if command == "/remote" {
-            store.remoteDraft = (words.count > 1 ? words[1] : "", words.count > 2 ? words[2...].joined(separator: " ") : "")
-            store.showRemoteProject = true
+            Sheets.shared.remoteDraft = (words.count > 1 ? words[1] : "", words.count > 2 ? words[2...].joined(separator: " ") : "")
+            Sheets.shared.remoteProject = true
             return true
         }
         let remote = store.groups.filter(\.isRemote)
@@ -1034,32 +1023,74 @@ struct TranscriptPanel: View {
         return true
     }
 
-    private func send(_ text: String, advance: Bool = false) {
+    /// Sends a message, and empties the box it was written in unless it `keepsDraft`: one that
+    /// was sent before, a goal's "Go on". False when it couldn't go, and nothing has changed.
+    @discardableResult
+    private func send(_ text: String, advance: Bool = false, keepsDraft: Bool = false) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return false }
+        func clearBox() { if !keepsDraft { clearDraft() } }
+        let isCommand = TranscriptParser.isCommand(text)
         if provider == .codex, store.inputDialogOpen(tabID) {
-            sendNotice = "Answer Codex first, then send your draft."
-            return
+            sendNotice = Self.codexAsks
+            return false
         }
-        if machineCommand(text) { return }
+        if machineCommand(text) { return true }
+        if GoBackDesk.shared.moves(tabID) {
+            delivery.flash("Still going back. Send it in a moment.", tabID)
+            return false
+        }
+        // Codex's own list would take its terminal to another conversation and leave the chat here.
+        if provider == .codex, text == "/resume", store.group(containing: tabID)?.isRemote != true {
+            sendNotice = nil
+            clearBox()
+            Sheets.shared.recentSessions = true
+            return true
+        }
         if provider == .gemini, store.usesGemini(tabID) {
             if let section = AgentSection.command(text) {
                 sendNotice = nil
-                clearDraft()
+                clearBox()
                 showOverview(section.rawValue, project: projectDirectory)
-                return
+                return true
             }
-            if text == "/auth" { clearDraft(); store.openGeminiCLI(for: tabID); return }
+            if text == "/auth" { clearBox(); store.openGeminiCLI(for: tabID); return true }
             guard let session = store.gemini[tabID], session.ready else {
                 store.prepareGemini(tabID)
-                sendNotice = "Connect to Gemini, then send your draft."
-                return
+                sendNotice = Self.geminiConnects
+                return false
             }
-            guard session.send(text) else { sendNotice = "Wait for Gemini to finish before sending this draft."; return }
+            guard session.submit(text, images: true) else {
+                delivery.flash("Gemini is changing a setting. Send your draft again in a moment.", tabID)
+                return false
+            }
             sendNotice = nil
-            clearDraft()
+            clearBox()
             if advance { store.advanceAfterSending(from: tabID) }
-            return
+            return true
+        }
+        if provider == .codex, codex.canSend(tabID), !delivery.isWaiting(tabID), let command = CodexPrompt.Command(text) {
+            sendNotice = nil
+            clearBox()
+            Task {
+                do {
+                    switch command {
+                    case .compact: try await codex.compact(tabID)
+                    case .review(let instructions): try await codex.review(CodexPrompt.reviewTarget(instructions), tabID: tabID)
+                    }
+                } catch {
+                    giveBack(text)
+                    sendNotice = error.localizedDescription
+                }
+            }
+            return true
+        }
+        // The user's own messages, each with the way back to it.
+        if ["/rewind", "/checkpoint"].contains(text), provider == .claude, GoBackDesk.offers(tabID, in: store) {
+            sendNotice = nil
+            clearBox()
+            store.showPanel(.messages)
+            return true
         }
         // Overviews omux can draw from the agent's files, instead of the terminal's dialog.
         // Not for a session on another machine: the files that count are there, and the
@@ -1068,203 +1099,101 @@ struct TranscriptPanel: View {
            !(provider == .codex && ["/status", "/version", "/account"].contains(text)),
            AgentConfig.hasOverview(for: String(text.dropFirst())) {
             sendNotice = nil
-            ComposeDrafts.text[tabID] = ""
-            ComposeDrafts.version += 1
+            clearBox()
             showOverview(String(text.dropFirst()), project: projectDirectory)
-            return
+            return true
         }
-        if store.headquarters?.tab.id == tabID, provider == .codex || provider == .claude {
-            sendNotice = nil
-            store.hqDelivery.send(text, id: tabID, store: store, model: model) {
-                sent(text)
-                if advance && !text.hasPrefix("/") { store.advanceAfterSending(from: tabID) }
-                if Self.opensDialog(text, provider: provider) {
-                    TerminalPeek.shared.show(tabID, store: store, automatic: true)
-                }
-            }
-            return
-        }
+        if codexAsks(before: text) { return false }
         let runtime = store.runtime[tabID]
-        let agentRunning = runtime.map { !$0.exited && Self.takesInput($0) } ?? false
+        // The state is the last the agent reported: one that was killed never took it back, and
+        // its shell would run the message as a command.
+        let agentRunning = runtime.map { !$0.exited && Self.takesInput($0) } ?? false && (provider == .custom || !store.agentIsGone(tabID))
         // A dialog takes Return as its answer: a permission or a question card, or one Claude
         // Code draws on the screen. The prompt waits until it's answered.
-        if provider == .claude, !(runtime?.exited ?? true), !text.hasPrefix("/"),
-           runtime?.awaitsPermission == true || runtime?.statusState == .blocked || store.dialogOnScreen(tabID) {
-            held.append(text)
-            model.echo(text, queued: true)
+        if provider == .claude, agentRunning, runtime?.statusState == .blocked || store.dialogOnScreen(tabID) {
+            let full = Handoffs.joined(text, tabID, to: provider)
+            if !isCommand { model.echo(full, queued: true) }
             model.remember(text)
-            clearDraft()
-            sendNotice = "Held until the dialog is answered"
-            if runtime?.statusState != .blocked { releaseHeldWhenDialogGone() }
-            return
+            clearBox()
+            delivery.hold(.init(text: full, advance: advance && !isCommand), for: tabID, in: store)
+            return true
         }
-        if agentRunning || provider == .custom {
+        // Behind the ones that wait already, or that Claude Code is only just taking.
+        if provider == .claude, agentRunning {
             Timing.mark("send", tabID)
-            if store.sendText(text, to: tabID, submit: true) {
-                sent(text)
-                if advance && !text.hasPrefix("/") { store.advanceAfterSending(from: tabID) }
-                if Self.opensDialog(text, provider: provider) {
-                    // The command draws on the terminal, not in the transcript: show it.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { TerminalPeek.shared.show(tabID, store: store, automatic: true) }
-                }
-            } else { sendNotice = "The session isn't running. Press ▶ to start it." }
-            return
+            let full = Handoffs.joined(text, tabID, to: provider)
+            sent(text, as: full)
+            clearBox()
+            delivery.queue(.init(text: full, advance: advance && !isCommand), for: tabID, in: store)
+            return true
+        }
+        if agentRunning || provider == .custom, (delivery.starting[tabID] ?? []).isEmpty {
+            Timing.mark("send", tabID)
+            let full = Handoffs.joined(text, tabID, to: provider)
+            guard store.sendText(full, to: tabID, submit: true) else { sendNotice = "The session isn't running. Press ▶ to start it."; return false }
+            sent(text, as: full)
+            clearBox()
+            if advance && !isCommand { store.advanceAfterSending(from: tabID) }
+            if Self.opensDialog(text, provider: provider) {
+                // The command draws on the terminal, not in the transcript: show it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { TerminalPeek.shared.show(tabID, store: store, automatic: true) }
+            }
+            return true
         }
         // No agent yet, or a plain shell: start the agent the way ▶ does, then type the prompt.
         let agentName = isAgent ? provider.label : (UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? "Codex" : "Claude Code")
-        sendNotice = "Starting \(agentName)…"
+        if !delivery.isWaiting(tabID) { delivery.say("Starting \(agentName)…", tabID, lasts: true) }
+        let full = isAgent ? Handoffs.joined(text, tabID, to: provider) : text
         // The prompt leaves the box now and shows as sending. Left in the box while the agent
         // starts, it looked stuck, and Return again sent it a second time.
-        if isAgent { model.echo(text, queued: !starting.isEmpty) }
+        if isAgent, !isCommand { model.echo(full, queued: delivery.isWaiting(tabID)) }
         model.remember(text)
-        clearDraft()
-        startAndSend(text, agentName: agentName, echoed: isAgent, advance: advance && !text.hasPrefix("/"))
+        clearBox()
+        delivery.start(.init(text: full, echoed: isAgent, advance: advance && !isCommand), to: tabID, agent: agentName, in: store)
+        return true
     }
 
-    /// Starts the agent (a no-op while it's already starting) and types the prompt once its
-    /// input box is up. An agent that comes and went first is started again when Codex asked
-    /// for that after updating itself; otherwise the prompt stays for the user.
-    private func startAndSend(_ text: String, agentName: String, echoed: Bool, advance: Bool = false) {
-        starting.append((text, echoed, advance))
-        // A wait is already on; it sends this too, after what came before it.
-        guard starting.count == 1 else { return }
-        store.start(tabID)
-        Task { @MainActor in
-            defer { starting = [] }
-            // The agent never took the prompts: their echoes go, and the text comes back to the box.
-            @MainActor func giveBack() {
-                _ = model.takeUnsent()
-                ComposeDrafts.text[tabID] = starting.map(\.text).joined(separator: "\n\n")
-                ComposeDrafts.version += 1
-            }
-            var sawAgent = false
-            // How long Claude Code's own prompt box has been on screen without a status report.
-            var promptShown = 0
-            // Half-seconds with no agent in the shell and none on its way, and whether the
-            // start has been asked for a second time.
-            var idle = 0, retried = false
-            for _ in 0..<240 {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard let rt = store.runtime[tabID], !rt.exited else { continue }
-                if rt.statusState == .error { giveBack(); sendNotice = "Couldn't start: " + (rt.statusDetail ?? "see the terminal"); return }
-                // The prompt goes into the agent's input box, not a shell: Codex's TUI exits
-                // on its own after updating itself, and would take the text with it. Its box
-                // on the screen is the sure sign it's up. Claude Code reports its status as
-                // soon as it's ready; typed at before that, it has been seen to stop reporting.
-                if rt.provider == .codex, Store.showsChoice(store.screenLines(tabID)) {
-                    sawAgent = true
-                    sendNotice = "Codex asks something first. Answer it in the terminal; your message follows."
-                    continue
-                }
-                let composer = rt.provider == .codex && !store.isStarting(tabID) && store.composerVisible(tabID)
-                // A resumed Claude Code sometimes never reports: its prompt box, steady on the
-                // screen for five seconds, is then taken as the sign it is up.
-                let running = await store.findShellAgent(tabID)
-                if rt.provider != .codex, running, ClaudeScreen.showsPrompt(store.screenLines(tabID, count: 14)) { promptShown += 1 } else { promptShown = 0 }
-                if composer || promptShown >= 10 || (Self.takesInput(rt) && (rt.provider != .codex || rt.tuiReady)) {
-                    // A beat for the prompt to be ready for input.
-                    try? await Task.sleep(for: .seconds(1))
-                    for (index, queued) in starting.enumerated() {
-                        // The agent is busy with the first one: the next lands in its queue,
-                        // once it has settled into the turn (typed right away, it's dropped).
-                        if index > 0 {
-                            try? await Task.sleep(for: .seconds(2.5))
-                            // The last one still sits in the box: its Return was lost to the
-                            // TUI's start-up. Again, or the next would be typed onto it.
-                            if !store.inputDialogOpen(tabID), Store.inputHolds(Store.inputHead(of: starting[index - 1].text), in: store.screenLines(tabID)) {
-                                store.sendKeys("\r", to: tabID)
-                                try? await Task.sleep(for: .seconds(1))
-                            }
-                        }
-                        while store.inputDialogOpen(tabID) {
-                            guard !Task.isCancelled, store.runtime[tabID]?.exited == false else { return }
-                            try? await Task.sleep(for: .milliseconds(250))
-                        }
-                        guard store.sendText(queued.text, to: tabID, submit: true) else { continue }
-                        if queued.echoed { sendNotice = nil } else { sent(queued.text) }
-                        if queued.advance { store.advanceAfterSending(from: tabID) }
-                    }
-                    return
-                }
-                if running { sawAgent = true; continue }
-                // Nothing came up in the shell: the start was turned away, by a shell still
-                // busy with its own start-up. Asked once more, now that it has settled.
-                idle = sawAgent || store.isStarting(tabID) ? 0 : idle + 1
-                if idle == 6, !retried { retried = true; store.start(tabID); continue }
-                guard sawAgent, !store.isStarting(tabID) else { continue }
-                // The agent came and went. omux starts Codex again after its self-update;
-                // anything else is for the user to see in the terminal.
-                store.refreshBusyNow(tabID)
-                if store.isStarting(tabID) || store.shellRunsAgent(tabID) {
-                    sawAgent = false
-                    sendNotice = "\(agentName) updated itself; starting it again…"
-                    continue
-                }
-                giveBack()
-                sendNotice = "\(agentName) quit before taking the prompt. Its last words are in the terminal; the prompt is back in the box."
-                return
-            }
-            giveBack()
-            sendNotice = "The session didn't report ready. The prompt is back in the box; send it once the agent is at its prompt."
-        }
-    }
+    // What the box says when a message can't go yet, for as long as that is so.
+    private static let codexAsks = "Answer Codex first, then send your draft."
+    private static let geminiConnects = "Connect to Gemini, then send your draft."
 
-    /// Sends what was held behind a dialog, in order. One at a time with a pause between: pasted
-    /// together, they would land in the input box as one prompt, and Claude Code drops a second
-    /// prompt typed before it has settled into the turn the first one starts.
-    private func releaseHeld() {
-        guard !held.isEmpty else { return }
-        let texts = held; held = []
-        if sendNotice?.hasPrefix("Held") == true { sendNotice = nil }
-        Task { @MainActor in
-            for (index, text) in texts.enumerated() {
-                if index > 0 { try? await Task.sleep(for: .seconds(2.5)) }
-                _ = store.sendText(text, to: tabID, submit: true)
-            }
-        }
-    }
-
-    /// A dialog drawn on the screen leaves no status change to wait for: watch the screen.
-    private func releaseHeldWhenDialogGone() {
-        Task { @MainActor in
-            for _ in 0..<240 {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !held.isEmpty else { return }
-                if store.dialogOnScreen(tabID) || store.runtime[tabID]?.statusState == .blocked { continue }
-                // A beat: after a model switch Claude Code re-reads its history first.
-                try? await Task.sleep(for: .milliseconds(800))
-                releaseHeld()
-                return
-            }
-        }
+    /// Shows the list Codex has open in its terminal, which would take the Return typed after `text`.
+    private func codexAsks(before text: String) -> Bool {
+        guard store.meetsCodexMenu(text, tabID) else { return false }
+        sendNotice = Store.codexAsks
+        TerminalPeek.shared.show(tabID, store: store, automatic: true)
+        return true
     }
 
     /// Slash commands that open a dialog or print on the screen rather than into the conversation.
     /// Commands with an argument that just set something, and custom commands and skills, stay in chat.
     static func opensDialog(_ text: String, provider: SessionProvider) -> Bool {
-        guard text.hasPrefix("/") else { return false }
+        guard TranscriptParser.isCommand(text) else { return false }
         let words = text.split(whereSeparator: \.isWhitespace)
         let command = words.first.map { String($0.dropFirst()) } ?? ""
         let hasArgument = words.count > 1
         if provider == .codex { return true }
-        let inChat: Set<String> = ["compact", "clear", "init", "review", "pr-comments", "plan"]
+        let inChat: Set<String> = ["compact", "clear", "init", "review", "plan"]
         let setWithArgument: Set<String> = ["model", "effort", "add-dir"]
         if inChat.contains(command) { return false }
         if setWithArgument.contains(command) { return !hasArgument }
-        let builtIn: Set<String> = ["mcp", "config", "permissions", "plugins", "plugin", "skills", "hooks", "agents", "memory", "doctor",
-                                    "resume", "rewind", "help", "login", "logout", "status", "usage", "context", "cost", "vim",
+        let builtIn: Set<String> = ["mcp", "config", "permissions", "plugins", "plugin", "skills", "hooks", "agents", "memory",
+                                    "resume", "rewind", "help", "login", "logout", "status", "usage", "context", "cost", "stats",
                                     "terminal-setup", "statusline", "bug", "release-notes", "upgrade", "export", "privacy-settings",
                                     "settings", "theme", "keybindings", "ide", "install-github-app", "install-slack-app", "model", "effort",
-                                    "output-style", "tasks", "todos", "feedback"]
+                                    "output-style", "tasks", "feedback", "btw", "diff", "copy", "sandbox", "chrome", "workflows"]
         // A custom command or skill replies in the conversation; anything else built in draws on screen.
         return builtIn.contains(command)
     }
 
-    private func sent(_ text: String) {
+    /// Puts a message back in the box, ahead of anything written since.
+    private func giveBack(_ text: String) { ComposeDrafts.giveBack(Handoffs.returned(text, tabID), to: tabID) }
+
+    /// `full` is what went out, with what the agent had to hear before it.
+    private func sent(_ text: String, as full: String) {
         sendNotice = nil
-        if isAgent, !text.hasPrefix("/") { model.echo(text, queued: store.runtime[tabID]?.statusState == .working) }
+        if isAgent, !TranscriptParser.isCommand(text) { model.echo(full, queued: store.runtime[tabID]?.statusState == .working) }
         model.remember(text)
-        clearDraft()
     }
 
     /// The message is out, or waiting its turn with its text already taken: the box empties,
@@ -1285,11 +1214,12 @@ struct TranscriptStandIn: View {
     let blocks: [ChatBlock]
     let notice: String?
     var loading = false
+    /// The chat puts the agent's steps away.
+    var steps = true
 
     var body: some View {
-        let tail = Array(blocks.suffix(14))
+        let tail = Array(blocks.filter { steps || $0.kind != .tools }.suffix(14))
         VStack(alignment: .leading, spacing: 14) {
-            Spacer(minLength: 0)
             if loading, tail.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -1303,7 +1233,7 @@ struct TranscriptStandIn: View {
                 switch block.kind {
                 case .user:
                     HStack { Spacer(minLength: 48); Text(Self.clip(block.text, 400)).font(.system(size: 13)).padding(.horizontal, 13).padding(.vertical, 9)
-                        .background(Color.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12)) }
+                        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16)) }
                 case .assistant:
                     Text(Self.clip(block.text, 1200)).font(.system(size: 13)).lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading)
                 case .tools:
@@ -1311,25 +1241,27 @@ struct TranscriptStandIn: View {
                         ForEach(block.tools.suffix(6)) { row in
                             HStack(spacing: 10) {
                                 Text(row.name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
-                                Text(row.detail).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                Text(row.title ?? row.detail).font(.system(size: 11, design: row.title == nil ? .monospaced : .default)).lineLimit(1).truncationMode(.middle)
                                 Spacer()
                                 Text(row.result ?? "Running").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .padding(.horizontal, 12).frame(height: 30)
                         }
                     }
-                    .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.09)))
+                    .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.09)))
                 case .note:
-                    Text(block.text).font(.system(size: 10.5)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    Text(block.text).font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                 default:
                     EmptyView()
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        // Longer than the pane, it shows its end, as the page does.
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottomLeading)
         .clipped()
     }
 
@@ -1338,22 +1270,26 @@ struct TranscriptStandIn: View {
     }
 }
 
-/// What a session runs on and how full its context is, in one line: the model, a meter of the
-/// context against its window, and the way to the terminal underneath.
+/// What a session runs on and how full its context is, in one line: the model, and a meter of
+/// the context against its window.
 struct SessionReadout: View {
-    @EnvironmentObject var store: Store
-    @ObservedObject private var peek = TerminalPeek.shared
-    let tabID: UUID
     @ObservedObject var model: SessionTranscript
-    var terminal = true
+    /// Only how full the context is.
+    let brief: Bool
+    @ObservedObject private var hooks: ClaudeLink
+
+    init(tabID: UUID, model: SessionTranscript, brief: Bool = false) {
+        self.model = model; self.brief = brief
+        hooks = ClaudeHooks.shared.link(tabID)
+    }
 
     var body: some View {
         HStack(spacing: 9) {
-            if let name = model.lastModel {
+            if !brief, let name = model.lastModel {
                 Text(TranscriptPanel.shortModel(name)).foregroundStyle(.secondary).lineLimit(1)
             }
             if let used = model.lastContext {
-                let window = TranscriptPanel.contextWindow(model: model.lastModel, provider: model.provider, used: used)
+                let window = TranscriptPanel.contextWindow(model: model.lastModel, provider: model.provider, used: used, reported: reported)
                 HStack(spacing: 5) {
                     if let window {
                         let share = min(1, Double(used) / Double(window))
@@ -1364,33 +1300,25 @@ struct SessionReadout: View {
                         }
                         .frame(width: 34, height: 3)
                     }
-                    Text(window.map { "\(TranscriptPanel.tokens(used)) of \(TranscriptPanel.tokens($0))" } ?? "\(TranscriptPanel.tokens(used)) context")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        Text(window.map { "\(TranscriptPanel.tokens(used)) of \(TranscriptPanel.tokens($0))" } ?? "\(TranscriptPanel.tokens(used)) context")
+                        Text(TranscriptPanel.tokens(used))
+                    }
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 }
                 .help(help(used: used, window: window))
-            }
-            if terminal {
-                // An eye, not a terminal: this looks behind the session, it doesn't open a shell.
-                // One button both ways: filled and lit while the terminal is what shows.
-                let peeking = peek.tabs.contains(tabID)
-                Button { if peeking { peek.hide(tabID) } else { peek.show(tabID, store: store) } } label: {
-                    Image(systemName: peeking ? "eye.fill" : "eye")
-                }
-                .buttonStyle(IconButtonStyle())
-                .foregroundStyle(peeking ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .background(.primary.opacity(peeking ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .help(peeking ? "Back to the conversation (⌥⌘P)" : "Show this session's terminal (⌥⌘P): for dialogs like /config, or to see the raw screen")
             }
         }
         .font(.system(size: 10))
         .lineLimit(1)
     }
 
+    private var reported: Int? { model.provider == .claude ? hooks.window : model.contextWindow }
+
     private func help(used: Int, window: Int?) -> String {
         var text = "\(used.formatted()) tokens in the context of the latest reply"
-        if let window { text += ", of the \(TranscriptPanel.tokens(window)) this model is assumed to hold (\(Int((Double(used) / Double(window) * 100).rounded()))%)" }
+        if let window { text += ", of the \(TranscriptPanel.tokens(window)) \(reported == nil ? "this model is assumed to hold" : "this session holds") (\(Int((Double(used) / Double(window) * 100).rounded()))%)" }
         text += "."
         if model.totalOut > 0 { text += " \(model.totalOut.formatted()) tokens written this session." }
         return text

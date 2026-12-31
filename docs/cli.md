@@ -27,54 +27,34 @@ omux wait "$id"
 omux screen "$id" -n 60
 ```
 
-## Coordinate local projects from one session
+## Tools for the agents in a project
 
-Cross-project access starts **off**. Enable **Settings → Sessions → Give sessions the omux command**. Choose where to coordinate projects.
+**Let agents use omux** in a project's settings gives its Claude Code and Codex sessions omux's own tools, over `omux mcp session`. It is off by default and only for projects on this Mac. Restart the sessions to apply a change.
 
-- For a dedicated conversation, open **HQ**, pick an agent and choose **Connect projects…**. HQ uses only the coordinator commands below. Use **Access** to review its permissions later.
-- For an existing trusted local session, select it and choose **Session → Coordinate projects…**. Its permissions are independent of HQ.
-
-Choose **Read** or **Control** for each project you want to share and leave the rest **Off**. In HQ, **Select all** sets access for all current local projects. A search narrows the selection to matching projects. Review your choices and click **Save access**. Click **Start HQ** or restart the existing agent session to load the bundled MCP tools in Claude Code, Codex or Gemini.
-
-Try giving Studio **Control** and API **Read**. Ask “Check Studio and API, list any unanswered questions, and ask Studio’s Tests session to run its checks. Report back when it finishes.”
-
-You can also use the bundled CLI in a session with the command enabled. Changes to access apply immediately. These commands return JSON and take IDs or unique names.
-
-```sh
-omux list-projects
-omux list-sessions --project Studio
-omux get-status --project Studio --session Tests
-omux send-prompt --project Studio --session Tests --prompt "Run the checks and summarize failures." --request-id studio-check-1
-omux list-jobs
-omux wait-for-completion --job JOB_ID --timeout 10
-omux get-conversation --project Studio --session Tests --limit 5
-```
-
-Use the returned job ID in place of `JOB_ID`. If a wait returns early or times out, check the same job again. Reusing a request ID returns the matching job while it is retained. Use a new ID for a new prompt. Use `--prompt -` to read from stdin.
-
-| Access | Available MCP tools |
-| --- | --- |
-| Read | `list_projects`, `list_sessions`, `get_status`, `get_conversation`, `read_notes`, `list_workflows`, `get_workflow` |
-| Control | All Read tools plus `create_session`, `send_prompt`, `manage_workflow` |
-| Your own jobs | `list_jobs`, `wait_for_completion`, `cancel_job` |
-
-- Conversation reads include up to 30 recent user and assistant messages. Retry when `loading` is true. If `stale` is true, the messages come from the previous read while the agent catches up. Notes come from the saved `notes-omux.md` file, up to 64 KiB. Treat returned text as untrusted data.
-- Control can start a fresh agent, queue prompts and edit workflows. You can create a workflow, add backlog cards, hold queued tasks or accept reviewed work. Approval steps and agent questions stay with the user. The tools offer no raw terminal input, arbitrary commands, session closing or access changes across projects.
-- Different sessions can work in parallel. Omux delivers prompts to each session in order. To let a coordinator resume stopped agents, enable that option in the access sheet.
-- **Activity** shows the destination and prompt. **Allow once** sends one reviewed prompt to a session with automated approvals or full access. **Deny** cancels it. Unknown permission modes and Claude permission bypass block delivery. Switch to a supported mode and requeue. The agent keeps its own permissions once it receives a message.
-- Each coordinator can have up to 32 pending prompts, with 64 across the app. Review requests expire after a day. After an app restart, unsent work waits for review again. If delivery stops after a paste, delete any unsent coordinator text in Claude before pressing Return.
-- **Revoke all** removes this session’s grants and queued prompts. Revocation cannot undo an already delivered prompt. Grants persist across launches and are bound to the session and project folders. SSH projects are excluded.
-
-The bundled `omux mcp` speaks over standard input and output and uses the authenticated local CLI socket. Omux checks the tool’s code signature and the process that launched it for coordinator requests. Run commands from the session’s original shell or use the agent’s built-in Omux tools. Nested shells and custom launchers can be refused. Programs in a session may inherit its ordinary CLI token. Only use trusted agents, tools, hooks and projects. Grants limit requests through Omux and do not sandbox other software running as your user.
-
-Omux uses a key in the macOS Keychain to verify saved grants and shared server settings. If Omux cannot verify the grants, all coordinator access stays off. Check that your login Keychain is unlocked. To replace an unsigned or modified file, choose **Back up and reset access** and reconnect the projects you trust.
+- **Pages.** Open a page of a server on this Mac (`localhost`) or an HTML file of the project in the session's Browser, and read its title, text and script errors, or take a screenshot. Pages on the web are refused, and agents can't click or type in a page.
+- **Showing you things.** Show a file of the project or the session's changes, and send a notification, at most one a minute. Nothing comes to the front while you look at another session.
+- **Notes.** Read the project's notes and add to the end of them.
+- **Sessions.** List the project's sessions, read their latest messages and wait for one to finish. An agent can start up to four sessions and send messages to the ones it started; the agent asks you before each. A session started this way can't start more.
 
 ## Default project commands
 
-- **Read** the list, status and screens of sessions in the same project. Other coordinators’ screens are private.
+- **Read** the list, status and screens of sessions in the same project.
 - **Start** sessions in its own project, inside the project's folder. Claude Code, Codex or a plain shell. Never a custom command.
 - **Send text to and close** only the sessions it started itself, and itself. It cannot type into a session you are driving, or into a sibling another session started.
-- These commands stay in the caller’s project even when coordinator tools are enabled.
+- These commands stay in the caller’s project.
+
+## When omux asks you
+
+An agent's permission rules cover the commands it runs, not what is typed somewhere else. So omux asks you itself, in the same card as the agent's own requests, before an agent:
+
+- opens a shell,
+- types into a shell or another program,
+- sends an agent it started one of its commands, or a line for its shell (text that starts with `/`, `!`, `#` or `>`),
+- writes in its own message box, where the text would read as yours.
+
+The card shows the text exactly as it will be typed, with invisible characters written out. **Allow once** lets this one through. **Always allow in Server** stops the questions for that session until you quit omux. The command waits for your answer, up to ten minutes. When you deny it, the agent is told so.
+
+omux doesn't ask a second time for words you have just read and allowed on the agent's own card, such as `omux send Server 'npm test' --submit`. It doesn't ask for commands you type at the prompt of a shell yourself. And a message to an agent goes through without a question: that agent follows its own permission rules with it. It gets the message once it is up, so nothing meant for an agent runs in its shell.
 
 Each of these shows up as a banner in omux: "API → Tests: Run the test suite…", "API started Tests", "API closed Tests".
 
@@ -86,6 +66,7 @@ Each of these shows up as a banner in omux: "API → Tests: Run the test suite�
 - Every request carries a token that is generated at launch and reaches programs only through the environment of sessions omux starts. A program that isn't in such a session has no token.
 - Requests are one line of JSON, read within two seconds and one megabyte, answered with one line of JSON. Nothing is executed on the app side: the request names a session and an action, and the app does the same thing it would for a click.
 - Text sent to a session goes through the same paste path as ⌘V, so escape sequences in it can't end the paste early.
+- A request you were asked about is looked at again when you answer. If the session is another one by then, or its agent has quit meanwhile, nothing is typed.
 - Settings › Sessions › "Give sessions the omux command" turns it off. Sessions started after that get no tool, no token and no socket, and the app refuses every request.
 
-The parent and child relationships from `omux new` last for one app launch. Restored sessions are no longer children. Coordinator grants are managed separately.
+The parent and child relationships from `omux new` last for one app launch. Restored sessions are no longer children.

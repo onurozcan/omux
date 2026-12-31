@@ -1,104 +1,94 @@
 import SwiftUI
 
 struct WorkspaceLinkStyle: ButtonStyle {
-    let selected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        Row(configuration: configuration, selected: selected)
-    }
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
 
     private struct Row: View {
         let configuration: ButtonStyle.Configuration
-        let selected: Bool
         @State private var hovering = false
         var body: some View {
             configuration.label
-                .background(selected ? WorkspaceStyle.selected : hovering ? WorkspaceStyle.hover : .clear,
-                            in: RoundedRectangle(cornerRadius: 8))
+                .background(hovering ? WorkspaceStyle.hover : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .opacity(configuration.isPressed ? 0.7 : 1)
                 .onHover { hovering = $0 }
         }
     }
 }
 
+/// Opens the list that finds any session.
+struct QuickSwitchButton: View {
+    var body: some View {
+        Button { Sheets.shared.quickSwitcher = true } label: {
+            HStack(spacing: 7) { Image(systemName: "magnifyingglass"); Text("⌘K") }
+                .font(.system(size: 12, weight: .medium)).padding(.horizontal, 8).frame(height: 26)
+                .background(WorkspaceStyle.well, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WorkspaceStyle.hairline))
+        }.buttonStyle(.plain).help("Quick switch (⌘K)").accessibilityLabel("Quick switch")
+    }
+}
+
 struct SidebarControls: View {
-    @EnvironmentObject private var store: Store
     @AppStorage(Prefs.showSidebar) private var shown = true
 
     var body: some View {
         HStack(spacing: 9) {
-            if shown {
-                Button { store.showQuickSwitcher = true } label: {
-                    HStack(spacing: 7) { Image(systemName: "magnifyingglass"); Text("⌘K") }
-                        .font(.system(size: 11.5, weight: .medium)).padding(.horizontal, 8).frame(height: 26)
-                        .background(WorkspaceStyle.well, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(WorkspaceStyle.hairline))
-                }.buttonStyle(.plain).help("Quick switch (⌘K)")
-            }
+            if shown { QuickSwitchButton() }
             Button {
                 RailState.shared.open = false
                 withAnimation(.easeInOut(duration: 0.18)) { shown.toggle() }
             } label: {
-                Image(systemName: "sidebar.leading").font(.system(size: 14))
+                Image(systemName: "sidebar.leading").font(.system(size: 13))
             }.buttonStyle(IconButtonStyle(size: 28))
                 .help(shown ? "Hide sidebar (⌃⌘S)" : "Show sidebar (⌃⌘S)")
         }.foregroundStyle(WorkspaceStyle.muted)
     }
 }
 
-/// Global destinations stay in place while the projects scroll, even with the session list hidden.
+/// The projects, at the window's edge. They stay there with the session list hidden.
 struct WorkspaceRail: View {
     @EnvironmentObject private var store: Store
-    @ObservedObject private var home = HomeState.shared
     @ObservedObject private var rail = RailState.shared
-    @AppStorage(Prefs.homeEnabled) private var enabled = true
-    @AppStorage(Prefs.sidebarLayout) private var layout = "rail"
+    @ObservedObject private var home = HomeState.shared
     @AppStorage(Prefs.showSidebar) private var sidebar = true
     @AppStorage("railShowNames") private var names = false
     @State private var hovering = false
 
     static let namedWidth: CGFloat = 166
-    private var persistent: Bool { names && sidebar && layout == "rail" }
+    private var persistent: Bool { names && sidebar }
     private var wide: Bool { persistent || rail.open }
 
     var body: some View {
-        let project = store.workspaceGroup
+        // At Home it is every project's turn.
+        let project = home.shown ? nil : store.selectedGroup
         VStack(spacing: 0) {
-            VStack(spacing: 4) {
-                if enabled { link(.workspace) }
-                link(.inbox)
-                link(.hq)
-            }.padding(.top, 10).padding(.bottom, 9)
-            WorkspaceStyle.hairline.frame(height: 1).padding(.horizontal, 11)
-            if layout == "rail" || !sidebar {
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 5) {
-                            WorkspaceProjects(shownID: project?.id, named: wide)
-                            Button { store.openFolderPanel() } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus").font(.system(size: 13))
-                                        .frame(width: 27, height: 27)
-                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(WorkspaceStyle.stroke,
-                                                                                        style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                                        .frame(width: 41)
-                                    if wide { Text("Open folder…"); Spacer(minLength: 0) }
-                                }.frame(height: 38).contentShape(Rectangle())
-                            }.foregroundStyle(WorkspaceStyle.muted).buttonStyle(WorkspaceLinkStyle(selected: false))
-                                .help("Open folder as a project (⌘O)")
-                                .contextMenu {
-                                    Button("Open Folder as Project…") { store.openFolderPanel() }
-                                    Button("New Project…") { store.newGroup() }
-                                    Button("New Remote Project…") { store.showRemoteProject = true }
-                                }
-                        }.padding(.vertical, 8)
-                    }.onChange(of: project?.id, initial: true) { _, id in
-                        if let id { proxy.scrollTo(id) }
-                    }
+            HomeButton(named: wide).padding(8)
+            WorkspaceStyle.hairline.frame(height: 1).padding(.horizontal, 8)
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 5) {
+                        WorkspaceProjects(shownID: project?.id, named: wide)
+                        Button { store.openFolderPanel() } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "plus").font(.system(size: 13))
+                                    .frame(width: 27, height: 27)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(WorkspaceStyle.stroke,
+                                                                                    style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                                    .frame(width: 41)
+                                if wide { Text("Open folder…"); Spacer(minLength: 0) }
+                            }.frame(height: 38).contentShape(Rectangle())
+                        }.foregroundStyle(WorkspaceStyle.muted).buttonStyle(WorkspaceLinkStyle())
+                            .help("Open folder as a project (⌘O)")
+                            .contextMenu {
+                                Button("Open Folder…") { store.openFolderPanel() }
+                                Button("New Project…") { store.newGroup() }
+                                Button("New Remote Project…") { Sheets.shared.remoteProject = true }
+                            }
+                    }.padding(8)
+                }.onChange(of: project?.id, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
-            } else { Spacer(minLength: 0) }
+            }
         }
-        .padding(.horizontal, 8)
         .frame(width: rail.open ? 206 : persistent ? Self.namedWidth : WorkspaceStyle.railWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(WorkspaceStyle.navigation)
@@ -117,86 +107,103 @@ struct WorkspaceRail: View {
         .onChange(of: persistent) { rail.open = false }
         .onDisappear { if rail.open { rail.open = false } }
     }
+}
 
-    private func link(_ page: WorkspacePage) -> some View {
-        let selected = home.shown && (home.page == page || (page == .workspace && home.page == .agents)) && !store.showStats
-        return Button { store.browse(page) } label: {
-            HStack(spacing: 8) {
-                Image(systemName: page.icon).font(.system(size: 16, weight: selected ? .medium : .regular))
-                    .frame(width: 41, height: 36)
-                    .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
-                if wide {
-                    Text(page.title).font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(WorkspaceStyle.text)
+/// The house over the projects, with how many sessions wait for the user.
+struct HomeButton: View {
+    @EnvironmentObject private var store: Store
+    @ObservedObject private var home = HomeState.shared
+    @ObservedObject private var settings = WorkspaceSettings.shared
+    let named: Bool
+
+    var body: some View {
+        let waiting = store.allTabs.filter { store.runtime[$0.tab.id]?.needsDecision == true && !settings.layout.archived.contains($0.tab.id) }.count
+        let says = waiting == 0 ? nil : waiting == 1 ? "1 needs you" : "\(waiting) need you"
+        Button { home.open(in: store) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "house").font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(home.shown ? WorkspaceStyle.ink : WorkspaceStyle.muted)
+                    .frame(width: 41, height: 38)
+                    .background(WorkspaceStyle.accent.opacity(home.shown ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(alignment: .topTrailing) {
+                        if waiting > 0 {
+                            Text("\(waiting)").font(.system(size: 9, weight: .bold)).monospacedDigit().foregroundStyle(Color.black)
+                                .padding(.horizontal, 4).frame(minWidth: 15, minHeight: 15)
+                                .background(Palette.needs, in: Capsule())
+                        }
+                    }
+                if named {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Home").font(.system(size: 13, weight: .medium)).foregroundStyle(WorkspaceStyle.ink)
+                        if let says { Text(says).font(.system(size: 11)).foregroundStyle(WorkspaceStyle.muted) }
+                    }.lineLimit(1)
                     Spacer(minLength: 0)
                 }
             }
-            .overlay(alignment: .trailing) {
-                if page == .inbox { RailInboxCount().offset(x: wide ? -8 : 1, y: wide ? 0 : -9) }
+            .overlay(alignment: .leading) {
+                if home.shown { Capsule().fill(WorkspaceStyle.mint).frame(width: 3, height: 25).offset(x: -8) }
             }.contentShape(Rectangle())
-        }.buttonStyle(WorkspaceLinkStyle(selected: selected))
-            .accessibilityLabel(page.title).accessibilityAddTraits(selected ? .isSelected : [])
-            .help(page.title + " · All projects")
-    }
-}
-
-private struct RailInboxCount: View {
-    @EnvironmentObject private var store: Store
-    @ObservedObject private var hub = FlowHub.shared
-    var body: some View {
-        let count = store.runtime.values.lazy.filter(\.needsDecision).count
-            + hub.flows.reduce(0) { $0 + $1.steps.lazy.filter { $0.phase.needsDecision }.count }
-        if count > 0 {
-            Text(count > 99 ? "99+" : "\(count)").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16).foregroundStyle(WorkspaceStyle.amber)
-                .background(WorkspaceStyle.amber.opacity(0.17), in: Capsule())
-                .background(WorkspaceStyle.navigation, in: Capsule())
         }
+        .buttonStyle(WorkspaceLinkStyle())
+        .help("Home: all sessions at once, tasks and notes (⇧⌘H)")
+        .accessibilityLabel("Home").accessibilityValue(says ?? "").accessibilityAddTraits(home.shown ? .isSelected : [])
     }
 }
 
 struct WorkspaceFooter: View {
-    @EnvironmentObject private var store: Store
     let theme: Theme
     var compact = false
+    /// Not in a strip that is wide enough for the buttons only.
+    var named = true
     @AppStorage(Prefs.theme) private var manual = Theme.black.rawValue
     @AppStorage(Prefs.followSystemAppearance) private var system = false
     @AppStorage(Prefs.darkTheme) private var dark = Theme.black.rawValue
     @AppStorage(Prefs.lightTheme) private var light = Theme.light.rawValue
 
     var body: some View {
-        HStack(spacing: 5) {
-            Menu {
-                Button("Open Recent Conversation…") { store.showRecentSessions = true }
-                Button("Statistics") { store.showStats.toggle() }
-                Divider()
-                Button(theme.isLight ? "Use Dark Appearance" : "Use Light Appearance") { toggleTheme() }
-                Toggle("Match System Appearance", isOn: $system)
-                SettingsLink { Text("Settings…") }
-            } label: {
-                HStack(spacing: 9) {
-                    Text(WorkspaceStyle.initials).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(RadialGradient(colors: [.mint, Color(red: 0.21, green: 0.49, blue: 0.49), .indigo],
-                                                   center: .topTrailing, startRadius: 0, endRadius: 35), in: Circle())
-                    if !compact { Text(WorkspaceStyle.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1) }
-                }
-            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: compact, vertical: true)
-                .help("Settings, appearance, statistics and recent conversations")
-            if !compact {
-                Spacer(minLength: 0)
-                UpdateAvailableButton()
-                UsageView(onRail: true)
-                Button(action: toggleTheme) {
-                    Image(systemName: theme.isLight ? "moon" : "sun.max").font(.system(size: 14))
-                }.buttonStyle(IconButtonStyle(size: 27)).foregroundStyle(WorkspaceStyle.muted)
-                    .help(theme.isLight ? "Use dark appearance" : "Use light appearance")
+        Group {
+            if compact {
+                VStack(spacing: 4) {
+                    UpdateAvailableButton()
+                    UsageView()
+                    menu
+                }.padding(.vertical, 11)
+            } else {
+                HStack(spacing: 5) {
+                    menu
+                    Spacer(minLength: 0)
+                    UpdateAvailableButton()
+                    UsageView()
+                    Button(action: toggleTheme) {
+                        Image(systemName: theme.isLight ? "moon" : "sun.max").font(.system(size: 13))
+                    }.buttonStyle(IconButtonStyle(size: 27)).foregroundStyle(WorkspaceStyle.muted)
+                        .named(theme.isLight ? "Use dark appearance" : "Use light appearance")
+                }.padding(.horizontal, 6).frame(height: 54)
             }
         }
         .foregroundStyle(WorkspaceStyle.ink)
-        .padding(.horizontal, compact ? 0 : 6).frame(maxWidth: .infinity).frame(height: 54)
+        .frame(maxWidth: .infinity)
         .overlay(alignment: .top) { WorkspaceStyle.hairline.frame(height: 1) }
         .padding(.horizontal, 10).background(WorkspaceStyle.navigation)
+    }
+
+    private var menu: some View {
+        Menu {
+            Button("Open Recent Conversation…") { Sheets.shared.recentSessions = true }
+            Divider()
+            Button(theme.isLight ? "Use Dark Appearance" : "Use Light Appearance") { toggleTheme() }
+            Toggle("Match System Appearance", isOn: $system)
+            SettingsLink { Text("Settings…") }
+        } label: {
+            HStack(spacing: 9) {
+                Text(WorkspaceStyle.initials).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(RadialGradient(colors: [.mint, Color(red: 0.21, green: 0.49, blue: 0.49), .indigo],
+                                               center: .topTrailing, startRadius: 0, endRadius: 35), in: Circle())
+                if named, !compact { Text(WorkspaceStyle.name).font(.system(size: 13, weight: .medium)).lineLimit(1) }
+            }
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: compact, vertical: true)
+            .help("Settings, appearance and recent conversations")
     }
 
     private func toggleTheme() {
@@ -212,36 +219,38 @@ private struct WorkspaceProjects: View {
     let shownID: UUID?
     let named: Bool
     @State private var destination: UUID?
+    @State private var hovered: UUID?
 
     var body: some View {
-        let groups = settings.layout.arranged(store.groups)
-        let divider = groups.first?.pinned == true ? groups.first(where: { !$0.pinned })?.id : nil
+        // Pinned, then what is being worked on, then the rest, quieter. Within each the order holds.
+        let (busy, idle) = store.stripProjects
+        let groups = busy + idle
+        let dividers = [groups.first?.pinned == true ? groups.first(where: { !$0.pinned })?.id : nil, busy.isEmpty ? nil : idle.first?.id]
         ForEach(groups) { group in
-            if group.id == divider { WorkspaceStyle.hairline.frame(height: 1).padding(.vertical, 3) }
+            if dividers.contains(group.id) { WorkspaceStyle.hairline.frame(height: 1).padding(.vertical, 3) }
             HStack(spacing: 3) {
                 let active = group.id == shownID
+                let resting = !active && !named && hovered != group.id && idle.contains { $0.id == group.id }
                 Button { store.switchProject(group) } label: {
                     HStack(spacing: 6) {
-                        let sessions = group.tabs.compactMap { store.runtime[$0.id] }
-                        let waiting = sessions.lazy.filter(\.needsDecision).count
-                        let working = sessions.lazy.filter { $0.statusState == .working }.count
+                        let now = SessionCounts(group.tabs.compactMap { store.runtime[$0.id] }).first
                         WorkspaceProjectIcon(group: group)
+                            .saturation(resting ? 0.35 : 1).opacity(resting ? 0.5 : 1)
                             .overlay(alignment: .bottomTrailing) {
-                                if waiting + working > 0 {
-                                    Circle().fill(waiting > 0 ? WorkspaceStyle.amber : WorkspaceStyle.mint)
+                                if let now {
+                                    Circle().fill(now.color)
                                         .frame(width: 9, height: 9)
                                         .overlay(Circle().stroke(WorkspaceStyle.navigation, lineWidth: 2))
                                         .offset(x: 2, y: 2)
                                 }
                             }
                             .frame(width: 41, height: 38)
-                            .background(WorkspaceStyle.accent.opacity(active ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
+                            .background(WorkspaceStyle.accent.opacity(active ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
                         if named {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(group.name).font(.system(size: 12.5, weight: .medium)).foregroundStyle(WorkspaceStyle.ink)
-                                Text(waiting > 0 ? "\(waiting) waiting" : working > 0 ? "\(working) active" :
-                                     "\(group.tabs.count) session\(group.tabs.count == 1 ? "" : "s")")
-                                    .font(.system(size: 10.5)).foregroundStyle(WorkspaceStyle.muted)
+                                Text(group.name).font(.system(size: 13, weight: .medium)).foregroundStyle(WorkspaceStyle.ink)
+                                Text(now?.text ?? "\(group.tabs.count) session\(group.tabs.count == 1 ? "" : "s")")
+                                    .font(.system(size: 11)).foregroundStyle(WorkspaceStyle.muted)
                             }.lineLimit(1)
                             Spacer(minLength: 0)
                         }
@@ -250,8 +259,12 @@ private struct WorkspaceProjects: View {
                         if active { Capsule().fill(WorkspaceStyle.mint).frame(width: 3, height: 25).offset(x: -8) }
                     }.contentShape(Rectangle())
                 }
-                .buttonStyle(WorkspaceLinkStyle(selected: false))
+                .buttonStyle(WorkspaceLinkStyle())
+                .onHover { over in
+                    if over { hovered = group.id } else if hovered == group.id { hovered = nil }
+                }
                 .help(group.name).accessibilityLabel(group.name).accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityValue(SessionCounts(group.tabs.compactMap { store.runtime[$0.id] }).first?.text ?? "")
                 if named {
                     Button { store.pin(group.id, !group.pinned) } label: {
                         Image(systemName: group.pinned ? "pin.fill" : "pin")
@@ -259,7 +272,7 @@ private struct WorkspaceProjects: View {
                     }.buttonStyle(IconButtonStyle(size: 17)).help(group.pinned ? "Unpin" : "Pin to top")
                 }
             }
-            .overlay { if destination == group.id { RoundedRectangle(cornerRadius: 9).stroke(Color.mint, lineWidth: 2) } }
+            .overlay { if destination == group.id { RoundedRectangle(cornerRadius: 8).stroke(Color.mint, lineWidth: 2) } }
             .id(group.id)
             .contextMenu {
                 GroupMenu(group: group)
@@ -271,18 +284,33 @@ private struct WorkspaceProjects: View {
                     Button("Use automatic project order") { settings.layout.order = [] }
                 }
             }
-            .draggable("omux-project:" + group.id.uuidString)
-            .dropDestination(for: String.self) { items, _ in
-                guard let value = items.first, value.hasPrefix("omux-project:"),
-                      let id = UUID(uuidString: String(value.dropFirst("omux-project:".count))),
-                      id != group.id, groups.contains(where: { $0.id == id }) else { return false }
-                store.moveGroup(id, onto: group.id)
-                destination = nil
-                return true
-            } isTargeted: { over in
-                if over { destination = group.id }
-                else if destination == group.id { destination = nil }
-            }
+            .draggable(Store.projectDrag + group.id.uuidString)
+            .onDrop(of: [.plainText], delegate: ProjectDropDelegate(target: group.id, destination: $destination, store: store))
         }
+    }
+}
+
+/// Lights up a project of the strip under what can be dropped on it, and takes it.
+private struct ProjectDropDelegate: DropDelegate {
+    let target: UUID
+    @Binding var destination: UUID?
+    let store: Store
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.plainText]) && info.text.map { store.stripDrop($0, on: target) != nil } ?? true
+    }
+
+    func dropEntered(info: DropInfo) { destination = target }
+
+    /// The session list lets its rows be moved only, and refuses the copy SwiftUI proposes by itself.
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        info.text.flatMap(UUID.init(uuidString:)).map { _ in DropProposal(operation: .move) }
+    }
+
+    func dropExited(info: DropInfo) { if destination == target { destination = nil } }
+
+    func performDrop(info: DropInfo) -> Bool {
+        destination = nil
+        return info.take { store.stripDrop($0, on: target)?() }
     }
 }

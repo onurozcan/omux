@@ -33,14 +33,22 @@ final class CodexConnectionTests: XCTestCase {
             let item = params?["item"] as? [String: Any]
             liveBytes = (item?["result"] as? String)?.utf8.count ?? 0
         }
-        let legacy = try await connection.transcriptItems(threadID: "legacy")
+        let legacy = try await connection.transcriptPage(threadID: "legacy").items
         XCTAssertEqual(legacy.compactMap { $0["id"] as? String }, ["art", "message"])
         XCTAssertEqual(legacy.last?["text"] as? String, "Ready")
         _ = try await connection.request("test/liveImage")
         XCTAssertEqual(liveBytes, 4 * 1024 * 1024)
-        let recent = try await connection.transcriptItems(threadID: "current")
+        let recent = try await connection.transcriptPage(threadID: "current").items
         XCTAssertEqual(recent.first?["fileId"] as? String, "file-art")
         XCTAssertNil(recent.first?["result"])
+        // A conversation from before Codex 0.151, which is read by whole turns.
+        for _ in 1...2 {
+            let newest = try await connection.transcriptPage(threadID: "whole-turns")
+            XCTAssertEqual(newest.items.compactMap { $0["text"] as? String }, ["Done"])
+            let first = try await connection.transcriptPage(threadID: "whole-turns", before: newest.older)
+            XCTAssertEqual(first.items.compactMap { $0["turnId"] as? String }, ["one"])
+            XCTAssertNil(first.older)
+        }
         XCTAssertTrue(connection.isReady)
     }
 
@@ -118,7 +126,6 @@ final class CodexConnectionTests: XCTestCase {
         let connection = CodexConnection(remote: (host, name))
         defer { connection.close() }
         try await connection.connect()
-        XCTAssertNotEqual(connection.endpoint, connection.tuiEndpoint, "this Mac's end of the tunnel and the machine's")
         let started = try await connection.request("thread/start", params: ["cwd": "/tmp"])
         XCTAssertEqual((started["thread"] as? [String: Any])?["id"] as? String, "fake-thread-1")
 

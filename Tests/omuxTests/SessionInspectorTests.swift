@@ -5,8 +5,9 @@ import XCTest
 final class SessionInspectorTests: XCTestCase {
     @MainActor
     func testLayoutRestoresByProjectIncludingWidthAndFocus() throws {
-        let name = "test.omux.layout.\(UUID())"
+        let name = "test.omux.layout"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
         defer { defaults.removePersistentDomain(forName: name) }
         let state = SessionInspector(defaults: defaults)
         let a = UUID(), b = UUID()
@@ -50,6 +51,12 @@ final class SessionInspectorTests: XCTestCase {
             .init(id: 3, kind: .user, text: "Next"),
             .init(id: 4, kind: .tools, text: "", tools: [
                 .init(id: "5", name: "Write", detail: "", result: "OK", new: "later", path: "b/main.swift")
+            ]),
+            // As Gemini names them, one done and one on its way.
+            .init(id: 5, kind: .user, text: "And"),
+            .init(id: 6, kind: .tools, text: "", tools: [
+                .init(id: "6", name: "edit", detail: "", result: "Done", old: "1", new: "2", path: "c.swift"),
+                .init(id: "7", name: "edit", detail: "", new: "3", path: "d.swift")
             ])
         ]
         let tab = UUID()
@@ -60,7 +67,40 @@ final class SessionInspectorTests: XCTestCase {
         XCTAssertEqual(turn.files[0].removed, 1)
         XCTAssertTrue(turn.files[0].patch.contains("-old\n+new"))
         XCTAssertEqual(turn.files[1].patch, "@@ -1,1 +1,2 @@\n A\n+B")
-        for id in [-1, 1, 2, 5] { XCTAssertNil(TurnReview(tabID: tab, startingAt: id, blocks: blocks)) }
+        XCTAssertEqual(TurnReview(tabID: tab, startingAt: 5, blocks: blocks)?.files.map(\.path), ["c.swift"])
+        for id in [-1, 1, 2, 7] { XCTAssertNil(TurnReview(tabID: tab, startingAt: id, blocks: blocks)) }
+    }
+
+    /// An edit names a whole passage. What it leaves as it was isn't removed and added.
+    func testReviewShowsWhatAnEditReallyChanges() throws {
+        let passage = (1...20).map { "line \($0)" }
+        func text(_ change: [Int: String]) -> String { passage.enumerated().map { change[$0 + 1] ?? $1 }.joined(separator: "\n") }
+        let turn = try XCTUnwrap(TurnReview(tabID: UUID(), startingAt: 0, blocks: [
+            .init(id: 0, kind: .user, text: "Edit"),
+            .init(id: 1, kind: .tools, text: "", tools: [
+                .init(id: "1", name: "Edit", detail: "", result: "OK", old: text([:]), new: text([5: "five", 12: "twelve"]), path: "a.swift", line: 40)
+            ])
+        ]))
+        XCTAssertEqual(turn.files[0].added, 2)
+        XCTAssertEqual(turn.files[0].removed, 2)
+        XCTAssertEqual(turn.files[0].patch, [
+            "@@ line 40 @@", "@@ … @@", " line 3", " line 4", "-line 5", "+five", " line 6", " line 7",
+            "@@ … @@", " line 10", " line 11", "-line 12", "+twelve", " line 13", " line 14", "@@ … @@"
+        ].joined(separator: "\n"))
+    }
+
+    /// A file from Windows ends its lines with two characters, which Swift takes for one: an edit in
+    /// it was a single line, and Codex's changes to it counted for nothing and stood far apart.
+    func testReviewShowsTheLinesOfAWindowsFile() throws {
+        let turn = try XCTUnwrap(TurnReview(tabID: UUID(), startingAt: 0, blocks: [
+            .init(id: 0, kind: .user, text: "Edit"),
+            .init(id: 1, kind: .tools, text: "", tools: [
+                .init(id: "1", name: "Edit", detail: "", result: "OK", old: "one\r\ntwo\r\nsix\r\n", new: "one\r\nTwo\r\nThree\r\nsix\r\n", path: "a.bat"),
+                .init(id: "2", name: "Edit", detail: "", result: "OK", unified: "@@ -1,2 +1,3 @@\r\n one\r\n-two\r\n+Two\r\n+Three\r\n", path: "b.bat")
+            ])
+        ]))
+        XCTAssertEqual(turn.files.map { [$0.added, $0.removed] }, [[2, 1], [2, 1]])
+        XCTAssertEqual(turn.files.map(\.patch), ["@@ edit @@\n one\n-two\n+Two\n+Three\n six", "@@ -1,2 +1,3 @@\n one\n-two\n+Two\n+Three\n"])
     }
 
     @MainActor

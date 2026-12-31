@@ -85,7 +85,7 @@ final class ProjectNotesTests: XCTestCase {
         let empty = TabGroup(name: "New", directory: second.path)
         let rail = RailState()
         rail.shownGroupID = empty.id
-        let shown = try XCTUnwrap(rail.shownGroup(in: [prior, empty], selected: prior))
+        let shown = try XCTUnwrap(rail.shownGroup(in: [prior, empty]))
         let document = NotesDocument(place: ProjectNotes.place(for: shown))
         let expected = second.appendingPathComponent("notes-omux.md")
         XCTAssertEqual(document.url, expected.standardizedFileURL)
@@ -97,16 +97,7 @@ final class ProjectNotesTests: XCTestCase {
         XCTAssertEqual(onDisk(expected), "# Plan\n- Test\n")
         XCTAssertEqual(open(expected).text, "# Plan\n- Test")
         XCTAssertNil(onDisk())
-        XCTAssertEqual(rail.shownGroup(in: [prior], selected: prior)?.id, prior.id)
-    }
-
-    @MainActor
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(5)
-        while !condition() {
-            guard ContinuousClock.now < end else { return XCTFail("Timed out waiting for Notes") }
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        XCTAssertEqual(rail.shownGroup(in: [prior])?.id, prior.id)
     }
 
     // MARK: The file

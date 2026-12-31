@@ -1,6 +1,44 @@
 import Combine
 import SwiftUI
 
+/// A button of the header that names itself while there is room, and is its symbol when there isn't.
+private struct HeaderButtonLabel: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                Text(title).font(.system(size: 11, weight: .medium)).fixedSize()
+            }
+            Image(systemName: symbol)
+        }
+        .padding(.horizontal, 7).frame(height: 22)
+        .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+    }
+}
+
+/// The terminal a chat runs in, one click away, and the way back from it. It names where the
+/// click goes.
+struct TerminalButton: View {
+    @EnvironmentObject private var store: Store
+    @ObservedObject private var peek = TerminalPeek.shared
+    let tabID: UUID
+
+    var body: some View {
+        let peeking = peek.tabs.contains(tabID)
+        Button { peek.toggle(tabID, store: store) } label: {
+            HeaderButtonLabel(title: peeking ? "Chat" : "Terminal", symbol: peeking ? "text.bubble" : "terminal")
+        }
+        .buttonStyle(.plain)
+        .help(peeking ? "Show chat (⌥⌘P)" : "Show terminal (⌥⌘P)")
+        .accessibilityLabel(peeking ? "Show chat" : "Show terminal")
+    }
+}
+
+/// The other way to read a session, one click away. It names where the click goes too.
 struct ReadingModeButton: View {
     @EnvironmentObject private var store: Store
     @ObservedObject private var inspector = SessionInspector.shared
@@ -8,18 +46,10 @@ struct ReadingModeButton: View {
     var body: some View {
         let focus = inspector.layout.focus
         Button { store.switchReadingMode() } label: {
-            HStack(spacing: 5) {
-                Image(systemName: focus ? "scope" : "list.bullet.rectangle")
-                ViewThatFits(in: .horizontal) {
-                    Text(focus ? "Focus" : "Review").font(.system(size: 11, weight: .medium)).fixedSize()
-                    Color.clear.frame(width: 0, height: 0)
-                }
-            }
-            .padding(.horizontal, 7).frame(height: 22)
-            .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+            HeaderButtonLabel(title: focus ? "Review" : "Focus", symbol: focus ? "list.bullet.rectangle" : "scope")
         }
         .buttonStyle(.plain)
-        .help(focus ? "Switch to Review and show the inspector" : "Switch to Focus and hide the inspector")
+        .help(focus ? "Switch to Review, with the right panel beside the chat" : "Switch to Focus, the chat by itself")
         .accessibilityLabel(focus ? "Switch to Review" : "Switch to Focus")
     }
 }
@@ -30,6 +60,8 @@ final class PromptShelf: ObservableObject {
     static let shared = PromptShelf()
     @Published private(set) var items: [UUID: [PromptContext]] = [:]
     let focus = PassthroughSubject<UUID, Never>()
+    /// A letter for a session's message box, typed while its conversation had the keyboard.
+    let typed = PassthroughSubject<(UUID, String), Never>()
 
     func add(_ context: PromptContext, to id: UUID) {
         var list = items[id] ?? []
@@ -88,6 +120,14 @@ struct TurnChangesPanel: View {
     var body: some View {
         let file = turn.files[selection]
         VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("This turn").font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                Button("All changes") { SessionInspector.shared.turn = nil }
+                    .buttonStyle(PromptButtonStyle()).fixedSize()
+                    .help("Leave the recorded turn and show current Git changes")
+            }
+            .panelHeader()
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(turn.files.indices, id: \.self) { index in
@@ -101,7 +141,7 @@ struct TurnChangesPanel: View {
                                 Stat(added: item.added, removed: item.removed)
                             }
                             .padding(.horizontal, 8).frame(height: 30)
-                            .background(.primary.opacity(selection == index ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
+                            .background(.primary.opacity(selection == index ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 8))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).help(item.path)
@@ -120,7 +160,7 @@ struct TurnChangesPanel: View {
                         let line = lines[index]
                         let tint: Color = line.hasPrefix("+") ? Palette.done : line.hasPrefix("-") ? Palette.error : .clear
                         Text(line.isEmpty ? " " : line)
-                            .font(.system(size: 11.5, design: .monospaced))
+                            .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(line.hasPrefix("@@") ? Color.secondary : Color.primary)
                             .textSelection(.enabled)
                             .padding(.horizontal, 9).padding(.vertical, 3)
@@ -134,6 +174,6 @@ struct TurnChangesPanel: View {
             AddContextButton(target: turn.tabID, title: "Add diff to prompt",
                              context: .diff(path: file.path, patch: file.patch))
         }
-        .background(Color(nsColor: theme.background))
+        .background(theme.surface)
     }
 }

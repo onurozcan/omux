@@ -99,7 +99,7 @@ final class GeminiTests: XCTestCase {
         try write(#"{"disabled":{"overrides":["!**"]}}"#, home.appendingPathComponent("extensions/extension-enablement.json"))
         let card = try XCTUnwrap(AgentConfig.geminiOverview(for: "mcp", project: project.path, home: home))
         XCTAssertEqual(card.rows.map(\.name), ["docs"])
-        XCTAssertEqual(card.rows.first?.note, "project")
+        XCTAssertEqual(card.rows.first?.note, "This project")
         XCTAssertEqual(card.rows.first?.detail, "HTTP")
         XCTAssertFalse(String(describing: card).contains("secret"))
         XCTAssertTrue(TranscriptPanel.offers(card, action: "mcp-add", message: ["fields": ["scope": "user", "transport": "stdio"]]))
@@ -210,6 +210,236 @@ final class GeminiTests: XCTestCase {
         XCTAssertFalse(transcript.endsWithInterruption)
         XCTAssertEqual(states, [.idle, .working, .idle, .working, .done])
         XCTAssertNil(session.error)
+    }
+
+    /// A session on a scripted CLI. `reply N` answers request N, `say` streams text, and `await F`
+    /// waits for the test to put down a file, so nothing depends on timing.
+    @MainActor
+    private func scripted(_ script: String, images: Bool = false) throws -> (session: GeminiSession, transcript: SessionTranscript, root: URL) {
+        let root = try fixture(), cli = root.appendingPathComponent("fixture")
+        let sid = UUID().uuidString.lowercased()
+        try write("""
+        #!/bin/sh
+        expect() { IFS= read -r line && case "$line" in *"$1"*) return 0;; esac; exit 1; }
+        keep() { IFS= read -r line; printf '%s' "$line" > "$1"; }
+        await() { while [ ! -f "$1" ]; do sleep 0.01; done; }
+        reply() { echo '{"jsonrpc":"2.0","id":'$1',"result":{"stopReason":"'$2'"}}'; }
+        say() { echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\(sid)","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'$1'"}}}}'; }
+        expect initialize
+        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":\(images)}}}}'
+        expect new
+        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"\(sid)"}}'
+        \(script)
+        IFS= read -r line
+        """, cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let transcript = SessionTranscript(tabID: UUID(), provider: .gemini, claudeFile: { nil }, codexThread: { nil })
+        let session = GeminiSession(folder: root.path, sessionID: nil, model: nil, transcript: transcript,
+                                    environment: ["SHELL": cli.path, "PATH": "/usr/bin:/bin", "HOME": root.path])
+        return (session, transcript, root)
+    }
+
+    @MainActor
+    private func shown(_ transcript: SessionTranscript) -> [String] {
+        transcript.blocks.filter { $0.pending != .removed }.map(\.text)
+    }
+
+    @MainActor
+    func testQueuedPromptsGoInTheirOrderWhenTheTurnEnds() async throws {
+        let (session, transcript, root) = try scripted("""
+        expect first
+        say par
+        await go
+        say tial
+        reply 3 end_turn
+        expect third
+        reply 4 end_turn
+        expect second
+        reply 5 end_turn
+        """)
+        defer { session.close() }
+        var states: [TabRuntime.StatusState] = [], unsent: [String] = []
+        session.onStatus = { state, _ in states.append(state) }
+        session.onUnsent = { unsent.append($0) }
+        XCTAssertFalse(session.submit("early"), "Nothing is queued before Gemini is connected")
+        await session.connect()
+        XCTAssertTrue(session.submit("first"))
+        try await waitUntil { transcript.blocks.last?.text == "par" }
+        for text in ["second", "dropped", "third"] { XCTAssertTrue(session.submit(text)) }
+        XCTAssertFalse(session.submit("  "))
+        XCTAssertFalse(session.send("strict"), "Another agent's prompt is not queued behind the user's")
+        func queue() -> [ChatBlock] { transcript.blocks.filter(\.inQueue) }
+        session.requeue("remove", block: queue()[1].id)
+        session.requeue("down", block: queue()[1].id)
+        XCTAssertEqual(queue().map(\.text), ["second", "third"], "The last one can't go further down")
+        session.requeue("up", block: queue()[1].id)
+        XCTAssertEqual(queue().map(\.text), ["third", "second"])
+        XCTAssertEqual(queue().map { session.queued($0.id) }, ["third", "second"])
+        try write("", root.appendingPathComponent("go"))
+        try await waitUntil { !session.working }
+        XCTAssertEqual(shown(transcript), ["first", "partial", "third", "second"], "The reply isn't cut in two by a prompt queued in the middle of it")
+        XCTAssertEqual(states, [.idle, .working, .working, .working, .done], "Done once, after the last")
+        XCTAssertEqual(transcript.promptCount, 3)
+        XCTAssertFalse(transcript.hasQueuedEchoes)
+        XCTAssertTrue(unsent.isEmpty)
+    }
+
+    @MainActor
+    func testStopGivesTheQueueBackAndTheNextMessageStillGoes() async throws {
+        let (session, transcript, root) = try scripted("""
+        expect first
+        say working
+        expect cancel
+        await go
+        reply 3 cancelled
+        expect after
+        reply 4 end_turn
+        """)
+        defer { session.close() }
+        var states: [TabRuntime.StatusState] = [], unsent: [String] = []
+        session.onStatus = { state, _ in states.append(state) }
+        session.onUnsent = { unsent.append($0) }
+        await session.connect()
+        XCTAssertTrue(session.submit("first"))
+        try await waitUntil { transcript.blocks.last?.text == "working" }
+        XCTAssertTrue(session.submit("second"))
+        XCTAssertTrue(session.submit("third"))
+        session.cancel()
+        XCTAssertEqual(unsent, ["second\n\nthird"])
+        XCTAssertFalse(transcript.hasQueuedEchoes)
+        // Written while Gemini is still stopping.
+        XCTAssertTrue(session.submit("after"))
+        try write("", root.appendingPathComponent("go"))
+        try await waitUntil { !session.working }
+        XCTAssertEqual(unsent.count, 1)
+        XCTAssertEqual(shown(transcript), ["first", "working", "Interrupted", "after"])
+        XCTAssertEqual(states, [.idle, .working, .working, .done])
+    }
+
+    @MainActor
+    func testSendNowStopsTheTurnAndKeepsTheQueue() async throws {
+        let (session, transcript, _) = try scripted("""
+        expect first
+        say working
+        expect cancel
+        reply 3 cancelled
+        expect second
+        reply 4 end_turn
+        """)
+        defer { session.close() }
+        var unsent: [String] = []
+        session.onUnsent = { unsent.append($0) }
+        await session.connect()
+        XCTAssertTrue(session.submit("first"))
+        try await waitUntil { transcript.blocks.last?.text == "working" }
+        XCTAssertTrue(session.submit("second"))
+        session.requeue("now", block: try XCTUnwrap(transcript.blocks.last(where: \.inQueue)).id)
+        try await waitUntil { !session.working }
+        XCTAssertEqual(shown(transcript), ["first", "working", "Interrupted", "second"])
+        XCTAssertTrue(unsent.isEmpty)
+    }
+
+    @MainActor
+    func testTheQueueComesBackWhenGeminiQuits() async throws {
+        let (session, transcript, root) = try scripted("""
+        expect first
+        say working
+        await go
+        exit 0
+        """)
+        defer { session.close() }
+        var unsent: [String] = []
+        session.onUnsent = { unsent.append($0) }
+        await session.connect()
+        XCTAssertTrue(session.submit("first"))
+        try await waitUntil { transcript.blocks.last?.text == "working" }
+        XCTAssertTrue(session.submit("second"))
+        try write("", root.appendingPathComponent("go"))
+        try await waitUntil { !unsent.isEmpty }
+        XCTAssertEqual(unsent, ["second"])
+        XCTAssertFalse(session.ready)
+        XCTAssertNotNil(session.error)
+    }
+
+    private func image(_ width: Int, _ height: Int, _ type: NSBitmapImageRep.FileType, clear: Bool = false) throws -> Data {
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        if !clear, let bytes = rep.bitmapData { memset(bytes, 0xff, rep.bytesPerRow * height) }
+        return try XCTUnwrap(rep.representation(using: type, properties: [:]))
+    }
+
+    @MainActor
+    func testAnImageGoesWithTheUsersPromptOnly() async throws {
+        let (session, transcript, root) = try scripted("""
+        keep one
+        reply 3 end_turn
+        keep two
+        reply 4 end_turn
+        """, images: true)
+        defer { session.close() }
+        var title: String?
+        session.onConversation = { title = $1 }
+        let file = root.appendingPathComponent("a shot.png"), data = try image(20, 10, .png)
+        try data.write(to: file)
+        let text = "what is this \"\(file.path)\""
+        await session.connect()
+        XCTAssertTrue(session.submit(text, images: true))
+        try await waitUntil { !session.working }
+        XCTAssertTrue(session.send(text))
+        try await waitUntil { !session.working }
+        func prompt(_ name: String) throws -> [[String: Any]] {
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent(name))) as? [String: Any]
+            return try XCTUnwrap((object?["params"] as? [String: Any])?["prompt"] as? [[String: Any]])
+        }
+        let first = try prompt("one")
+        XCTAssertEqual(first.map { $0["type"] as? String }, ["text", "image"])
+        XCTAssertEqual(first[0]["text"] as? String, text, "The path stays, for a request to use the file")
+        XCTAssertEqual(first[1]["mimeType"] as? String, "image/png")
+        XCTAssertEqual(first[1]["data"] as? String, data.base64EncodedString())
+        XCTAssertEqual(try prompt("two").map { $0["type"] as? String }, ["text"], "A file another agent names isn't read")
+        XCTAssertEqual(title, "what is this")
+        XCTAssertEqual(shown(transcript), ["what is this", "what is this"])
+        try await waitUntil { transcript.blocks.first?.images.isEmpty == false }
+    }
+
+    func testImagesAreConvertedToWhatGeminiTakes() throws {
+        let root = try fixture()
+        func file(_ name: String, _ data: Data) throws -> String {
+            let url = root.appendingPathComponent(name)
+            try data.write(to: url)
+            return url.path
+        }
+        let gif = try XCTUnwrap(GeminiImages.picture(at: file("a.gif", image(8, 8, .gif))))
+        XCTAssertEqual(gif.type, "image/jpeg")
+        let wide = try XCTUnwrap(GeminiImages.picture(at: file("wide.png", image(4000, 40, .png, clear: true))))
+        let read = try XCTUnwrap(NSBitmapImageRep(data: wide.data))
+        XCTAssertEqual(read.pixelsWide, GeminiImages.longestSide)
+        XCTAssertGreaterThan(try XCTUnwrap(read.colorAt(x: 5, y: 5)).redComponent, 0.95, "What is clear turns white, not black")
+        // Its contents decide, not its name.
+        let named = try XCTUnwrap(GeminiImages.picture(at: file("really-jpeg.png", image(8, 8, .jpeg))))
+        XCTAssertEqual(named.type, "image/jpeg")
+        let secret = try file("not-an-image.png", Data("password".utf8))
+        XCTAssertNil(GeminiImages.picture(at: secret))
+        XCTAssertNil(GeminiImages.picture(at: root.path))
+
+        let a = try file("one.png", image(8, 8, .png)), b = try file("two.png", image(8, 8, .png))
+        let size = try Data(contentsOf: URL(fileURLWithPath: a)).count
+        let found = GeminiImages.read(from: "\(a) \(secret) \(b) \(a) /missing.png", limit: size)
+        XCTAssertEqual(found.pictures.count, 1, "Each once, and no more than fit")
+        XCTAssertEqual(found.leftOut, 2)
+    }
+
+    @MainActor
+    func testAReopenedPromptShowsItsImage() async throws {
+        let root = try fixture(), file = root.appendingPathComponent("shot.png")
+        try image(20, 10, .png).write(to: file)
+        let model = SessionTranscript(tabID: UUID(), provider: .gemini, claudeFile: { nil }, codexThread: { nil })
+        model.beginGeminiConversation(UUID(), replay: [
+            ["sessionUpdate": "user_message_chunk", "content": ["text": "look \(file.path)[Image: image/png, 0.2 KB]"]],
+            ["sessionUpdate": "user_message_chunk", "content": ["text": "gone /no/shot.png[Image: image/png, 0.2 KB]"]]
+        ])
+        XCTAssertEqual(model.blocks.map(\.text), ["look", "gone /no/shot.png[Image: image/png, 0.2 KB]"])
+        try await waitUntil { model.blocks.first?.images.count == 1 }
     }
 
     /// Exercise the actual line transport and request IDs with an isolated script. Never

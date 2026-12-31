@@ -13,7 +13,7 @@ enum TermEvent {
     /// OSC 7501: the root record's state, kind and message, plus every other record.
     case status(TabRuntime.StatusState?, kind: String?, message: String?, children: [TabRuntime.StatusChild])
     /// ⌘-click on a file path in the output.
-    case openPath(String)
+    case openPath(String, line: Int)
     /// ⌘-click on a web address in the output.
     case openLink(URL)
     /// A desktop notification the program asked for (OSC 9 or OSC 777).
@@ -89,6 +89,10 @@ final class TermView: LocalProcessTerminalView {
     let tabID: UUID
     /// Invalidate delayed Return keystrokes when a turn is stopped.
     var interruptGeneration: UInt64 = 0
+    /// Claude Code runs in it in vim mode.
+    var usesVim = false
+    /// Its prompt box, and the output it was read at.
+    var promptRead: (at: UInt64, box: ClaudePromptBox?)?
     var onEvent: ((TermEvent) -> Void)?
     private let events = ProcessEvents()
     private let clipboardGuard = ClipboardGuard()
@@ -204,7 +208,7 @@ final class TermView: LocalProcessTerminalView {
     /// the system would run a script or hand an address to any app that claims its scheme.
     override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         if let path = Self.filePath(from: link) {
-            emit(.openPath(path))
+            emit(.openPath(path, line: Self.line(in: link)))
         } else if let folder = Self.filePath(from: link, folders: true) {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
         } else if let url = Self.webURL(from: link) {
@@ -239,6 +243,11 @@ final class TermView: LocalProcessTerminalView {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue == folders else { return nil }
         return path
+    }
+
+    /// The line in "Foo.swift:12" and "Foo.swift:12:4", 0 when none is named.
+    nonisolated static func line(in link: String) -> Int {
+        link.firstMatch(of: #/:(\d+)(?::\d+)?[\s.,:;)\]}'"]*$/#).flatMap { Int($0.1) } ?? 0
     }
 
     // MARK: Keys
@@ -434,30 +443,16 @@ final class TermView: LocalProcessTerminalView {
 
     /// Local server URLs (localhost, 127.0.0.1, …) in `text`, oldest first.
     nonisolated static func mentionedLocalURLs(in text: String) -> [String] {
-        let regex = try! NSRegularExpression(pattern: #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:/[^\s'"<>)\]]*)?"#)
+        let regex = try! NSRegularExpression(pattern: #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:/[^\s'"<>)\]`]*)?"#)
         var result: [String] = []
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range, in: text) else { continue }
             var url = String(text[range])
-            while let last = url.last, ".,:;".contains(last) { url.removeLast() }
+            while let last = url.last, ".,:;*".contains(last) { url.removeLast() }
             result.removeAll { $0 == url }
             result.append(url)
         }
         return result
-    }
-
-    /// Files inside `folders` whose paths appear in `text` and still exist, oldest first.
-    nonisolated static func mentionedPaths(in text: String, within folders: [String]) -> [String] {
-        let regex = try! NSRegularExpression(pattern: #"(?<![\w])(?:~|/)[\w.+@%~/-]+"#)
-        var seen = Set<String>()
-        var result: [String] = []
-        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let range = Range(match.range, in: text), let path = Self.filePath(from: String(text[range])) else { continue }
-            if seen.insert(path).inserted { result.append(path) } else if let i = result.firstIndex(of: path) {
-                result.remove(at: i); result.append(path)
-            }
-        }
-        return result.filter { CLIScope.allowed(directory: $0, within: folders) }
     }
 
     override nonisolated func bell(source: Terminal) {

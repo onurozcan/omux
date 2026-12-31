@@ -16,7 +16,7 @@ final class PromptEditorTests: XCTestCase {
         PromptEditor(tabID: draft.id,
                      text: Binding(get: { draft.text }, set: { draft.text = $0 }),
                      focused: Binding(get: { draft.focused }, set: { draft.focused = $0 }),
-                     placeholder: "Write a message", fontSize: 14, lines: 2...10) { key in
+                     placeholder: "Write a message", lines: 2...10) { key in
             draft.keys.append(key)
             return true
         }
@@ -90,6 +90,35 @@ final class PromptEditorTests: XCTestCase {
         XCTAssertFalse(try canSubmit(49, foreground: other, editor: nil))
     }
 
+    /// Typed with the conversation in front, a letter went nowhere.
+    func testALetterTypedInTheConversationGoesOnInTheBox() throws {
+        let draft = Draft()
+        draft.text = "Fix the login"
+        let (coordinator, view) = attach(draft)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { coordinator.detach(); window.close() }
+        PromptShelf.shared.typed.send((draft.id, "a"))
+        XCTAssertEqual(draft.text, "Fix the login", "A box that isn't there takes nothing")
+        window.contentView = view
+        window.makeFirstResponder(nil)
+        PromptShelf.shared.typed.send((UUID(), "a"))
+        PromptShelf.shared.typed.send((draft.id, "words"))
+        XCTAssertFalse(window.firstResponder === view, "Another session's letter, and what isn't one")
+
+        for letter in ["!", "?"] { PromptShelf.shared.typed.send((draft.id, letter)) }
+        XCTAssertEqual(draft.text, "Fix the login!?")
+        XCTAssertEqual(view.string, draft.text)
+        XCTAssertTrue(window.firstResponder === view)
+        XCTAssertTrue(try XCTUnwrap(coordinator.undoManager(for: view)).canUndo)
+
+        window.makeFirstResponder(nil)
+        view.setSelectedRange(NSRange(location: 0, length: 3))
+        PromptShelf.shared.typed.send((draft.id, "@"))
+        XCTAssertEqual(draft.text, "Fix@ the login!?")
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 4, length: 0))
+    }
+
     func testHistoryAndTabChangesResetUndoAndKeepDraftsSeparate() throws {
         let first = Draft(), second = Draft()
         first.text = String(repeating: "A long draft with emoji 📝\n", count: 250)
@@ -148,6 +177,22 @@ final class PromptEditorTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(nil))
         _ = view.performKeyEquivalent(with: try key(.command))
         XCTAssertEqual(draft.keys, [.submitAndAdvance, .submit])
+    }
+
+    func testAHeldEscapeCountsOnce() throws {
+        let draft = Draft()
+        let (coordinator, view) = attach(draft)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { coordinator.detach(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        for held in [false, true, true] {
+            view.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                              windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                                                              charactersIgnoringModifiers: "\u{1b}", isARepeat: held, keyCode: 53)))
+        }
+        XCTAssertEqual(draft.keys, [.escape])
     }
 
     func testDeferredFocusFollowsTheLastResponderAndDoesNotStealFocus() async {

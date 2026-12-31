@@ -13,8 +13,9 @@ final class TranscriptPages {
     static let shared = TranscriptPages()
     private static let limit = 8
 
-    final class Page {
-        let webView: WKWebView
+    /// Its own delegate while no pane shows it: before the first one, and between two.
+    final class Page: NSObject, WKNavigationDelegate {
+        let webView: PageWebView
         var loaded = false
         /// The session the page currently shows, and how far it has seen of it.
         var session: UUID?
@@ -24,9 +25,20 @@ final class TranscriptPages {
         var lastShown = Date()
         /// The coordinator drawing into the page now; an older one's teardown leaves it alone.
         weak var owner: AnyObject?
-        /// Holds the delegate of a page loaded ahead of use.
-        var warmer: AnyObject?
-        init(webView: WKWebView) { self.webView = webView }
+        init(webView: PageWebView) { self.webView = webView }
+
+        /// Its process ended, and with it what it showed.
+        func startOver() {
+            loaded = false
+            webView.startOver()
+        }
+        nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // It has its own look again as well, until the next pane tells it.
+            MainActor.assumeIsolated { loaded = true; session = nil; themeJSON = nil }
+        }
+        nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated { startOver() }
+        }
     }
 
     private var pages: [String: Page] = [:]
@@ -38,33 +50,30 @@ final class TranscriptPages {
 
     func isLoaded(_ slot: String) -> Bool { pages[slot]?.loaded == true }
 
+    /// Opens the search on the page that shows `session`; false when none does.
+    func find(in session: UUID) -> Bool {
+        guard let view = pages.values.first(where: { $0.session == session && $0.loaded && $0.webView.window != nil })?.webView else { return false }
+        view.window?.makeFirstResponder(view)
+        view.evaluateJavaScript("omux.find()")
+        return true
+    }
+
     /// Loads a slot's page ahead of its first use, so the first session shown doesn't pay for
     /// the WebKit process and the page load. Called at launch for the single-session view.
-    func warm(_ slot: String) {
-        guard pages[slot] == nil else { return }
+    func warm() {
+        guard pages["single"] == nil else { return }
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = false
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        let view = TranscriptPageView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         view.setValue(false, forKey: "drawsBackground")
         view.allowsBackForwardNavigationGestures = false
         view.unregisterDraggedTypes()
         let page = Page(webView: view)
-        let warmer = Warmer(page: page)
-        page.warmer = warmer
-        view.navigationDelegate = warmer
+        view.navigationDelegate = page
         if let dir = Bundle.main.resourceURL?.appendingPathComponent("transcript", isDirectory: true) {
             view.loadFileURL(dir.appendingPathComponent("transcript.html"), allowingReadAccessTo: dir)
         }
-        keep(page, for: slot)
-    }
-
-    /// Notes when a warmed page has loaded, until a pane takes it over.
-    final class Warmer: NSObject, WKNavigationDelegate {
-        let page: Page
-        init(page: Page) { self.page = page }
-        nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            MainActor.assumeIsolated { page.loaded = true }
-        }
+        keep(page, for: "single")
     }
 
     func keep(_ page: Page, for slot: String) {
@@ -86,24 +95,34 @@ final class TranscriptPages {
     }
 }
 
+/// A conversation's page. WebKit gives a Tab that comes in from outside to the page's first button
+/// or its last one, which may be far from what is being read; the page is told, and goes on from there.
+final class TranscriptPageView: PageWebView {
+    override func becomeFirstResponder() -> Bool {
+        guard let window, window.keyViewSelectionDirection != .directSelection else { return super.becomeFirstResponder() }
+        evaluateJavaScript("omux.tab(true)")
+        defer { evaluateJavaScript("omux.tab(false)") }
+        return super.becomeFirstResponder()
+    }
+}
+
 struct TranscriptWebView: NSViewRepresentable {
-    /// The page to draw into, and the session to draw.
+    /// The page to draw into.
     let slot: String
-    let tabID: UUID
     /// Where the blocks come from, and the version they're at; the page gets only what changed since it last saw.
     let model: SessionTranscript
     let blocksVersion: Int
     /// The rest of the page's input as JSON: status, agents, summary, notices.
     let envelope: String
     let theme: Theme
-    var style = TranscriptStyle.current
+    let style: TranscriptStyle
     /// A click anywhere on the page, before the page handles it: selects the pane.
     var onClick: (() -> Void)? = nil
     /// A session dragged over the page: the edge it would land on, or nil when it leaves.
     var onDragEdge: ((Edge?) -> Void)? = nil
     /// A session dropped on the page, with the edge it landed on.
     var onDropSession: ((UUID, Edge) -> Void)? = nil
-    /// Messages the page posts: changes, path, agent, send, quote, manage, config, rendered.
+    /// Messages the page posts; transcript.js lists them at its start.
     let onMessage: ([String: Any]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onMessage: onMessage) }
@@ -119,12 +138,11 @@ struct TranscriptWebView: NSViewRepresentable {
             page.webView.configuration.userContentController.removeScriptMessageHandler(forName: "omux")
             page.webView.configuration.userContentController.add(context.coordinator, name: "omux")
             page.webView.navigationDelegate = context.coordinator
-            page.warmer = nil
         } else {
             let config = WKWebViewConfiguration()
             config.userContentController.add(context.coordinator, name: "omux")
             config.preferences.isElementFullscreenEnabled = false
-            let view = WKWebView(frame: .zero, configuration: config)
+            let view = TranscriptPageView(frame: .zero, configuration: config)
             view.navigationDelegate = context.coordinator
             view.setValue(false, forKey: "drawsBackground")
             view.allowsBackForwardNavigationGestures = false
@@ -168,7 +186,7 @@ struct TranscriptWebView: NSViewRepresentable {
         page.lastShown = Date()
         guard page.owner === coordinator else { return }
         page.webView.configuration.userContentController.removeScriptMessageHandler(forName: "omux")
-        page.webView.navigationDelegate = nil
+        page.webView.navigationDelegate = page
         page.webView.removeFromSuperview()
         page.owner = nil
     }
@@ -179,7 +197,8 @@ struct TranscriptWebView: NSViewRepresentable {
         var page: TranscriptPages.Page?
         var webView: WKWebView? { page?.webView }
         private let onMessage: ([String: Any]) -> Void
-        private var pending: (model: SessionTranscript, envelope: String)?
+        /// What the page is to show, also when it starts over.
+        private var wanted: (model: SessionTranscript, envelope: String)?
 
         init(onMessage: @escaping ([String: Any]) -> Void) { self.onMessage = onMessage }
 
@@ -193,9 +212,14 @@ struct TranscriptWebView: NSViewRepresentable {
                 page.themeJSON = themeJSON
                 if page.loaded { page.webView.evaluateJavaScript("omux.setTheme(\(themeJSON))") }
             }
+            wanted = (model, envelope)
+            draw()
+        }
+
+        private func draw() {
             // Nothing goes to the page until both it and the conversation are ready: an empty
             // render followed by the real one would show as a load and a jump.
-            guard page.loaded, model.loaded else { pending = (model, envelope); return }
+            guard let page, page.loaded, let (model, envelope) = wanted, model.loaded else { return }
             if page.session != model.tabID { page.session = model.tabID; page.sentVersion = -1; page.sentEnvelope = nil }
             let delta = model.delta(since: page.sentVersion)
             guard delta != nil || envelope != page.sentEnvelope else { return }
@@ -210,7 +234,7 @@ struct TranscriptWebView: NSViewRepresentable {
             webView?.evaluateJavaScript("omux.render(\(body))")
         }
 
-        private static func themeJSON(_ theme: Theme, style: TranscriptStyle) -> String {
+        static func themeJSON(_ theme: Theme, style: TranscriptStyle) -> String {
             func hex(_ color: NSColor) -> String {
                 let c = color.usingColorSpace(.sRGB) ?? color
                 return String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
@@ -224,16 +248,18 @@ struct TranscriptWebView: NSViewRepresentable {
             let soft = String(format: "rgba(%d,%d,%d,0.16)", Int(accentSoft.redComponent * 255), Int(accentSoft.greenComponent * 255), Int(accentSoft.blueComponent * 255))
             let font = Fonts.terminal()
             let object: [String: Any] = [
-                "bg": Persistence.workspaceEnabled ? (theme.isLight ? "#FCFDFD" : "#131516") : hex(theme.background),
-                "fg": Persistence.workspaceEnabled ? (theme.isLight ? "#161B20" : "#F5F6F7") : hex(theme.foreground),
+                "bg": theme.surfaceHex,
+                "fg": theme.isLight ? "#161B20" : "#F5F6F7",
                 "accent": hex(accent), "accentSoft": soft,
                 "dark": luminance(theme.background) < 0.5, "neutral": style.accent == "neutral",
                 "mono": "'\(font.familyName ?? "Menlo")', ui-monospace, Menlo, monospace",
                 "font": style.fontStack, "size": style.size, "width": style.width, "density": style.density,
-                "bubbles": style.bubbles, "timestamps": style.timestamps, "cards": style.layout == "cards",
+                "bubbles": style.bubbles, "timestamps": style.timestamps, "cards": style.groupsTurns, "chat": style.layout == "chat",
                 "colorBlind": style.colorBlind, "readingMode": style.readingMode,
+                "clock24": DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current)?.contains("a") == false,
             ]
-            let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+            // In one order, since the page is only told of a theme when this text is another one.
+            let data = (try? JSONSerialization.data(withJSONObject: object, options: .sortedKeys)) ?? Data("{}".utf8)
             return String(decoding: data, as: UTF8.self)
         }
 
@@ -244,14 +270,18 @@ struct TranscriptWebView: NSViewRepresentable {
         func ready() {
             guard let page, page.owner === self, !page.loaded else { return }
             page.loaded = true
+            page.session = nil
             if let themeJSON = page.themeJSON { page.webView.evaluateJavaScript("omux.setTheme(\(themeJSON))") }
-            if let pending, pending.model.loaded {
-                page.session = pending.model.tabID
-                page.sentVersion = pending.model.version
-                page.sentEnvelope = pending.envelope
-                send(blocks: pending.model.delta(since: -1), envelope: pending.envelope, session: pending.model.tabID)
-                self.pending = nil
-            }
+            draw()
+        }
+
+        /// A page that is loaded again starts out empty.
+        nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            MainActor.assumeIsolated { page?.loaded = false }
+        }
+
+        nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated { page?.startOver() }
         }
 
         nonisolated func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

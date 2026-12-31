@@ -69,10 +69,12 @@ if (( BETA_MAIN )); then
   /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$APP/Contents/Info.plist"
 fi
 cp Resources/omux.icns "$APP/Contents/Resources/"
-# The Transcript tab's page: markdown and syntax highlighting rendered by WebKit, from local files only.
+# The page of the chat and of the file editor: rendered by WebKit, from local files only.
 if command -v node >/dev/null; then node --check Resources/transcript/transcript.js; fi
 cp -R Resources/transcript "$APP/Contents/Resources/transcript"
 cp -R Resources/icons "$APP/Contents/Resources/icons"
+# The Claude Code plugin sessions load; its hooks run ../bin/omux, next to it here.
+cp -R Resources/claude-plugin "$APP/Contents/Resources/claude-plugin"
 # The session host for other machines, when scripts/build-host.sh has built it: omux
 # installs it over SSH on a machine a project is set to run on.
 # An array, not ls: under null_glob an unmatched pattern vanishes and a bare ls succeeds.

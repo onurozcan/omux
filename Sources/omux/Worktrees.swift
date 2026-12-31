@@ -12,10 +12,11 @@ extension Store {
         (tab.directory ?? group(containing: tab.id)?.directory).map { ($0 as NSString).expandingTildeInPath }
     }
 
-    /// Creates the worktree off the main thread, then adds a session that runs in it.
+    /// Creates the worktree off the main thread, then adds a session that runs in it, after `setup`:
+    /// a new one that comes up on show or, in the background, the one that is given.
     /// `completion` gets an error message, or nil on success.
-    func createWorktreeSession(groupID: UUID, name: String, branch: String, base: String, provider: SessionProvider? = nil,
-                               draft: WorkspaceSessionDraft? = nil, completion: @escaping (String?) -> Void) {
+    func createWorktreeSession(groupID: UUID, name: String, branch: String, base: String, provider: SessionProvider?, setup: String,
+                               as item: TabItem? = nil, completion: @escaping (String?) -> Void) {
         guard let dir = groups.first(where: { $0.id == groupID })?.directory.map({ ($0 as NSString).expandingTildeInPath }) else {
             completion("This project has no folder.")
             return
@@ -29,22 +30,23 @@ extension Store {
             let path = Git.worktreePath(repo: repo, branch: branch)
             await MainActor.run {
                 guard result.ok else { completion(result.message); return }
-                var tab = TabItem(name: name, directory: path, worktree: Worktree(branch: branch, base: base, repo: repo))
+                var tab = item ?? TabItem(name: name)
+                tab.directory = path
+                tab.worktree = Worktree(branch: branch, base: base, repo: repo)
                 tab.provider = provider
                 tab.command = provider?.command
-                let setup = self.groups.first { $0.id == groupID }?.worktreeSetup
-                self.addSession(tab, to: groupID, setup: setup)
-                draft?.apply(to: tab.id, in: self)
+                self.addSession(tab, to: groupID, setup: setup, select: item == nil)
                 completion(nil)
             }
         }
     }
 
-    /// ⌘W: a worktree session asks whether to keep its worktree; others close at once.
-    func requestClose(_ id: UUID) {
+    /// ⌘W and the close buttons: a worktree session asks whether to keep its worktree, any other
+    /// asks on its row. `onRow` false asks in a dialog, for a button in another window.
+    func requestClose(_ id: UUID, onRow: Bool = true) {
         guard let tab = tab(id), let worktree = tab.worktree, let path = directory(of: tab),
               FileManager.default.fileExists(atPath: path) else {
-            closeTab(id)
+            askToClose(id, onRow: onRow && SessionRows.isVisible(id))
             return
         }
         guard asking.insert(id).inserted else { return }
@@ -82,7 +84,7 @@ extension Store {
             let delete = alert.addButton(withTitle: "Delete Worktree and Branch")
             delete.hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
-            switch alert.runModal() {
+            switch await alert.answer() {
             case .alertFirstButtonReturn:
                 closeTab(id)
             case .alertSecondButtonReturn:
@@ -115,7 +117,7 @@ extension Store {
             let delete = alert.addButton(withTitle: "Delete Worktree and Branch")
             delete.hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard await alert.answer() == .alertFirstButtonReturn else { return }
             closeAndDeleteWorktree(id, worktree: worktree, path: path)
         }
     }
@@ -212,7 +214,7 @@ extension Store {
         alert.addButton(withTitle: "Commit")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        guard await alert.answer() == .alertFirstButtonReturn else { return false }
         let message = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         gitActivity[id] = "Committing to \(branch)…"
         let result = await Task.detached { Git.commitAll(in: path, message: message.isEmpty ? suggestion : message) }.value
@@ -247,7 +249,9 @@ struct WorktreeSheet: View {
     @State private var error: String?
     @State private var working = false
     @State private var provider: SessionProvider?
-    @State private var draft: WorkspaceSessionDraft?
+    /// The project's own, saved with it only when the session is created.
+    @State private var setup = ""
+    @State private var useWorktrees = false
 
     private var group: TabGroup? { store.groups.first { $0.id == groupID } }
 
@@ -275,7 +279,7 @@ struct WorktreeSheet: View {
                         Text("Project default").tag(Optional<SessionProvider>.none)
                         Text("Claude Code").tag(Optional(SessionProvider.claude))
                         Text("Codex").tag(Optional(SessionProvider.codex))
-                        if Persistence.workspaceEnabled { Text("Gemini").tag(Optional(SessionProvider.gemini)) }
+                        Text("Gemini").tag(Optional(SessionProvider.gemini))
                     }
                     LabeledContent("Branch") {
                         TextField("Branch", text: Binding(get: { branch }, set: { branch = $0; branchEdited = true }))
@@ -294,21 +298,16 @@ struct WorktreeSheet: View {
                                 .truncationMode(.head)
                         }
                     }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    TextField("Setup", text: Binding(
-                        get: { group?.worktreeSetup ?? "" },
-                        set: { value in store.updateGroup(groupID) { $0.worktreeSetup = value } }
-                    ), prompt: Text("cp \"$OMUX_REPO/.env\" . && npm install"))
-                    .font(.system(.body, design: .monospaced))
+                    LabeledContent("Setup") {
+                        TextField("Setup", text: $setup, prompt: Text("cp \"$OMUX_REPO/.env\" . && npm install"))
+                            .labelsHidden()
+                            .font(.system(.body, design: .monospaced))
+                    }
                     Text(WorktreeSetupHint.text)
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Use worktrees for new sessions in \(group?.name ?? "this project")", isOn: $useWorktrees)
                 }
-                Toggle("Use worktrees for new sessions in \(group?.name ?? "this project")", isOn: Binding(
-                    get: { group?.useWorktrees ?? false },
-                    set: { value in store.updateGroup(groupID) { $0.useWorktrees = value } }
-                ))
             }
             if let error {
                 Text(error)
@@ -331,11 +330,11 @@ struct WorktreeSheet: View {
     }
 
     private func load() async {
-        draft = store.newWorktreeDraft
-        store.newWorktreeDraft = nil
-        provider = store.newWorktreeProvider
-        store.newWorktreeProvider = nil
-        name = "Session \((group?.tabs.count ?? 0) + 1)"
+        provider = Sheets.shared.newWorktreeProvider
+        Sheets.shared.newWorktreeProvider = nil
+        name = group?.nextName() ?? "Session 1"
+        setup = group?.worktreeSetup ?? ""
+        useWorktrees = group?.useWorktrees ?? false
         guard let dir = group?.directory.map({ ($0 as NSString).expandingTildeInPath }) else { loaded = true; return }
         let info = await Task.detached { () -> (String?, [String], String?) in
             guard let repo = Git.topLevel(dir) else { return (nil, [], nil) }
@@ -351,9 +350,11 @@ struct WorktreeSheet: View {
         working = true
         error = nil
         let finalName = name.trimmingCharacters(in: .whitespaces)
-        store.createWorktreeSession(groupID: groupID, name: finalName, branch: branch, base: base, provider: provider, draft: draft) { message in
+        store.createWorktreeSession(groupID: groupID, name: finalName, branch: branch, base: base, provider: provider, setup: setup) { message in
             working = false
-            if let message { error = message } else { dismiss() }
+            if let message { error = message; return }
+            store.updateGroup(groupID) { $0.worktreeSetup = setup; $0.useWorktrees = useWorktrees }
+            dismiss()
         }
     }
 }

@@ -93,6 +93,31 @@ final class AgentQuestionTests: XCTestCase {
         XCTAssertEqual(last?.state, .done)
     }
 
+    /// Claude Code takes own words beside the ticks of a question with several choices.
+    @MainActor
+    func testClaudeGetsTheTicksAndWhatWasTyped() throws {
+        let options = ["iOS", "Android", "Web"].map { ["label": $0] }
+        let request = try XCTUnwrap(ClaudeRequest(["tool_name": "AskUserQuestion", "tool_input": ["questions": [
+            ["question": "Which platforms?", "header": "Platforms", "multiSelect": true, "options": options],
+            ["question": "Which first?", "header": "First", "multiSelect": false, "options": options],
+        ]]]))
+        let input = ClaudeInput(request), several = input.prompts[0], one = input.prompts[1]
+        var changes = 0
+        let watching = input.objectWillChange.sink { changes += 1 }
+        input.type("and the watch ", for: several)
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(input.answers(for: several), ["and the watch"], "it is an answer by itself")
+        input.select(1, for: several); input.select(0, for: several)
+        XCTAssertEqual(input.text(for: several), "and the watch ")
+        XCTAssertNil(input.result)
+        input.type("the web", for: one); input.select(0, for: one)
+        XCTAssertEqual(input.text(for: one), "", "there one takes the place of the other")
+        XCTAssertEqual(input.result, ["Which platforms?": "iOS, Android, and the watch", "Which first?": "iOS"])
+        input.type("", for: several)
+        XCTAssertEqual(input.answers(for: several), ["iOS", "Android"])
+        withExtendedLifetime(watching) {}
+    }
+
     @MainActor
     func testChildQuestionsAndApprovalsDoNotHideEachOtherPermanently() throws {
         let manager = CodexManager(), tab = UUID()
@@ -158,8 +183,17 @@ final class AgentQuestionTests: XCTestCase {
         XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["⏵⏵ accept edits on (shift+tab to cycle)"]), "accept edits")
         XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["⏸ plan mode on (shift+tab to cycle)"]), "plan")
         XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["manual mode on (shift+tab to cycle)"]), "default")
+        XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["⏵⏵ bypass permissions on (shift+tab to cycle)"]), "bypass")
         XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["? for shortcuts"]), "default")
         XCTAssertNil(ClaudeScreen.permissionMode(["Tip: Try plan mode on your next turn"]))
+        // As Claude Code 2.1.358 draws them: what stands in place of the mode doesn't say which it is.
+        for hint in ["  paste again to expand", "  ctrl+c again to exit", "  ! for shell mode        esc twice to clear input"] {
+            XCTAssertNil(ClaudeScreen.permissionMode(prompt + [hint, "", "  ⏺ main"]), hint)
+        }
+        XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["  -- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents"]), "bypass")
+        XCTAssertEqual(ClaudeScreen.permissionMode(prompt + ["  -- INSERT -- ⏸ manual mode on"]), "default")
+        // An older one says nothing for the asking mode, or only that it works.
+        for footer in ["", "  esc to interrupt"] { XCTAssertEqual(ClaudeScreen.permissionMode(prompt + [footer]), "default") }
         var rt = TabRuntime(provider: .claude, statusState: .blocked, statusDetail: "approve AskUserQuestion: Theme", statusKind: "permission")
         XCTAssertTrue(rt.hasInputDialog)
         XCTAssertTrue(rt.awaitsQuestion)

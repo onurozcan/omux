@@ -29,6 +29,12 @@ enum CLIScope {
         return URL(fileURLWithPath: expanded).resolvingSymlinksInPath().path
     }
 
+    /// Whether an agent takes `text` as something said to it, and not as a command of its own or a
+    /// line for its shell.
+    static func isMessage(_ text: String) -> Bool {
+        SessionToolRules.validPrompt(text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\t", with: " "))
+    }
+
     /// What a session may do to another: read any session of its project, steer only its own.
     static func maySteer(_ target: UUID, caller: UUID, children: Set<UUID>) -> Bool {
         target == caller || children.contains(target)
@@ -36,8 +42,8 @@ enum CLIScope {
 
     /// A bundled tool launched by a sibling MCP server is not an agent child.
     /// Match only the known launcher arrangements, never arbitrary descendants.
-    static func coordinatorParent(_ parent: pid_t, provider: SessionProvider, launcher: pid_t?,
-                                  process: (pid_t) -> CoordinatorPeer.ProcessInfo? = CoordinatorPeer.process) -> Bool {
+    static func agentParent(_ parent: pid_t, provider: SessionProvider, launcher: pid_t?,
+                                  process: (pid_t) -> ToolPeer.ProcessInfo? = ToolPeer.process) -> Bool {
         guard let launcher, parent > 1, launcher > 1 else { return false }
         switch provider {
         case .claude, .shell: return parent == launcher
@@ -59,10 +65,10 @@ enum CLIScope {
 }
 
 extension Store {
-    func isCoordinatorParent(_ parent: pid_t, of id: UUID) -> Bool {
+    func isAgentParent(_ parent: pid_t, of id: UUID) -> Bool {
         guard let tab = tab(id) else { return false }
         let shell = terminal(ifRunning: id)?.process.shellPid
-        if CLIScope.coordinatorParent(parent, provider: .shell, launcher: shell) { return true }
+        if CLIScope.agentParent(parent, provider: .shell, launcher: shell) { return true }
         let provider = provider(of: tab)
         let launcher: pid_t?
         switch provider {
@@ -71,7 +77,7 @@ extension Store {
         case .gemini: launcher = gemini[id]?.launcherPID
         default: return false
         }
-        return CLIScope.coordinatorParent(parent, provider: provider, launcher: launcher)
+        return CLIScope.agentParent(parent, provider: provider, launcher: launcher)
     }
 
     /// Whether sessions get the `omux` tool at all. Settings › Sessions.
@@ -87,23 +93,14 @@ extension Store {
         return env
     }
 
-    /// Answers a request the server has already checked the token of.
-    func handleCLI(_ request: CLIRequest) -> CLIResponse {
+    /// Answers a request the server has already checked the token of. What reaches further than the
+    /// rules of the agent that asks is only done when `allows` says so; nil when it doesn't.
+    func handleCLI(_ request: CLIRequest, allows: (ShellRequest) -> Bool) -> CLIResponse? {
         guard Self.cliEnabled else { return .failure("the command line tool is turned off in Settings › Sessions") }
         guard let caller = UUID(uuidString: request.from), let group = group(containing: caller), let callerTab = tab(caller) else {
             return .failure("this session isn't known to omux any more")
         }
         guard !group.isRemote else { return .failure("the command line tool requires a local session") }
-        if request.command == "coordinate" {
-            return CoordinatorHub.shared.handle(request, owner: caller, store: self)
-        }
-        if headquarters?.tab.id == caller {
-            return .failure("Use HQ’s project tools to access connected projects.")
-        }
-        if ["new", "send", "close"].contains(request.command),
-           CoordinatorHub.shared.state.jobs.contains(where: { $0.session == caller && $0.state.active }) {
-            return .failure("delegated prompts cannot delegate again")
-        }
         let siblings = group.tabs.map { (id: $0.id, name: $0.name) }
         let children = cliChildren[caller] ?? []
         func info(_ id: UUID) -> CLISession? {
@@ -111,11 +108,10 @@ extension Store {
             let rt = runtime[id] ?? TabRuntime(exited: true)
             let state: String
             if rt.exited || terminal(ifRunning: id) == nil { state = "stopped" }
-            else if let s = rt.statusState { state = s.rawValue }
+            else if let s = rt.shownState { state = s.rawValue }
             else { state = "running" }
-            let privateSession = id != caller && CoordinatorHub.shared.state.access[id] != nil
             return CLISession(id: id.uuidString, name: tab.name, provider: provider(of: tab).rawValue, state: state,
-                              kind: rt.statusKind, message: privateSession ? nil : rt.statusDetail, directory: rt.cwd ?? directory(of: tab),
+                              kind: rt.shownKind, message: rt.shownDetail, directory: rt.cwd ?? directory(of: tab),
                               isSelf: id == caller, isChild: children.contains(id))
         }
         func target() -> Result<UUID, CLIUsageError> { CLIScope.resolve(request.target, caller: caller, sessions: siblings) }
@@ -132,9 +128,6 @@ extension Store {
             switch target() {
             case .failure(let e): return .failure(e.message)
             case .success(let id):
-                guard id == caller || CoordinatorHub.shared.state.access[id] == nil else {
-                    return .failure("a coordinator session’s screen is private")
-                }
                 guard let view = terminal(ifRunning: id) else { return .failure("that session isn't running") }
                 let lines = min(max(request.lines ?? CLICommand.defaultScreenLines, 1), CLICommand.maxScreenLines)
                 return CLIResponse(ok: true, session: info(id), screen: view.lastLines(lines))
@@ -143,14 +136,21 @@ extension Store {
             switch target() {
             case .failure(let e): return .failure(e.message)
             case .success(let id):
-                guard CLIScope.maySteer(id, caller: caller, children: children),
-                      id == caller || CoordinatorHub.shared.state.access[id] == nil else {
+                guard CLIScope.maySteer(id, caller: caller, children: children) else {
                     return .failure("a session can only send text to sessions it started with omux new")
                 }
                 guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
                 guard text.utf8.count <= 64 << 10 else { return .failure("text over 64 KB; write it to a file and send the path") }
-                guard !inputDialogOpen(id) else { return .failure("answer the open dialog in omux first") }
-                guard sendText(text, to: id, submit: request.submit ?? false) else { return .failure("that session isn't running") }
+                let gone = "that session isn't running", submit = request.submit ?? false
+                guard let target = tab(id), usesGemini(id) || terminal(ifRunning: id) != nil else { return .failure(gone) }
+                guard !inputDialogOpen(id), !meetsCodexMenu(text, id) else { return .failure("answer the open dialog in omux first") }
+                if let asked = shellRequest(text, submit: submit, into: target, from: callerTab) {
+                    guard allows(asked) else { return nil }
+                    guard sendText(text, to: id, submit: submit) else { return .failure(gone) }
+                } else if submit {
+                    // Its agent gets it once it is up: what is typed before that would run in its shell.
+                    deliver(text, to: id, select: false) { _ in }
+                } else { guard sendText(text, to: id, submit: false) else { return .failure(gone) } }
                 if id != caller, let name = tab(id)?.name {
                     let preview = text.replacingOccurrences(of: "\n", with: " ").prefix(80)
                     Notices.shared.post("\(callerTab.name) → \(name)", detail: String(preview), isError: false)
@@ -169,9 +169,12 @@ extension Store {
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return .failure("no folder \(dir)") }
             }
+            if provider == .shell {
+                guard allows(ShellRequest(from: caller, agent: agentName(callerTab), wish: .open(folder: dir))) else { return nil }
+            }
             // Shown in the sidebar: no control characters, one line.
             let name = request.name.map { CheckLog.plain($0.replacingOccurrences(of: "\n", with: " ")).trimmingCharacters(in: .whitespaces) }
-            var tab = TabItem(name: name.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) } ?? "Session \(group.tabs.count + 1)",
+            var tab = TabItem(name: name.flatMap { $0.isEmpty ? nil : String($0.prefix(80)) } ?? group.nextName(shell: provider == .shell),
                               directory: dir, command: provider.command)
             tab.provider = provider
             addSession(tab, to: group.id, select: false)
@@ -182,8 +185,8 @@ extension Store {
             switch target() {
             case .failure(let e): return .failure(e.message)
             case .success(let id):
-                guard id != caller, children.contains(id), CoordinatorHub.shared.state.access[id] == nil else {
-                    return .failure("a session can only close non-coordinators it started with omux new")
+                guard id != caller, children.contains(id) else {
+                    return .failure("a session can only close sessions it started with omux new")
                 }
                 let name = tab(id)?.name ?? "session"
                 closeTab(id)
@@ -196,25 +199,16 @@ extension Store {
     }
 }
 
-extension SharedMCP {
-    /// HQ's synthetic group is never a local project, including for "all projects".
-    func projectServers(for provider: SessionProvider, group: TabGroup, headquarters: Headquarters?) -> [SharedMCPServer] {
-        guard group.id != headquarters?.id else { return [] }
-        return granted(to: provider, in: group)
-    }
-}
-
 extension Store {
     func sessionServers(for id: UUID, provider: SessionProvider, group: TabGroup) -> [SharedMCPServer] {
-        var entries = SharedMCP.shared.projectServers(for: provider, group: group, headquarters: headquarters)
-        guard !group.isRemote, CoordinatorHub.shared.access(id, in: self) != nil,
-              let bin = CommandServer.binDirectory else { return entries }
+        var entries = SharedMCP.shared.granted(to: provider, in: group)
+        guard offersTools(in: group), let bin = CommandServer.binDirectory else { return entries }
         var env = cliEnvironment(for: id, path: "")
         env.removeValue(forKey: "PATH")
         guard env["OMUX_TOKEN"] != nil else { return entries }
-        var name = "coordinator"
+        var name = "tools"
         while entries.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { name += "-local" }
-        entries.append(SharedMCPServer(name: name, target: bin + "/omux", arguments: ["mcp"], sessionEnvironment: env))
+        entries.append(SharedMCPServer(name: name, target: bin + "/omux", arguments: SharedMCPServer.toolArguments, sessionEnvironment: env))
         return entries
     }
 }

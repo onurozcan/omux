@@ -1,0 +1,112 @@
+/* A Markdown file in the Files tab. The chat's sheet comes before this one, so text, code, links
+   and the find bar look as they do there; here is what a document has and a reply doesn't. */
+body.document main { display: block; padding: 20px 22px 56px; }
+body.document.finding main { padding-top: 56px; }
+body.document .assistant { padding: 0; }
+body.document .assistant > :first-child { margin-top: 0; }
+
+body.document .assistant :is(h1, h2, h3, h4, h5, h6) { margin: 1.5em 0 0.5em; font-weight: 650; line-height: 1.3; color: var(--fg); scroll-margin-top: 14px; text-wrap: balance; }
+body.document .assistant h1 { font-size: 1.62em; letter-spacing: -0.012em; }
+body.document .assistant h2 { font-size: 1.3em; letter-spacing: -0.006em; }
+body.document .assistant h3 { font-size: 1.12em; }
+body.document .assistant h4 { font-size: 1em; }
+body.document .assistant :is(h5, h6) { font-size: 0.93em; color: var(--quiet); }
+body.document .assistant :is(h1, h2, h3) + :is(h2, h3, h4) { margin-top: 0.9em; }
+body.document .assistant p { margin-bottom: 0.75em; }
+body.document .assistant :is(ul, ol) { margin-bottom: 0.85em; padding: 0; padding-inline-start: 1.65em; }
+body.document .assistant li { margin: 0.28em 0; }
+body.document .assistant li > :is(ul, ol) { margin: 0.28em 0; }
+body.document .assistant li > p { margin: 0 0 0.5em; }
+body.document .assistant li > :is(pre, .table, blockquote) { margin: 0.5em 0 0.7em; }
+body.document .assistant li > :last-child { margin-bottom: 0; }
+/* An item that begins with a box keeps its number, beside the box's first line. */
+body.document .assistant li:has(> :is(pre, details, .table, .call):first-child)::before { content: '\200b'; display: block; height: 0; line-height: 2.7; }
+body.document .assistant li > :is(pre, details, .table, .call):first-child { margin-top: 0; }
+body.document .assistant li::marker { color: var(--quiet); }
+body.document .assistant hr { margin: 1.9em 0; }
+body.document .assistant blockquote { margin: 0 0 1em; padding: 0; padding-inline-start: 14px; border: 0; border-inline-start: 3px solid var(--line); color: var(--quiet); }
+body.document .assistant blockquote > :last-child { margin-bottom: 0; }
+body.document .assistant img { max-width: 100%; object-fit: contain; border-radius: 8px; vertical-align: middle; }
+body.document .assistant img:is(:not([height]), [width]) { height: auto; }
+body.document .assistant img[align=right] { float: right; margin: 0 0 12px 16px; }
+body.document .assistant img[align=left] { float: left; margin: 0 16px 12px 0; }
+body.document :is([align=center], center) { text-align: center; }
+body.document [align=right] { text-align: right; }
+body.document .assistant code { font-size: 0.89em; }
+
+body.document .assistant pre { margin: 0 0 1em; min-width: 0; width: auto; max-width: 100%; }
+body.document .assistant pre code { font-size: calc(var(--text) - 2px); line-height: 1.55; padding: 12px 14px; }
+/* Written as HTML, as trees of folders often are. */
+body.document .assistant pre:not(:has(> code)) { padding: 12px 14px; overflow-x: auto; font: calc(var(--text) - 2px)/1.55 var(--mono); }
+body.document.wrap .assistant :is(pre, pre code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A diff's rows reach the box's edges, and go as far as their text. */
+body.document .assistant pre :is(.hljs-addition, .hljs-deletion) { width: auto; min-width: calc(100% + 28px); margin: 0 -14px; padding: 0 14px; }
+body.document .assistant pre .copy:focus-visible { opacity: 1; }
+
+body.document .table { overflow-x: auto; margin: 0 0 1em; border: 1px solid var(--line); border-radius: 10px; }
+body.document .assistant table { display: table; width: 100%; max-width: none; margin: 0; font-size: 0.93em; line-height: 1.5; }
+body.document .assistant :is(th, td) { padding: 7px 12px; border: 0; }
+body.document .assistant :is(th, td):not([align]) { text-align: start; }
+/* The name of an option isn't broken: the table scrolls. */
+body.document .assistant code.whole { white-space: nowrap; }
+body.document .assistant tr + tr > *, body.document .assistant thead + tbody > tr:first-child > * { border-top: 1px solid var(--line); }
+body.document .assistant th { background: var(--softer); color: var(--fg); white-space: nowrap; }
+
+/* Sentences get room for a few words a line; the table then scrolls sideways where the panel is narrow. */
+body.document .assistant td.long { min-width: 13em; }
+
+/* A task: its box, ticked or not, where the bullet would be. */
+body.document li:has(> input, > p:first-child > input) { list-style: none; }
+body.document .assistant input { appearance: none; position: relative; box-sizing: border-box; font: inherit; width: 0.83em; height: 0.83em; margin: 0; margin-inline: -1.22em 0.18em; vertical-align: -0.13em; border: 1.5px solid var(--faint); border-radius: 4px; }
+body.document .assistant input:checked { border-color: transparent; background: color-mix(in srgb, var(--green) 80%, var(--bg)); }
+body.document .assistant input:checked::after { content: ''; position: absolute; left: 50%; top: 44%; width: 26%; height: 54%; border: solid #fff; border-width: 0 1.5px 1.5px 0; transform: translate(-50%, -50%) rotate(42deg); }
+
+body.document .call { --kind: #3b82f6; }
+body.document.colorblind .call { --kind: var(--blue); }
+body.document .assistant .call { padding: 10px 14px; border: 0; border-radius: 10px; background: color-mix(in srgb, var(--kind) 9%, var(--bg)); color: inherit; }
+body.document .assistant .call-tip { --kind: var(--green); }
+body.document .assistant .call-important { --kind: var(--violet); }
+body.document .assistant .call-warning { --kind: var(--amber); }
+body.document .assistant .call-caution { --kind: var(--red); }
+body.document .assistant .kind { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; font-weight: 600; color: color-mix(in srgb, var(--kind) 72%, var(--fg)); }
+html.light body.document .assistant .kind { color: color-mix(in srgb, var(--kind) 52%, var(--fg)); }
+body.document :is(.kind, .picture) svg { flex: none; width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* What a file says about itself at its top. */
+body.document .front { margin: 0 0 1.4em; padding: 10px 14px; border-radius: 12px; background: var(--softer); font-size: 0.9em; line-height: 1.5; }
+body.document .front > div { display: grid; grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr); gap: 12px; padding: 3px 0; }
+body.document .front dt { color: var(--quiet); overflow-wrap: anywhere; }
+body.document .front dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+body.document .picture { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; box-sizing: border-box; padding: 1px 9px 1px 7px; border-radius: 6px; background: var(--softer); color: var(--quiet); font-size: 0.86em; line-height: 1.7; text-decoration: none; vertical-align: middle; }
+body.document a.picture:hover, body.document a:hover > .picture { background: var(--soft); color: var(--fg); }
+body.document a:has(> .picture) { text-decoration: none; }
+body.document a.path { text-decoration: none; border-bottom: 0; }
+body.document a.path code { border-bottom: 1px dotted var(--faint); }
+body.document a.path:hover code { background: color-mix(in srgb, var(--fg) 14%, var(--bg)); }
+body.document a:focus-visible, body.document summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+body.document .assistant kbd { display: inline-block; min-width: 1.1em; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--softer); font: 0.86em/1.5 var(--font); text-align: center; }
+body.document .assistant :is(sub, sup) { font-size: 0.76em; line-height: 0; }
+body.document details { margin: 0 0 1em; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; }
+body.document summary { cursor: pointer; font-weight: 600; color: var(--fg); }
+body.document details[open] > summary { margin-bottom: 0.6em; }
+body.document details > :last-child { margin-bottom: 0; }
+body.document .footnotes { margin-top: 2.4em; padding-top: 1em; border-top: 1px solid var(--line); font-size: 0.9em; color: var(--quiet); }
+body.document .footnotes li > p { display: inline; }
+body.document .footnotes li > a { margin-left: 6px; text-decoration: none; }
+body.document mark:not(.hit) { background: color-mix(in srgb, var(--amber) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* Written again while it is read: what is new shows itself, and then is text like the rest. */
+.changed, .named { animation: lit 1600ms ease-out; border-radius: 6px; --lit: color-mix(in srgb, var(--green) 16%, transparent); }
+.named { --lit: rgba(47, 111, 237, 0.26); }
+@keyframes lit { 0%, 25% { background-color: var(--lit); } }
+
+body.document .find { left: auto; right: 12px; max-width: calc(100% - 24px); box-sizing: border-box; }
+body.document .find input { flex: 0 1 200px; min-width: 60px; }
+body.document .find .count { white-space: nowrap; min-width: 54px; }
+@media (max-width: 440px) {
+  body.document main { padding: 16px 14px 44px; }
+  body.document .front > div { grid-template-columns: minmax(0, 6.5em) minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { .changed, .named { animation-timing-function: step-end; } }

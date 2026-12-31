@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import omux
 @testable import OmuxCore
@@ -44,6 +45,13 @@ final class ChangesTests: XCTestCase {
         XCTAssertEqual(Git.gitDirectory(repo + "/sub"), root + "/.git")
         XCTAssertEqual(Git.gitDirectory(linked), root + "/.git/worktrees/" + (linked as NSString).lastPathComponent)
         XCTAssertNil(Git.gitDirectory(NSTemporaryDirectory()))
+        // The quick look agrees with git, a worktree's `.git` file and a link into a checkout included.
+        let link = repo + "-link"
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: link) }
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: repo + "/sub")
+        for dir in [repo, repo + "/sub", linked, link] { XCTAssertTrue(Git.mayBeInRepository(dir), dir) }
+        XCTAssertFalse(Git.mayBeInRepository(NSTemporaryDirectory()))
+        XCTAssertFalse(Git.mayBeInRepository("/"))
     }
 
     /// A commit in a session in a subfolder only touches the repository's .git, above the
@@ -73,6 +81,49 @@ final class ChangesTests: XCTestCase {
         try await waitUntil { changes.files.count == 1 }
         commit("second", in: linked)
         try await waitUntil { changes.files.isEmpty }
+    }
+
+    /// Every change of session emptied the list and said "Not a Git repository" until git had
+    /// been asked again, also for a session in the same folder.
+    @MainActor
+    func testTheListStaysWhenAnotherSessionIsShown() async throws {
+        let repo = try makeRepo(), other = try makeRepo()
+        try "two\n".write(toFile: repo + "/sub/file.txt", atomically: true, encoding: .utf8)
+        let changes = Changes()
+        changes.track(tabID: UUID(), dir: repo, worktree: nil)
+        XCTAssertFalse(changes.looked, "nothing is said about a folder before it was looked at")
+        try await waitUntil { changes.files.count == 1 }
+        XCTAssertTrue(changes.looked)
+
+        let second = UUID()
+        changes.track(tabID: second, dir: repo, worktree: nil)
+        XCTAssertEqual(changes.tabID, second)
+        XCTAssertTrue(changes.isRepo)
+        XCTAssertEqual(changes.files.count, 1, "the same folder has the same changes")
+        // Still watched for the session that is shown now.
+        try "new\n".write(toFile: repo + "/sub/more.txt", atomically: true, encoding: .utf8)
+        try await waitUntil { changes.files.count == 2 }
+
+        changes.track(tabID: UUID(), dir: other, worktree: nil)
+        XCTAssertEqual(changes.files, [], "another folder doesn't show this one's")
+        try await waitUntil { changes.isRepo }
+        XCTAssertEqual(changes.files, [])
+
+        // Changed while it was away: shown as it was, then as it is.
+        commit("second", in: repo)
+        git(["add", "."], in: repo)
+        changes.track(tabID: UUID(), dir: repo, worktree: nil)
+        XCTAssertTrue(changes.isRepo)
+        XCTAssertEqual(changes.files.count, 2)
+        try await waitUntil { changes.files.map(\.path) == ["sub/more.txt"] }
+
+        // No repository any more when it is shown again.
+        changes.track(tabID: UUID(), dir: other, worktree: nil)
+        try FileManager.default.removeItem(atPath: repo + "/.git")
+        changes.track(tabID: UUID(), dir: repo, worktree: nil)
+        try await waitUntil { !changes.isRepo }
+        XCTAssertEqual(changes.files, [])
+        XCTAssertTrue(changes.looked)
     }
 
     @MainActor
@@ -143,6 +194,138 @@ final class ChangesTests: XCTestCase {
         try String(repeating: "line\n", count: 400_000).write(toFile: big, atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(atPath: repo + "/link", withDestinationPath: big)
         XCTAssertNil(Git.textLines(atPath: repo + "/link"))
+    }
+
+    /// In a Gemini session the button said Claude, and in a stopped one too.
+    @MainActor
+    func testNotesNameWhoGetsThem() {
+        let tabs = [SessionProvider.claude, .codex, .gemini, .shell].map { provider in
+            var tab = TabItem(name: provider.label)
+            tab.provider = provider
+            return tab
+        }
+        let store = Store(testing: [TabGroup(name: "p", tabs: tabs)])
+        XCTAssertEqual(tabs.map { store.receiver($0.id) }, ["Claude Code", "Codex", "Gemini", "the agent"])
+        XCTAssertEqual(store.receiver(nil), "the agent")
+    }
+
+    // MARK: The open diff
+
+    private func diff(_ lines: [String]) -> [DiffLine] { Git.parseDiff(lines.joined(separator: "\n")) }
+    private var before: [DiffLine] {
+        diff(["@@ -1,6 +1,8 @@ class A", " func a() {", "+    one()", " }", " ", " func b() {", "+    two()", " }"])
+    }
+    /// Another line above, and the call in the second function written anew.
+    private var after: [DiffLine] {
+        diff(["@@ -1,6 +1,9 @@ class A", " func a() {", "+    zero()", "+    one()", " }", " ", " func b() {", "+    three()", " }"])
+    }
+
+    /// The counts of a file say nothing of its text: the panel is told of every look.
+    @MainActor
+    func testAnEditWithTheSameCountsIsToldOf() async throws {
+        let repo = try makeRepo()
+        try "two\n".write(toFile: repo + "/sub/file.txt", atomically: true, encoding: .utf8)
+        let changes = Changes()
+        changes.track(tabID: UUID(), dir: repo, worktree: nil)
+        try await waitUntil { changes.files.count == 1 }
+        let files = changes.files
+        var looks = 0
+        let told = changes.refreshed.sink { looks += 1 }
+        try "three\n".write(toFile: repo + "/sub/file.txt", atomically: true, encoding: .utf8)
+        try await waitUntil { looks > 0 }
+        told.cancel()
+        XCTAssertEqual(changes.files, files)
+        let lines = await changes.diff(for: files[0])
+        XCTAssertEqual(lines.filter { $0.kind == .added }.map(\.text), ["three"])
+    }
+
+    /// At every edit the open diff was emptied, and whoever read it was back at its top.
+    @MainActor
+    func testTheOpenDiffStaysWhereItIsRead() async throws {
+        let repo = try makeRepo()
+        var lines = (1...300).map { "line \($0)" }
+        func write() throws { try (lines.joined(separator: "\n") + "\n").write(toFile: repo + "/sub/file.txt", atomically: true, encoding: .utf8) }
+        try write()
+        let store = Store(testing: [TabGroup(name: "p", directory: repo, tabs: [TabItem(name: "a", directory: repo)])])
+        store.selectedTabID = store.groups[0].tabs[0].id
+        Changes.shared.track(tabID: store.selectedTabID, dir: repo, worktree: nil)
+        defer { Changes.shared.track(tabID: nil, dir: nil, worktree: nil) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ChangesPanel(theme: .dark).environmentObject(store))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        func lists(_ view: NSView?) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view?.subviews.flatMap(lists) ?? [] }
+        func height(_ list: NSScrollView) -> CGFloat { list.documentView?.frame.height ?? 0 }
+        try await waitUntil { lists(window.contentView).contains { height($0) > 4000 } }
+        let list = try XCTUnwrap(lists(window.contentView).first { height($0) > 4000 }), clip = list.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 2000))
+        list.reflectScrolledClipView(clip)
+        try await Task.sleep(for: .milliseconds(300))
+
+        let before = height(list)
+        lines[290] = "another"
+        lines.append("one more")
+        try write()
+        // Looked at all the while: a jump that is made good again is one as well.
+        for _ in 0..<1000 where height(list) <= before + 10 && clip.bounds.minY > 1999 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertGreaterThan(height(list), before + 10, "the new line isn't shown")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(clip.bounds.minY, 2000, accuracy: 1)
+    }
+
+    /// What is read or typed in a diff stays where it is while lines come and go around it.
+    func testRowsKeepTheirIDsWhenTheDiffChanges() {
+        let old = DiffRow.rows(before, after: [])
+        XCTAssertEqual(old.map(\.id), Array(0..<8))
+        let new = DiffRow.rows(after, after: old)
+        XCTAssertEqual(new.map(\.line), after)
+        // The header, "func a", the new line, "one", "}", the blank one, "func b", the changed line, "}".
+        XCTAssertEqual(new.map(\.id), [0, 1, 8, 2, 3, 4, 5, 9, 7])
+        XCTAssertEqual(DiffRow.rows(before, after: new).map(\.id), [0, 1, 2, 3, 4, 5, 10, 7])
+    }
+
+    /// Notes were tied to a row's number, and sat beside another line once one came in above.
+    @MainActor
+    func testNotesGoAlongWithTheirLines() throws {
+        let changes = Changes(), tab = UUID()
+        changes.track(tabID: tab, dir: nil, worktree: nil)
+        let rows = DiffRow.rows(before, after: []), moved = DiffRow.rows(after, after: rows)
+        func leave(_ text: String, at row: Int) { changes.setNote(text, at: row, of: rows, path: "a.swift") }
+        func texts(at row: Int) -> [String] { (changes.notes[tab] ?? []).filter { $0.lineIndex == row }.map(\.text) }
+        leave("on one", at: 2)
+        leave("on the second brace", at: 7)
+        leave("on two", at: 6)
+        leave("on func b", at: 5)
+        changes.setNote("elsewhere", at: 2, of: rows, path: "b.swift")
+
+        changes.moveNotes(path: "a.swift", to: after)
+        XCTAssertEqual(texts(at: 3), ["on one"])
+        XCTAssertEqual(texts(at: 8), ["on the second brace"])
+        // Its line is gone, the note isn't: it is at the one above, beside the note that is there.
+        XCTAssertEqual(texts(at: 6), ["on two", "on func b"])
+        XCTAssertEqual(texts(at: 2), ["elsewhere"], "another file's notes stay")
+        XCTAssertEqual(changes.notes[tab]?.first?.lineNumber, 3)
+
+        // Nothing to go along with: left as it was, for when there is. A new file caught while it
+        // is being written has only a row that says it can't be shown.
+        for nothing in [[], [DiffLine(index: 0, kind: .info, oldNumber: nil, newNumber: nil, text: "Binary or large file")]] {
+            changes.moveNotes(path: "a.swift", to: nothing)
+            XCTAssertEqual(texts(at: 3), ["on one"])
+            changes.moveNotes(path: "a.swift", to: after)
+            XCTAssertEqual(texts(at: 3), ["on one"])
+        }
+
+        // One of two notes at a line is written anew, the other stays.
+        let edited = try XCTUnwrap(changes.notes[tab]?.first { $0.text == "on two" })
+        changes.setNote("on three", at: moved[6].id, of: moved, path: "a.swift", replacing: edited.id)
+        XCTAssertEqual(texts(at: 6), ["on func b", "on three"])
+        changes.setNote(" ", at: moved[6].id, of: moved, path: "a.swift", replacing: changes.notes[tab]?.last?.id)
+        XCTAssertEqual(texts(at: 6), ["on func b"])
+
+        // One begun before the diff changed is added at its line as it is now.
+        changes.setNote("typed meanwhile", at: rows[2].id, of: moved, path: "a.swift")
+        XCTAssertEqual(texts(at: 3), ["on one", "typed meanwhile"])
     }
 
     /// Notes were typed straight into the terminal and submitted. In a session whose agent had
@@ -282,14 +465,5 @@ final class ChangesTests: XCTestCase {
 
     func testBlobIDsAreUnknownWhenGitDoesNotRun() {
         XCTAssertNil(Git.blobIDs(dir: "/nonexistent-\(UUID().uuidString)", paths: ["a"]))
-    }
-
-    @MainActor
-    private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now + timeout
-        while !condition() {
-            guard ContinuousClock.now < end else { return XCTFail("Timed out") }
-            try await Task.sleep(for: .milliseconds(100))
-        }
     }
 }

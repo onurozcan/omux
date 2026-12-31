@@ -1,76 +1,21 @@
 import AppKit
 import SwiftUI
 
-struct QuickSwitcher: View {
-    @EnvironmentObject var store: Store
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @FocusState private var focused: Bool
-
-    private struct Match: Identifiable {
-        let tab: TabItem
-        let group: TabGroup
-        var id: UUID { tab.id }
-    }
-
-    private var matches: [Match] {
-        store.allTabs
-            .map { Match(tab: $0.tab, group: $0.group) }
-            .filter { m in
-                query.isEmpty ||
-                    "\(m.tab.name) \(m.group.name) \(store.runtime[m.tab.id]?.title ?? "")"
-                    .localizedCaseInsensitiveContains(query)
-            }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            TextField("Jump to session…", text: $query)
-                .textFieldStyle(.plain)
-                .font(.title3)
-                .padding(12)
-                .focused($focused)
-                .onSubmit { if let first = matches.first { pick(first.id) } }
-            Divider()
-            List(matches.prefix(15)) { match in
-                Button { pick(match.id) } label: {
-                    HStack {
-                        Circle()
-                            .fill(store.runtime[match.id]?.statusColor ?? match.tab.color.color ?? Color.secondary.opacity(0.35))
-                            .frame(width: 8, height: 8)
-                        Text(match.tab.name)
-                        Text(match.group.name).foregroundStyle(.secondary)
-                        Spacer()
-                        if let line = store.runtime[match.id]?.statusLine() {
-                            Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .listStyle(.plain)
-        }
-        .frame(width: 460, height: 380)
-        .onAppear { focused = true }
-        .onExitCommand { dismiss() }
-    }
-
-    private func pick(_ id: UUID) {
-        store.selectedTabID = id
-        dismiss()
-    }
+private extension String {
+    /// The whole path of a folder shown from the home folder on.
+    var expandedFolder: String { (self as NSString).expandingTildeInPath }
 }
 
 private func chooseDirectory(current: String) -> String? {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
+    panel.canCreateDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = false
     if !current.isEmpty {
         panel.directoryURL = URL(fileURLWithPath: (current as NSString).expandingTildeInPath)
     }
-    return panel.runModal() == .OK ? panel.url?.path : nil
+    return panel.runModal() == .OK ? panel.url?.path.tildeAbbreviated : nil
 }
 
 struct TabEditSheet: View {
@@ -104,19 +49,23 @@ struct TabEditSheet: View {
         }
     }
 
-    var body: some View {
+    @ViewBuilder private var fields: some View {
         let group = store.group(containing: tabID)
         Form {
             TextField("Name", text: $name)
-            HStack {
-                TextField("Folder", text: $directory, prompt: Text(group?.directory ?? "~"))
-                Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
-            }
-            if !provider.startsAutomatically(in: directory.isEmpty ? group?.directory ?? "~" : directory) {
-                HomeFolderHint(provider: provider)
+            if let group, group.isRemote {
+                RemoteFolderField(host: group.host ?? "", folder: $directory, prompt: group.directory ?? "~")
+            } else {
+                HStack {
+                    TextField("Folder", text: $directory, prompt: Text(group?.directory?.tildeAbbreviated ?? "~")).help(directory)
+                    Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
+                }
+                if !provider.startsAutomatically(in: directory.isEmpty ? group?.directory ?? "~" : directory) {
+                    HomeFolderHint(provider: provider)
+                }
             }
             Picker("Command", selection: $mode) {
-                ForEach(CommandMode.allCases.filter { $0 != .gemini || (Persistence.workspaceEnabled && group?.isRemote == false) }) { Text($0.rawValue).tag($0) }
+                ForEach(CommandMode.allCases.filter { $0 != .gemini || group?.isRemote == false }) { Text($0.rawValue).tag($0) }
             }
             if mode == .custom {
                 TextField("Command", text: $customCommand, prompt: Text("claude"))
@@ -141,6 +90,15 @@ struct TabEditSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Edit session").font(.headline)
+            fields
+            Text("A new folder or command applies the next time the session starts.")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -152,7 +110,7 @@ struct TabEditSheet: View {
         .onAppear {
             guard let tab = store.tab(tabID) else { return }
             name = tab.name
-            directory = tab.directory ?? ""
+            directory = store.group(containing: tabID)?.isRemote == true ? tab.directory ?? "" : (tab.directory ?? "").tildeAbbreviated
             switch tab.provider {
             case .claude:
                 if let command = tab.command, command != "claude" { mode = .custom; customCommand = command }
@@ -178,10 +136,10 @@ struct TabEditSheet: View {
     }
 
     private func save() {
+        if name.trimmingCharacters(in: .whitespaces) != store.tab(tabID)?.name { store.rename(tabID, to: name) }
         store.updateTab(tabID) { tab in
-            let trimmed = name.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty, trimmed != tab.name { tab.name = trimmed; tab.autoName = false }
-            tab.directory = directory.isEmpty ? nil : directory
+            // On another machine "~" is the home folder there.
+            tab.directory = directory.isEmpty ? nil : store.group(containing: tabID)?.isRemote == true ? directory : directory.expandedFolder
             switch mode {
             case .inherit: tab.command = nil; tab.provider = nil
             case .claude: tab.command = "claude"; tab.provider = .claude
@@ -214,6 +172,7 @@ struct GroupEditSheet: View {
     @State private var model = ""
     @State private var effort = ""
     @State private var skipPermissions = false
+    @State private var agentTools = false
     @State private var host = ""
     /// The icon on file, a newly chosen one not yet saved, and whether the picture is to go.
     @State private var iconFile: String?
@@ -257,7 +216,7 @@ struct GroupEditSheet: View {
                     .padding(.horizontal, 9).padding(.vertical, 5).background(WorkspaceStyle.hover, in: Capsule())
             }.padding(.horizontal, 22).padding(.top, 22)
             Picker("Project settings", selection: $page) {
-                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Page.allCases.filter { $0 != .worktrees || !remote }, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 22).padding(.top, 20)
 
             Form {
@@ -279,11 +238,10 @@ struct GroupEditSheet: View {
             }.padding(.horizontal, 22).padding(.vertical, 15)
         }
         .frame(width: 524, height: 508)
-        .background(WorkspaceStyle.background)
         .onAppear {
             guard let group = store.groups.first(where: { $0.id == groupID }) else { return }
             name = group.name
-            directory = group.directory ?? ""
+            directory = group.isRemote ? group.directory ?? "" : (group.directory ?? "").tildeAbbreviated
             command = group.command ?? ""
             provider = command == group.provider.command ? group.provider : .custom
             useWorktrees = group.useWorktrees
@@ -292,6 +250,7 @@ struct GroupEditSheet: View {
             model = group.model ?? ""
             effort = group.effort ?? ""
             skipPermissions = group.skipPermissions
+            agentTools = group.agentTools
             host = group.host ?? ""
             iconFile = group.icon
         }
@@ -329,7 +288,7 @@ struct GroupEditSheet: View {
                 }
             } else {
                 HStack {
-                    TextField("Folder", text: $directory, prompt: Text("~"))
+                    TextField("Folder", text: $directory, prompt: Text("~")).help(directory)
                     Button("Choose…") { if let dir = chooseDirectory(current: directory) { directory = dir } }
                 }
             }
@@ -342,7 +301,7 @@ struct GroupEditSheet: View {
     @ViewBuilder private var sessions: some View {
         Section("Session defaults") {
             Picker("Default agent", selection: $provider) {
-                ForEach(SessionProvider.allCases.filter { $0 != .gemini || (Persistence.workspaceEnabled && !remote) }) { Text($0.label).tag($0) }
+                ForEach(SessionProvider.allCases.filter { $0 != .gemini || !remote }) { Text($0.label).tag($0) }
             }
             if provider == .custom {
                 TextField("Command", text: $command)
@@ -352,7 +311,7 @@ struct GroupEditSheet: View {
                 Text("Gemini opens in chat. Choose the model and approval mode in the composer.").font(.caption).foregroundStyle(.secondary)
             }
             if provider == .claude || provider == .codex {
-                TextField("Model", text: $model, prompt: Text(provider == .codex ? "Codex's default" : "claude-opus-5-5, or the plan's default"))
+                TextField("Model", text: $model, prompt: Text(provider == .codex ? "Codex's default" : "claude-opus-5-6, or the plan's default"))
                     .font(.system(.body, design: .monospaced))
                 Picker("Effort", selection: $effort) {
                     Text("Default").tag("")
@@ -368,7 +327,15 @@ struct GroupEditSheet: View {
             Picker("View", selection: $sessionView) {
                 Text("Use app settings").tag("")
                 Text("Terminal").tag("terminal")
-                Text("Transcript").tag("transcript")
+                Text("Chat").tag("transcript")
+            }
+        }
+        if !remote {
+            Section("omux tools") {
+                Toggle("Let agents use omux", isOn: $agentTools)
+                Text("Agents can open this project's local pages in the Browser and look at them, show you files and changes, notify you, and use the project's notes. Starting or messaging another session follows the agent's own permission settings.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         if !remote, !provider.startsAutomatically(in: directory.isEmpty ? "~" : directory) {
@@ -415,7 +382,7 @@ struct GroupEditSheet: View {
             // Only what ssh takes as a destination: never something it would read as an option.
             if machine.isEmpty { group.host = nil } else if RemoteMachines.isValid(machine) { group.host = machine; RemoteMachines.shared.remember(machine) }
             group.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? group.name : name
-            group.directory = directory.isEmpty ? nil : directory
+            group.directory = directory.isEmpty ? nil : group.isRemote ? directory : directory.expandedFolder
             group.command = provider == .custom ? command : provider.command
             group.provider = provider == .custom ? SessionProvider.infer(command: command) : provider
             group.useWorktrees = useWorktrees
@@ -425,6 +392,7 @@ struct GroupEditSheet: View {
             group.model = trimmedModel.isEmpty ? nil : trimmedModel
             group.effort = effort.isEmpty ? nil : effort
             group.skipPermissions = skipPermissions && group.provider == .claude
+            group.agentTools = agentTools && !group.isRemote
         }
         dismiss()
     }
@@ -439,6 +407,8 @@ struct RecentSessionsSheet: View {
     @State private var byFolder = false
     @State private var provider = SessionProvider.claude
     @State private var error: String?
+    /// The marked row, counted from the top: the arrow keys move it and Return opens it.
+    @State private var index = 0
     @FocusState private var focused: Bool
 
     private var matches: [RecentConversation] {
@@ -456,6 +426,14 @@ struct RecentSessionsSheet: View {
         return order.map { ($0, grouped[$0]!) }
     }
 
+    /// The rows from top to bottom. The text field's actions read them and the marked one as they
+    /// are when a key is pressed: SwiftUI may still hold the closure of an earlier drawing.
+    private var rows: [RecentConversation] { byFolder ? folders.flatMap(\.sessions) : matches }
+    private var marked: RecentConversation? {
+        let rows = rows
+        return rows.indices.contains(index) ? rows[index] : nil
+    }
+
     private var openIDs: Set<String> {
         Set(store.allTabs.compactMap { entry in
             switch store.provider(of: entry.tab) {
@@ -468,13 +446,16 @@ struct RecentSessionsSheet: View {
     }
 
     var body: some View {
+        let mark = marked?.id
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 TextField("Search recent conversations…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($focused)
-                    .onSubmit { if let first = matches.first { pick(first) } }
+                    .onKeyPress(.upArrow) { index = max(0, index - 1); return .handled }
+                    .onKeyPress(.downArrow) { index = max(0, min(index + 1, rows.count - 1)); return .handled }
+                    .onSubmit { if let marked { pick(marked) } }
                 Picker("", selection: $byFolder) {
                     Text("Recent").tag(false)
                     Text("By folder").tag(true)
@@ -487,7 +468,7 @@ struct RecentSessionsSheet: View {
             Picker("Agent", selection: $provider) {
                 Text("Claude Code").tag(SessionProvider.claude)
                 Text("Codex").tag(SessionProvider.codex)
-                if Persistence.workspaceEnabled { Text("Gemini").tag(SessionProvider.gemini) }
+                Text("Gemini").tag(SessionProvider.gemini)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 12)
@@ -500,26 +481,31 @@ struct RecentSessionsSheet: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
-                    if byFolder {
-                        ForEach(folders, id: \.folder) { entry in
-                            Section(entry.folder) {
-                                ForEach(entry.sessions) { row($0, showFolder: false) }
+                ScrollViewReader { proxy in
+                    List {
+                        if byFolder {
+                            ForEach(folders, id: \.folder) { entry in
+                                Section(entry.folder) {
+                                    ForEach(entry.sessions) { row($0, showFolder: false, marked: $0.id == mark) }
+                                }
                             }
+                        } else {
+                            ForEach(matches) { row($0, showFolder: true, marked: $0.id == mark) }
                         }
-                    } else {
-                        ForEach(matches) { row($0, showFolder: true) }
                     }
+                    .listStyle(.plain)
+                    .onChange(of: index) { if let marked { proxy.scrollTo(marked.id) } }
                 }
-                .listStyle(.plain)
             }
         }
         .frame(width: 560, height: 440)
         .onAppear { provider = store.selectedProvider.isAgent ? store.selectedProvider : .claude }
         .onExitCommand { dismiss() }
+        .onChange(of: query) { index = 0 }
+        .onChange(of: byFolder) { index = 0 }
         .task(id: provider) {
             focused = true
-            loaded = false; error = nil; sessions = []
+            loaded = false; error = nil; sessions = []; index = 0
             do {
                 let result: [RecentConversation]
                 if provider == .gemini {
@@ -538,7 +524,7 @@ struct RecentSessionsSheet: View {
         }
     }
 
-    private func row(_ session: RecentConversation, showFolder: Bool) -> some View {
+    private func row(_ session: RecentConversation, showFolder: Bool, marked: Bool) -> some View {
         Button { pick(session) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
@@ -557,7 +543,9 @@ struct RecentSessionsSheet: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
+            .padding(6)
             .contentShape(Rectangle())
+            .background(.primary.opacity(marked ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
     }

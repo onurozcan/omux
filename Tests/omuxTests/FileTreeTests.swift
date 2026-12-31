@@ -70,13 +70,23 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(tree.children?.map(\.name), ["zz", "aa", "new.txt", "mid.txt", "old.txt"])
     }
 
-    func testAFolderThatCannotBeReadIsEmptyAndALongOneIsCut() throws {
+    /// A folder that couldn't be read looked empty, and a long one complete.
+    func testAFolderSaysWhatItDoesNotList() throws {
         let missing = FileNode.read(folder.appendingPathComponent("nothing here"), expanded: [], byDate: false)
         XCTAssertEqual(missing.children?.count, 0)
+        XCTAssertEqual(missing.note?.text, "This folder can't be read")
+        XCTAssertNotNil(missing.note?.reason)
+
+        XCTAssertNil(FileNode.read(folder, expanded: [], byDate: false).note)
+        try make(".DS_Store")
+        XCTAssertNil(FileNode.read(folder, expanded: [], byDate: false).note, "the Finder's own, in a folder that is empty")
+        try make("node_modules/pkg/index.js")
+        XCTAssertEqual(FileNode.read(folder, expanded: [], byDate: false).note?.text, "Only hidden files here")
 
         for index in 0..<(FileNode.most + 20) { try make(String(format: "f%04d.txt", index)) }
         let long = FileNode.read(folder, expanded: [], byDate: false)
         XCTAssertEqual(long.children?.count, FileNode.most)
         XCTAssertEqual(long.children?.first?.name, "f0000.txt")
+        XCTAssertEqual(long.note?.text, "20 more not shown")
     }
 }

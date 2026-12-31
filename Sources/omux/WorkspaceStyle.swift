@@ -5,10 +5,9 @@ enum WorkspaceStyle {
     static let headerHeight: CGFloat = 55
     static let railWidth: CGFloat = 57
     static let columnWidth: CGFloat = 298
-    static let maxWidth: CGFloat = 1280
-    static func gutter(_ width: CGFloat) -> CGFloat { min(60, max(18, (width + columnWidth) * 0.0355), width * 0.064) }
 
-    private static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
+    /// One colour for the light and one for the dark appearance.
+    static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
         func rgb(_ v: UInt32) -> NSColor {
             NSColor(srgbRed: CGFloat(v >> 16) / 255, green: CGFloat(v >> 8 & 255) / 255,
                     blue: CGFloat(v & 255) / 255, alpha: 1)
@@ -26,7 +25,7 @@ enum WorkspaceStyle {
     static let ink = pair(0x161b20, 0xf5f6f7)
     static let text = pair(0x374148, 0xd6dadd)
     static let muted = pair(0x606b72, 0xa1a8ae)
-    static let faint = pair(0x6a757e, 0x969ea5)
+    static let faint = pair(0x656f78, 0x969ea5)
     static let hairline = pair(0xe2e6e9, 0x2b2e31)
     static let stroke = pair(0xd9dfe2, 0x383c40)
     static let hover = pair(0xe5ebee, 0x272b2e)
@@ -37,57 +36,36 @@ enum WorkspaceStyle {
     static let ice = pair(0x226cbb, 0x74bcff)
     static let violet = pair(0x7753c6, 0xb79afa)
     static let amber = pair(0x9b5908, 0xf2b662)
-    static let coral = pair(0xc95025, 0xff9065)
     static let red = pair(0xc0314d, 0xff8196)
 
     static let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? NSUserName()
     static let initials = NSFullUserName().split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
 }
 
-extension Color {
-    static let workspaceMint = WorkspaceStyle.accent
-}
-
 extension View {
-    func workspacePanel(radius: CGFloat = 14) -> some View {
+    func workspacePanel(radius: CGFloat = 12) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return background(WorkspaceStyle.paper, in: shape)
             .overlay(shape.strokeBorder(WorkspaceStyle.hairline).allowsHitTesting(false))
     }
+
+    /// A card over the message box: a request, a question, a plan. The edge is what tells it from
+    /// the page in the light theme.
+    func promptCard() -> some View { workspacePanel(radius: 12).padding(.horizontal, 12).padding(.vertical, 3) }
+
+    /// The tooltip of a button that is only an icon, and its name for VoiceOver, which would
+    /// otherwise read the picture's.
+    func named(_ text: String) -> some View { help(text).accessibilityLabel(text) }
+
+    /// Every sheet stands on the same surface, a step lighter than the window behind it. The
+    /// system's own is blue beside omux's greys.
+    func sheetSurface() -> some View { presentationBackground(WorkspaceStyle.raised) }
 
     func workspaceHeader(_ background: Color = WorkspaceStyle.background) -> some View {
         frame(height: WorkspaceStyle.headerHeight)
             .background(background)
             .overlay(alignment: .bottom) { WorkspaceStyle.hairline.frame(height: 1) }
             .actsAsTitleBar()
-    }
-}
-
-struct WorkspaceButton: ButtonStyle {
-    var primary = false
-    func makeBody(configuration: Configuration) -> some View {
-        LabelBody(configuration: configuration, primary: primary)
-    }
-
-    private struct LabelBody: View {
-        let configuration: ButtonStyle.Configuration
-        let primary: Bool
-        @Environment(\.isEnabled) private var enabled
-        @State private var hovering = false
-
-        var body: some View {
-            let highlighted = enabled && (hovering || configuration.isPressed)
-            let shape = RoundedRectangle(cornerRadius: primary ? 9 : 7, style: .continuous)
-            configuration.label
-                .font(.system(size: 12.5, weight: primary ? .semibold : .medium))
-                .foregroundStyle(primary ? WorkspaceStyle.onAccent : WorkspaceStyle.ink)
-                .lineLimit(1).padding(.horizontal, 12).frame(height: 32)
-                .background(primary ? WorkspaceStyle.accent : WorkspaceStyle.paper, in: shape)
-                .overlay(shape.strokeBorder(primary ? .clear : highlighted ? WorkspaceStyle.faint : WorkspaceStyle.stroke))
-                .overlay(shape.fill(.black.opacity(primary && highlighted ? 0.09 : 0)))
-                .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
-                .contentShape(shape).onHover { hovering = $0 }
-        }
     }
 }
 
@@ -107,8 +85,8 @@ struct WorkspaceProjectIcon: View {
     let pinned: Bool
     let size: CGFloat
 
-    init(group: TabGroup, size: CGFloat = 27) {
-        self.init(name: group.name, image: ProjectIcons.image(named: group.icon), pinned: group.pinned, size: size)
+    init(group: TabGroup) {
+        self.init(name: group.name, image: ProjectIcons.image(named: group.icon), pinned: group.pinned, size: 27)
     }
 
     init(name: String, image: NSImage?, pinned: Bool, size: CGFloat) {
@@ -118,17 +96,21 @@ struct WorkspaceProjectIcon: View {
         self.size = size
     }
 
+    /// The colour of a project's tile, wherever the project is named.
+    static func tint(of name: String) -> Color {
+        let hash = name.lowercased().unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) & 0x7fffffff }
+        let hues = [WorkspaceStyle.ice, WorkspaceStyle.violet, WorkspaceStyle.mint, WorkspaceStyle.amber, WorkspaceStyle.red, WorkspaceStyle.muted]
+        return hues[hash % hues.count]
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        let key = name.lowercased()
-        let hash = key.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) & 0x7fffffff }
-        let hues = [WorkspaceStyle.ice, WorkspaceStyle.violet, WorkspaceStyle.mint, WorkspaceStyle.amber, WorkspaceStyle.red, WorkspaceStyle.muted]
-        let tint = hues[hash % hues.count]
+        let tint = Self.tint(of: name)
         Group {
             if let image {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
-                Text(ProjectIcons.initials(name))
+                Text(ProjectIcons.tile(name))
                     .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
                     .lineLimit(1).minimumScaleFactor(0.75)
                     .foregroundStyle(pinned ? Color.white : tint)
@@ -147,30 +129,3 @@ struct WorkspaceProjectIcon: View {
     }
 }
 
-struct WorkspaceEmblem: View {
-    let agent: FlowAgent?
-    var size: CGFloat = 34
-    var color: Color {
-        switch agent {
-        case .claude: WorkspaceStyle.coral
-        case .codex: WorkspaceStyle.ink
-        case .gemini: WorkspaceStyle.violet
-        case .opencode: WorkspaceStyle.ice
-        case nil: WorkspaceStyle.muted
-        }
-    }
-    var body: some View {
-        Group {
-            if let agent, agent.native {
-                ProviderLogo(provider: agent == .claude ? .claude : .codex, size: size * 0.62)
-            } else {
-                Image(systemName: agent == .gemini ? "sparkle" : agent == .opencode ? "chevron.left.forwardslash.chevron.right" : "terminal")
-                    .font(.system(size: size * 0.53))
-            }
-        }.foregroundStyle(color).frame(width: size, height: size)
-            .background(WorkspaceStyle.well, in: Circle())
-            .background(Circle().fill(WorkspaceStyle.paper).padding(-1))
-            .overlay(Circle().fill(color.opacity(agent == .codex ? 0 : 0.08)))
-            .overlay(Circle().strokeBorder(color.opacity(0.12)))
-    }
-}

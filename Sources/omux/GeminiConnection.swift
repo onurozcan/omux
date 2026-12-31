@@ -28,6 +28,8 @@ final class GeminiConnection {
     private var pending: [Int: CheckedContinuation<JSON, Error>] = [:]
     private var deadlines: [Int: Task<Void, Never>] = [:]
     private var closed = false
+    /// Whether this version of the CLI takes images as part of a prompt.
+    private(set) var acceptsImages = false
 
     func start(in folder: String, environment: [String: String]? = nil) async throws {
         var env = environment ?? ProcessInfo.processInfo.environment
@@ -77,6 +79,8 @@ final class GeminiConnection {
         let result = try await request("initialize", ["protocolVersion": 1, "clientCapabilities": JSON(),
                                                     "clientInfo": ["name": "omux", "version": "1"]])
         guard result["protocolVersion"] as? Int == 1 else { throw GeminiError("Unsupported Gemini CLI protocol. Update Gemini CLI.") }
+        let prompts = (result["agentCapabilities"] as? JSON)?["promptCapabilities"] as? JSON
+        acceptsImages = prompts?["image"] as? Bool == true
     }
 
     private func disconnected() {

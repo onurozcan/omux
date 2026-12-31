@@ -5,10 +5,12 @@ import SwiftUI
 
 struct SessionTabs: View {
     @EnvironmentObject var store: Store
+    /// Pinning and archiving, which the tabs' own menus do.
+    @ObservedObject private var workspace = WorkspaceSettings.shared
     let group: TabGroup
 
-    private var agents: [TabItem] { group.tabs.filter { store.provider(of: $0) != .shell } }
-    private var shells: [TabItem] { group.tabs.filter { store.provider(of: $0) == .shell } }
+    private var agents: [TabItem] { store.listedTabs(group).filter { store.provider(of: $0) != .shell } }
+    private var shells: [TabItem] { store.listedTabs(group).filter { store.provider(of: $0) == .shell } }
 
     /// The tab the row is scrolled to, counted from the left; arrows and the wheel move it.
     @State private var lead = 0
@@ -27,11 +29,11 @@ struct SessionTabs: View {
                 HStack(spacing: 2) {
                     // More tabs than fit: arrows step through them, as well as a sideways swipe.
                     if overflows {
-                        Button { step(-1, proxy) } label: { Image(systemName: "chevron.left").font(.system(size: 8, weight: .bold)) }
+                        Button { step(-1, proxy) } label: { Image(systemName: "chevron.left").font(.system(size: 9, weight: .bold)) }
                             .buttonStyle(IconButtonStyle(size: 18))
                             .foregroundStyle(.secondary)
                             .disabled(lead == 0)
-                            .help("Earlier sessions")
+                            .named("Earlier sessions")
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 2) {
@@ -41,7 +43,7 @@ struct SessionTabs: View {
                             Button { store.newTab(in: group.id) } label: { Image(systemName: "plus").font(.system(size: 10, weight: .semibold)) }
                                 .buttonStyle(IconButtonStyle(size: 22))
                                 .foregroundStyle(.secondary)
-                                .help("New session in \(group.name)")
+                                .named("New session in \(group.name)")
                         }
                         .background(GeometryReader { geo in
                             Color.clear.onAppear { contentWidth = geo.size.width }.onChange(of: geo.size.width) { _, width in contentWidth = width }
@@ -51,11 +53,11 @@ struct SessionTabs: View {
                         Color.clear.onAppear { rowWidth = geo.size.width }.onChange(of: geo.size.width) { _, width in rowWidth = width }
                     })
                     if overflows {
-                        Button { step(1, proxy) } label: { Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)) }
+                        Button { step(1, proxy) } label: { Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)) }
                             .buttonStyle(IconButtonStyle(size: 18))
                             .foregroundStyle(.secondary)
                             .disabled(lead >= agents.count - 1)
-                            .help("Later sessions")
+                            .named("Later sessions")
                     }
                 }
                 .onHover { hovering = $0 }
@@ -114,21 +116,29 @@ private struct SessionTab: View {
         WithRuntime(tab.id) { _ in
             let runtime = store.runtime[tab.id] ?? TabRuntime()
             // Waiting for an answer: the tab blinks slowly until it gets one, open or not.
-            let waiting = runtime.statusState == .blocked || runtime.needsAttention
+            let waiting = runtime.needsDecision
+            let state = [runtime.statusLine(showFolder: false), runtime.hasNews ? "not seen yet" : nil].compactMap { $0 }.joined(separator: " · ")
             HStack(spacing: 6) {
-                StatusDot(color: runtime.statusColor ?? tab.color.color ?? Color.secondary.opacity(0.4), pulsing: runtime.statusState == .working, size: 7)
+                // The mark turns into a close button, as in the session list, so the tab keeps its width.
+                SessionMark(tab: tab, runtime: runtime)
+                    .frame(width: 14)
+                    .opacity(open && hovering ? 0 : 1)
+                    .overlay {
+                        if open, hovering {
+                            Button { store.requestClose(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                                .buttonStyle(IconButtonStyle(size: 16))
+                                .foregroundStyle(.secondary)
+                                .named("Close session")
+                        }
+                    }
                 Text(tab.name)
                     .font(.system(size: 11, weight: open ? .semibold : .medium))
                     .foregroundStyle(open || waiting ? .primary : .secondary)
                     .lineLimit(1)
                     .frame(maxWidth: open ? 220 : 120, alignment: .leading)
                     .fixedSize()
-                if open, hovering {
-                    Button { store.requestClose(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)) }
-                        .buttonStyle(IconButtonStyle(size: 16))
-                        .foregroundStyle(.secondary)
-                        .help("Close session")
-                }
+                    .rowName(selected: open) { store.selectedTabID = tab.id }
+                    .accessibilityValue(state)
             }
             .padding(.horizontal, 9)
             .frame(height: 22)
@@ -140,7 +150,7 @@ private struct SessionTab: View {
             .contentShape(Capsule())
             .onTapGesture { store.selectedTabID = tab.id }
             .onHover { hovering = $0 }
-            .help([tab.name, waiting ? "waiting for you" : nil, runtime.statusLine(showFolder: false)].compactMap { $0 }.joined(separator: " · "))
+            .help([tab.name, state.nilIfEmpty].compactMap { $0 }.joined(separator: " · "))
             .contextMenu { TabMenu(tab: tab, groupID: groupID) }
         }
     }
@@ -159,14 +169,16 @@ private struct ShellChip: View {
             let runtime = store.runtime[tab.id] ?? TabRuntime()
             HStack(spacing: 5) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 7.5, weight: .bold))
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(runtime.busy ? AnyShapeStyle(Palette.working) : AnyShapeStyle(.tertiary))
                 Text(tab.name)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(open ? .primary : .secondary)
                     .lineLimit(1)
                     .frame(maxWidth: 110, alignment: .leading)
                     .fixedSize()
+                    .rowName(selected: open) { store.selectedTabID = tab.id }
+                    .accessibilityValue(runtime.busy ? "running" : "")
             }
             .padding(.horizontal, 8)
             .frame(height: 22)

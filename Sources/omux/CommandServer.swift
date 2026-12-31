@@ -3,16 +3,16 @@ import Foundation
 import OmuxCLIProtocol
 import Security
 
-/// A session token travels through the agent's environment. Coordinator access
-/// additionally requires the real bundled tool, launched by this tab's process.
+/// A session token travels through the agent's environment. omux's own tools and Claude Code's
+/// hooks additionally require the real bundled tool, launched by this tab's process.
 /// The kernel supplies this identity on every connection. There is no second
 /// bearer secret in an MCP config, argument, or inherited environment.
-struct CoordinatorPeer {
+struct ToolPeer {
     let executable: URL
     private let requirement: SecRequirement
 
     /// Pin the CLI signed into this running app's resource seal. Check the seal
-    /// once on the socket queue, before trusting a hash obtained from disk.
+    /// once on the socket queue, before trusting an identity obtained from disk.
     static func bundled() -> Self? {
         var app: SecCode?
         var bundle: SecStaticCode?
@@ -24,17 +24,15 @@ struct CoordinatorPeer {
         return Self(executable: URL(fileURLWithPath: bin + "/omux"))
     }
 
+    /// The tool's own designated requirement: its name and the team that signed it. An update
+    /// puts a new tool in the place of this one while the app still runs, and Claude Code's
+    /// hooks run that one from then on. A tool without a team only ever stands for its exact self.
     init?(executable: URL) {
         var code: SecStaticCode?
-        var info: CFDictionary?
         var requirement: SecRequirement?
         guard SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
               SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
-              SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
-              let digest = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else { return nil }
-        let hash = digest.map { String(format: "%02x", $0) }.joined()
-        guard SecRequirementCreateWithString("cdhash H\"\(hash)\"" as CFString, [], &requirement) == errSecSuccess,
-              let requirement else { return nil }
+              SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess, let requirement else { return nil }
         self.executable = executable.resolvingSymlinksInPath()
         self.requirement = requirement
     }
@@ -77,6 +75,48 @@ struct CoordinatorPeer {
     }
 }
 
+/// A connection whose answer comes later, when the user has decided. It closes once: with the
+/// answer, without one, or because the tool at the other end is gone.
+final class HeldReply: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "omux.cli.held", qos: .userInitiated)
+    private let source: DispatchSourceRead
+    private let client: Int32
+    private var open = true
+    private var gone: (@MainActor () -> Void)?
+
+    init(_ client: Int32) {
+        self.client = client
+        source = DispatchSource.makeReadSource(fileDescriptor: client, queue: queue)
+        source.setCancelHandler { Darwin.close(client) }
+        // The tool sends nothing more: something to read is the end of the connection.
+        source.setEventHandler { [weak self] in self?.finish(nil, tell: true) }
+        source.resume()
+    }
+
+    deinit { if open { source.cancel() } }
+
+    /// Runs when the tool goes away before it was answered.
+    func onGone(_ action: @escaping @MainActor () -> Void) {
+        queue.async { [self] in
+            if open { gone = action } else { DispatchQueue.main.async { MainActor.assumeIsolated(action) } }
+        }
+    }
+
+    func send(_ response: CLIResponse) { queue.async { self.finish(response, tell: false) } }
+
+    /// No answer from omux: Claude Code's own prompt stays the place to answer.
+    func close() { queue.async { self.finish(nil, tell: false) } }
+
+    private func finish(_ response: CLIResponse?, tell: Bool) {
+        guard open else { return }
+        open = false
+        if let response { CommandServer.write(response, to: client) }
+        source.cancel()
+        if tell, let gone { DispatchQueue.main.async { MainActor.assumeIsolated(gone) } }
+        gone = nil
+    }
+}
+
 /// Serves the `omux` command line tool. The socket lives in a folder only this user can
 /// open, each connection must come from this user, and each request must carry the token
 /// of the session it says it comes from, which only that session has in its environment.
@@ -115,20 +155,31 @@ final class CommandServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
     private let queue = DispatchQueue(label: "omux.cli", qos: .userInitiated)
-    private lazy var coordinatorPeer = CoordinatorPeer.bundled()
+    private lazy var toolPeer = ToolPeer.bundled()
     private let ownsParent: @MainActor (pid_t, UUID) -> Bool
+    private let ownsHook: @MainActor (pid_t, UUID) -> Bool
     /// Answers a request whose token checked out. The app's Store, or a stand-in in tests.
-    var handler: @MainActor (CLIRequest) -> CLIResponse = { Store.shared.handleCLI($0) }
+    /// With it comes the process that started the bundled tool, for what the user may be asked about.
+    var handler: @MainActor (CLIRequest, pid_t?) -> CLIOutcome = { ShellGate.shared.outcome(of: $0, parent: $1, in: Store.shared) }
+    /// Puts a question to the user; the answer goes to the connection.
+    var asker: @MainActor (ShellRequest, CLIRequest, HeldReply) -> Void = { ShellGate.shared.ask($0, for: $1, reply: $2, in: Store.shared) }
+    /// Takes an event from Claude Code itself; a permission request comes with the connection its answer goes to.
+    var hookHandler: @MainActor (CLIRequest, UUID, HeldReply?) -> Void = { ClaudeHooks.shared.receive($0, for: $1, reply: $2) }
+
+    /// Runs one of omux's own tools for an agent; the answer goes to the connection when it's there.
+    var toolHandler: @MainActor (CLIRequest, UUID, HeldReply) -> Void = { SessionToolbox.shared.receive($0, from: $1, reply: $2) }
 
     init() {
-        ownsParent = { Store.shared.isCoordinatorParent($0, of: $1) }
+        ownsParent = { Store.shared.isAgentParent($0, of: $1) }
+        ownsHook = { Store.shared.runsClaude($0, in: $1) }
     }
 
     #if DEBUG
     /// Exercise the real socket and bundled-helper check without creating a Store.
-    init(testPeer: CoordinatorPeer, ownsParent: @escaping @MainActor (pid_t, UUID) -> Bool) {
+    init(testPeer: ToolPeer, ownsParent: @escaping @MainActor (pid_t, UUID) -> Bool) {
         self.ownsParent = ownsParent
-        self.coordinatorPeer = testPeer
+        self.ownsHook = ownsParent
+        self.toolPeer = testPeer
     }
     #endif
 
@@ -169,6 +220,8 @@ final class CommandServer: @unchecked Sendable {
         source.setEventHandler { [weak self] in self?.accept() }
         source.resume()
         self.source = source
+        // Now, while the app on disk is still the one that runs, and not at the first hook.
+        queue.async { [weak self] in _ = self?.toolPeer }
     }
 
     /// Folders of earlier instances that didn't get to clean up (a crash, a kill).
@@ -194,7 +247,8 @@ final class CommandServer: @unchecked Sendable {
     private func accept() {
         let client = Darwin.accept(listenFD, nil, nil)
         guard client >= 0 else { return }
-        defer { close(client) }
+        var held = false
+        defer { if !held { close(client) } }
         // A session started while this request is answered (omux new) would otherwise inherit
         // the connection, keep it open, and leave the tool waiting for the end of the reply.
         _ = fcntl(client, F_SETFD, FD_CLOEXEC)
@@ -206,21 +260,55 @@ final class CommandServer: @unchecked Sendable {
             if !authenticates(request) {
                 // Decided here, before anything in the app is touched.
                 response = .failure("bad token; run omux inside a session omux started")
-            } else if request.command == "coordinate" {
-                let parent = coordinatorPeer?.verifiedParent(of: client)
-                response = DispatchQueue.main.sync { MainActor.assumeIsolated {
-                    guard let parent, let tab = UUID(uuidString: request.from),
-                          ownsParent(parent, tab) else {
-                        return .failure("Use the bundled omux tool from this session’s shell or agent.")
-                    }
-                    return handler(request)
+            } else if request.command == ClaudeHook.command {
+                // Only from the bundled tool, run by the session's own Claude Code: a command an
+                // agent runs can't put a question on the user's screen in its name.
+                guard let parent = toolPeer?.verifiedParent(of: client), let tab = UUID(uuidString: request.from) else {
+                    Self.write(.failure("hooks come from Claude Code"), to: client)
+                    return
+                }
+                let reply = ClaudeHook.awaited.contains(request.name ?? "") ? HeldReply(client) : nil
+                held = reply != nil
+                // Claude Code waits for the tool, so the tool isn't kept waiting for the main thread.
+                if reply == nil { Self.write(CLIResponse(ok: true), to: client) }
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    guard self.ownsHook(parent, tab) else { reply?.close(); return }
+                    self.hookHandler(request, tab, reply)
                 } }
+                return
+            } else if request.command == SessionTool.command {
+                guard let parent = toolPeer?.verifiedParent(of: client), let tab = UUID(uuidString: request.from) else {
+                    Self.write(.failure("Only this session's own agent can use omux's tools."), to: client)
+                    return
+                }
+                let reply = HeldReply(client)
+                held = true
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    guard self.ownsParent(parent, tab) else {
+                        reply.send(.failure("Only this session's own agent can use omux's tools."))
+                        return
+                    }
+                    self.toolHandler(request, tab, reply)
+                } }
+                return
             } else {
-                response = DispatchQueue.main.sync { MainActor.assumeIsolated { handler(request) } }
+                let parent = ["new", "send"].contains(request.command) ? toolPeer?.verifiedParent(of: client) : nil
+                switch DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { handler(request, parent) } }) {
+                case .answer(let answer): response = answer
+                case let .ask(question, call):
+                    let reply = HeldReply(client)
+                    held = true
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.asker(question, call, reply) } }
+                    return
+                }
             }
         } else {
             response = .failure("malformed request")
         }
+        Self.write(response, to: client)
+    }
+
+    fileprivate static func write(_ response: CLIResponse, to client: Int32) {
         guard var data = try? JSONEncoder().encode(response) else { return }
         data.append(UInt8(ascii: "\n"))
         // A tool that hung up before the reply would make a plain write raise SIGPIPE, which

@@ -6,19 +6,31 @@ import SwiftUI
 /// transcript page share these, so a state looks the same wherever it shows.
 enum Palette {
     /// An agent at work, and running tool calls.
-    static var working: SwiftUI.Color { colorBlind ? SwiftUI.Color(nsColor: NSColor(hex: 0x56B4E9)) : SwiftUI.Color(red: 0.231, green: 0.510, blue: 0.965) }
+    static var working: SwiftUI.Color { colors.working }
     /// Waiting on you: permissions, questions, attention.
-    static var needs: SwiftUI.Color { colorBlind ? SwiftUI.Color(nsColor: NSColor(hex: 0xE69F00)) : SwiftUI.Color(red: 0.961, green: 0.620, blue: 0.043) }
+    static var needs: SwiftUI.Color { colors.needs }
     /// Finished, passed, added lines.
-    static var done: SwiftUI.Color { colorBlind ? SwiftUI.Color(nsColor: NSColor(hex: 0x009E73)) : SwiftUI.Color(red: 0.133, green: 0.773, blue: 0.369) }
+    static var done: SwiftUI.Color { colors.done }
     /// Failed, removed lines, limits nearly spent.
-    static var error: SwiftUI.Color { colorBlind ? SwiftUI.Color(nsColor: NSColor(hex: 0xD55E00)) : SwiftUI.Color(red: 0.937, green: 0.267, blue: 0.267) }
+    static var error: SwiftUI.Color { colors.error }
     /// Subagents and other secondary actors.
-    static var agent: SwiftUI.Color { colorBlind ? SwiftUI.Color(nsColor: NSColor(hex: 0xCC79A7)) : SwiftUI.Color(red: 0.655, green: 0.545, blue: 0.980) }
+    static var agent: SwiftUI.Color { colors.agent }
     /// A usage bar with room left: quiet, since nothing needs attention.
     static let quiet = Color.primary.opacity(0.35)
 
-    static var colorBlind: Bool { UserDefaults.standard.bool(forKey: Prefs.colorBlindPalette) }
+    /// For light and for dark surfaces. Counts and words are written in these at 10 points, so
+    /// each has the contrast small text needs.
+    struct Colors {
+        let working, needs, done, error, agent: SwiftUI.Color
+        static let usual = Colors(working: WorkspaceStyle.pair(0x226cbb, 0x3b82f6), needs: WorkspaceStyle.pair(0x9b5908, 0xf59e0b),
+                                  done: WorkspaceStyle.pair(0x00795e, 0x22c55e), error: WorkspaceStyle.pair(0xc0314d, 0xef4444),
+                                  agent: WorkspaceStyle.pair(0x7753c6, 0xa78bfa))
+        /// The Okabe–Ito colours, which colour-blind eyes tell apart.
+        static let safe = Colors(working: WorkspaceStyle.pair(0x0b6ca8, 0x56b4e9), needs: WorkspaceStyle.pair(0x8a5a00, 0xe69f00),
+                                 done: WorkspaceStyle.pair(0x00734f, 0x009e73), error: WorkspaceStyle.pair(0xa84600, 0xd55e00),
+                                 agent: WorkspaceStyle.pair(0x9a4577, 0xcc79a7))
+    }
+    private static var colors: Colors { UserDefaults.standard.bool(forKey: Prefs.colorBlindPalette) ? .safe : .usual }
 }
 
 enum Theme: String, CaseIterable, Identifiable {
@@ -90,6 +102,11 @@ enum Theme: String, CaseIterable, Identifiable {
 
     var isLight: Bool { [.light, .solarizedLight, .catppuccinLatte, .githubLight].contains(self) }
     var colorScheme: ColorScheme { isLight ? .light : .dark }
+
+    /// What the right panel's tabs are drawn on: the session's own surface, which the workspace
+    /// keeps to itself whatever the terminal's colours.
+    var surface: SwiftUI.Color { WorkspaceStyle.background }
+    var surfaceHex: String { isLight ? "#FCFDFD" : "#131516" }
 
     /// background, chrome (sidebar/header), foreground
     private var colors: (bg: UInt32, chrome: UInt32, fg: UInt32) {
@@ -224,7 +241,7 @@ enum Appearance {
 
     static let transcriptSizes = 11.0 ... 18.0
     static let transcriptFonts: [(id: String, label: String)] = [("", "System"), ("serif", "Serif"), ("rounded", "Rounded"), ("mono", "Terminal font")]
-    static let widths: [(id: String, label: String)] = [("full", "Full width"), ("wide", "Wide"), ("narrow", "Narrow")]
+    static let widths: [(id: String, label: String)] = [("narrow", "Comfortable"), ("wide", "Wide"), ("full", "Full width")]
     static let densities: [(id: String, label: String)] = [("comfortable", "Comfortable"), ("compact", "Compact")]
     static let bubbles: [(id: String, label: String)] = [("tinted", "Tinted"), ("outline", "Outline"), ("plain", "Plain")]
 }
@@ -234,12 +251,18 @@ struct TranscriptStyle: Equatable {
     var accent = "neutral"
     var font = ""
     var size = 12.0
-    var width = "full"
+    /// A column as wide as one reads comfortably, in the middle of the panel.
+    static let defaultWidth = "narrow"
+    var width = defaultWidth
     var density = "comfortable"
     var bubbles = "tinted"
     var timestamps = true
+    /// "chat": the request is a bubble, its answer plain text under the agent's name.
     /// "cards": each request with its work and answer is one card. "plain": a stream of bubbles and rows.
-    var layout = "cards"
+    static let defaultLayout = "chat"
+    var layout = defaultLayout
+    /// Chat and cards both fold a turn's steps and the older turns; the plain stream shows everything.
+    var groupsTurns: Bool { layout != "plain" }
     var readingMode = ""
     var colorBlind = false
 
@@ -247,10 +270,10 @@ struct TranscriptStyle: Equatable {
         let d = UserDefaults.standard
         return TranscriptStyle(accent: d.string(forKey: Prefs.accent) ?? "neutral", font: d.string(forKey: Prefs.transcriptFont) ?? "",
                                size: d.double(forKey: Prefs.transcriptSize) > 0 ? d.double(forKey: Prefs.transcriptSize) : 12,
-                               width: d.string(forKey: Prefs.transcriptWidth) ?? "full", density: d.string(forKey: Prefs.transcriptDensity) ?? "comfortable",
+                               width: d.string(forKey: Prefs.transcriptWidth) ?? defaultWidth, density: d.string(forKey: Prefs.transcriptDensity) ?? "comfortable",
                                bubbles: d.string(forKey: Prefs.transcriptBubbles) ?? "tinted",
                                timestamps: d.object(forKey: Prefs.transcriptTimestamps) as? Bool ?? true,
-                               layout: d.string(forKey: Prefs.transcriptLayout) ?? "cards",
+                               layout: d.string(forKey: Prefs.transcriptLayout) ?? defaultLayout,
                                colorBlind: d.bool(forKey: Prefs.colorBlindPalette))
     }
 
@@ -293,6 +316,16 @@ enum Fonts {
     static func adjustSize(by step: Double?) {
         let size = step.map { min(max(Self.size + $0, sizes.lowerBound), sizes.upperBound) } ?? defaultSize
         UserDefaults.standard.set(size, forKey: Prefs.fontSize)
+    }
+
+    /// ⌘+, ⌘− and ⌘0 change the text on show: the chat's where the selected session is a chat.
+    @MainActor static func adjustShown(by step: Double?, store: Store = .shared) {
+        guard let id = store.selectedTabID, SessionViewMode.showsTranscript(id, store: store), !TerminalPeek.shared.tabs.contains(id) else {
+            return adjustSize(by: step)
+        }
+        let sizes = Appearance.transcriptSizes, stored = UserDefaults.standard.double(forKey: Prefs.transcriptSize)
+        let normal = TranscriptStyle().size, size = stored > 0 ? stored : normal
+        UserDefaults.standard.set(step.map { min(max(size + $0, sizes.lowerBound), sizes.upperBound) } ?? normal, forKey: Prefs.transcriptSize)
     }
 
     /// Whether a key press is ⌘= or, on layouts where = takes Shift, ⇧⌘=. The Bigger menu

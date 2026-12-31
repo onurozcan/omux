@@ -68,7 +68,6 @@ public enum ClientMessage: Codable, Equatable, Sendable {
     /// Output from byte `from` on, then everything new as it comes; nil asks for all the host
     /// still holds. A session can be attached to by any number of clients.
     case attach(session: String, from: UInt64?)
-    case detach(session: String)
     case input(session: String, data: Data)
     case resize(session: String, columns: Int, rows: Int)
     /// Hangs up on a running session; removes one that has ended.

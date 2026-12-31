@@ -15,11 +15,11 @@ final class CodexManagerTests: XCTestCase {
         let pids = home.appendingPathComponent("pids")
         let fake = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/fake-codex.py")
         let codex = home.appendingPathComponent("bin/codex")
-        // Records itself and the shell watching it, so the test can stop both.
-        try "#!/bin/sh\necho $$ $PPID >> '\(pids.path)'\nexec python3 '\(fake.path)' \"$@\"\n".write(to: codex, atomically: true, encoding: .utf8)
+        // Records itself and the shell watching it, so the test can stop both. It ignores SIGTERM,
+        // which reaches it along with the shell: a shutdown that never finishes.
+        try "#!/bin/sh\ntrap '' TERM\necho $$ $PPID >> '\(pids.path)'\nexec python3 '\(fake.path)' \"$@\"\n".write(to: codex, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex.path)
-        // The shell that runs the app-server ignores SIGTERM and can't install its own trap,
-        // so closing the connection leaves it running: a shutdown that never finishes.
+        // The shell that runs it ignores SIGTERM too, and stays for as long as its server does.
         try "export PATH=\"\(home.path)/bin:$PATH\"\nbuiltin trap '' TERM INT HUP\ntrap() { :; }\n"
             .write(to: home.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
         // Cached for the whole process: read it before ZDOTDIR points at this test's shell setup.

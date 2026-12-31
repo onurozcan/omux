@@ -22,14 +22,6 @@ final class UsageMonitor: ObservableObject {
             let h = seconds / 3600, m = (seconds % 3600) / 60
             return seconds >= 86400 ? "\(seconds / 86400)d \(h % 24)h" : h > 0 ? "\(h)h \(m)m" : "\(m)m"
         }
-
-        var resetText: String {
-            guard let resetsAt else { return label }
-            let seconds = max(0, Int(resetsAt.timeIntervalSinceNow))
-            let h = seconds / 3600, m = (seconds % 3600) / 60
-            let when = seconds >= 86400 ? "\(seconds / 86400)d \(h % 24)h" : h > 0 ? "\(h)h \(m)m" : "\(m)m"
-            return "\(label) resets in \(when)"
-        }
     }
 
     @Published private(set) var limits: [Limit] = []
@@ -39,8 +31,7 @@ final class UsageMonitor: ObservableObject {
 
     private var timer: Timer?
 
-    /// Polls at the interval chosen in Settings (seconds); re-arms when it changes.
-    /// The one the limits views share: the rail's ring and Home's card show the same reading, and
+    /// The one the limits views share: every one of them shows the same reading, and
     /// the usage endpoint is asked once, not once a view (it turns a second caller away).
     static let shared = UsageMonitor()
     private var users = 0
@@ -57,6 +48,7 @@ final class UsageMonitor: ObservableObject {
         if users == 0 { stop() }
     }
 
+    /// Polls at the interval chosen in Settings (seconds); re-arms when it changes.
     func start() {
         let interval = UserDefaults.standard.double(forKey: Prefs.usageInterval)
         schedule(every: interval > 0 ? interval : 300)

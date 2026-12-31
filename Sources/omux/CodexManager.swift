@@ -1,4 +1,5 @@
 import Foundation
+import OmuxCore
 import SwiftUI
 
 struct CodexApproval: Hashable, Identifiable {
@@ -9,6 +10,8 @@ struct CodexApproval: Hashable, Identifiable {
     let method: String
     let detail: String
     let reason: String?
+    /// What it asks to change.
+    let edits: [CodexFileChange]
     private let offered: [Decision]
     let needsTerminalOptions: Bool
     let profile: CodexPermissionProfile?
@@ -45,8 +48,13 @@ struct CodexApproval: Hashable, Identifiable {
             case .simple("acceptForSession"): return ("acceptForSession", "Allow for this session")
             case .simple("cancel"): return ("cancel", "Cancel turn")
             case .simple: return nil
+            // One whole script for a login shell: there is nothing it could be the start of.
+            case .prefix(let tokens) where tokens.count == 3 && ["-lc", "-c"].contains(tokens[1]) && ["zsh", "bash", "sh"].contains((tokens[0] as NSString).lastPathComponent):
+                return ("rule-\(index)", "Always allow " + String(reflecting: tokens[2]))
             case .prefix(let tokens):
-                let prefix = tokens.map { String(reflecting: $0) }.joined(separator: " ")
+                // Quoted only where a word on its own would read as two, or as something else.
+                let prefix = tokens.map { $0.range(of: "^[A-Za-z0-9_@%+=:,./-]+$", options: .regularExpression) == nil ? String(reflecting: $0) : $0 }
+                    .joined(separator: " ")
                 return ("rule-\(index)", "Always allow commands starting with " + prefix)
             case .network(let host, let action):
                 return ("rule-\(index)", (action == "allow" ? "Always allow connections to " : "Always block connections to ") + host)
@@ -64,7 +72,8 @@ struct CodexApproval: Hashable, Identifiable {
         }
     }
 
-    init?(message: [String: Any]) {
+    /// `edits` are those of the step it is about: the request itself doesn't name them.
+    init?(message: [String: Any], edits: [CodexFileChange] = [], folder: String? = nil) {
         guard let method = message["method"] as? String,
               ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval",
                "mcpServer/elicitation/request"].contains(method),
@@ -72,18 +81,19 @@ struct CodexApproval: Hashable, Identifiable {
               let params = message["params"] as? [String: Any],
               let thread = params["threadId"] as? String,
               let turn = params["turnId"] as? String else { return nil }
-        self.id = id; threadID = thread; turnID = turn; self.method = method
-        reason = params["reason"] as? String
+        self.id = id; threadID = thread; turnID = turn; self.method = method; self.edits = edits
         if method == "mcpServer/elicitation/request" {
             guard let form = CodexElicitation(params: params) else { return nil }
             elicitation = form
             detail = form.detail
+            reason = form.heading
             profile = nil
             offered = []
             needsTerminalOptions = false
             return
         }
         elicitation = nil
+        reason = params["reason"] as? String
         if method == "item/permissions/requestApproval" {
             guard let requested = CodexPermissionProfile(params["permissions"]) else { return nil }
             profile = requested
@@ -94,7 +104,8 @@ struct CodexApproval: Hashable, Identifiable {
         }
         profile = nil
         let command = method == "item/commandExecution/requestApproval"
-        var summary = params["command"] as? String ?? reason ?? (command ? "Run command" : "Approve file changes")
+        let files = edits.isEmpty ? nil : edits.map { $0.words { ClaudeRequest.place(of: $0, in: folder) } }.joined(separator: "\n")
+        var summary = (params["command"] as? String).map(SessionTranscript.plainCommand) ?? files ?? reason ?? (command ? "Run command" : "Approve file changes")
         if let root = params["grantRoot"] as? String { summary += "\nWrite under " + String(reflecting: root) }
         if let network = params["networkApprovalContext"] as? [String: Any], let host = network["host"] as? String {
             summary += "\nNetwork access to " + String(reflecting: host)
@@ -179,14 +190,24 @@ struct CodexStatus: Equatable {
 final class CodexManager: ObservableObject {
     static let shared = CodexManager()
     private var connections: [UUID: CodexConnection] = [:]
-    private let catalog = CodexConnection()
+    private let catalog: CodexConnection
+    private let environment: [String: String]?
     var onThreadChange: ((UUID, String) -> Void)?
     var onStatus: ((UUID, CodexStatus) -> Void)?
+    /// What happens in a session's conversation, as Codex says it.
+    var onStep: ((UUID, String, [String: Any]) -> Void)?
     /// What a session's thread does, for the transcript showing it: items starting and
     /// completing, turns, and the reply's text as it streams in.
     typealias TranscriptEvent = CodexTranscriptEvent
     private var transcriptListeners: [UUID: (TranscriptEvent) -> Void] = [:]
-    func listen(_ tabID: UUID, _ handler: ((TranscriptEvent) -> Void)?) { transcriptListeners[tabID] = handler }
+    func listen(_ tabID: UUID, _ handler: ((TranscriptEvent) -> Void)?) {
+        transcriptListeners[tabID] = handler
+        guard let handler else { return }
+        // Said once, maybe before the conversation was shown.
+        if let context = contexts[tabID] { handler(.usage(context: context.used, window: context.window)) }
+        for step in threads[tabID].flatMap({ steps[$0] }) ?? [] { handler(.activity(step)) }
+    }
+    private var contexts: [UUID: (used: Int, window: Int?)] = [:]
     @Published private(set) var approvals: [String: [CodexApproval]] = [:]
     @Published private(set) var answering: Set<CodexApproval> = []
     @Published private(set) var questions: [String: [CodexInput]] = [:]
@@ -194,32 +215,71 @@ final class CodexManager: ObservableObject {
     @Published private(set) var activePermissions: [UUID: CodexSettings.Permission] = [:]
     @Published private(set) var limits: [UsageMonitor.Limit] = []
     @Published private(set) var usageError: String?
-    /// The account's plan, like "free" or "plus", from the last usage read.
-    @Published private(set) var plan: String?
     @Published private(set) var agents: [UUID: [CodexAgent]] = [:]
     /// What each connected session's next turn runs with.
     @Published private(set) var settings: [UUID: CodexSettings] = [:]
+    /// What each connected session works towards.
+    @Published private(set) var goals: [UUID: SessionGoal] = [:]
     private var agentOwners: [String: UUID] = [:]
     private var threads: [UUID: String] = [:]
     private var turns: [String: String] = [:]
+    /// A review's work is announced under an ID of its own. Only stopping it takes that one.
+    private var reviewWork: [String: String] = [:]
+    /// Where the first item of each running turn comes from: "userShell" for a "!" command.
+    private var origins: [String: String] = [:]
     private var status: [String: CodexStatus] = [:]
     private var completedTurns: [String: String] = [:]
+    /// The steps that run, by thread: a request to edit names no files itself, and a conversation
+    /// may be shown only later.
+    private var steps: [String: [[String: Any]]] = [:]
+    /// Why the automatic reviewer refused a step, by item, until the step is over; and by thread
+    /// the ones it refused, with that as "refusal". Codex saves only some of them, and no reasons.
+    private var refusals: [String: String] = [:]
+    private var refused: [String: [[String: Any]]] = [:]
+    /// What each session's Codex has warned of, to say it once.
+    private var warned: [UUID: Set<String>] = [:]
+    var onWarning: ((UUID, String) -> Void)?
+    /// Threads between two turns of a goal, and how long the next one may take to start.
+    private var roundsAwaited: Set<String> = []
+    var roundGap: Duration = .seconds(5)
     private var quotaBucket: [String: Any] = [:]
+    /// Which of the account's limits that is.
+    private var quotaID: String?
     private var refreshingUsage = false
     private var retiring: [UUID: Task<Void, Error>] = [:]
+    /// The message each session is sending: the next one waits for it, so they keep their order.
+    private var sending: [UUID: Task<Void, Error>] = [:]
+    struct Message: Equatable {
+        let id: String, text: String
+        /// Codex was handed it, and didn't turn it away.
+        var sent = false
+        /// The turn Codex took it into; before it is sent, the one whose end it waits for.
+        var turn: String?
+    }
+    /// What each session's Codex hasn't read yet. It reads a message after its current step, and
+    /// drops it without a word when it is stopped before that.
+    private var unread: [UUID: [Message]] = [:]
+    /// Messages Codex won't read any more; not `certain` when it may have.
+    var onUnread: ((UUID, [Message], _ certain: Bool) -> Void)?
 
-    init() {}
+    /// `environment` is for the tests, which bring a Codex of their own.
+    init(environment: [String: String]? = nil) {
+        self.environment = environment
+        catalog = CodexConnection(environment: environment)
+    }
 
     func register(tabID: UUID, threadID: String) {
         if let old = threads[tabID], old != threadID { clearActivity(tabID) }
         threads[tabID] = threadID
+        // Codex may have gone on while its terminal client was away: what waits is still its own.
+        if turns[threadID] == nil, sending[tabID] == nil { lookUpUnread(tabID) }
     }
 
     /// `host` names the machine Codex runs on for a session of a project elsewhere; it counts
     /// when the connection is first made.
     func connection(for tabID: UUID, host: String? = nil) -> CodexConnection {
         if let connection = connections[tabID] { return connection }
-        let connection = CodexConnection(remote: host.map { ($0, tabID.uuidString.lowercased()) })
+        let connection = CodexConnection(environment: environment, remote: host.map { ($0, tabID.uuidString.lowercased()) })
         connections[tabID] = connection
         connection.onMessage = { [weak self] in self?.receive($0, owner: tabID) }
         connection.onDisconnect = { [weak self] in
@@ -234,9 +294,10 @@ final class CodexManager: ObservableObject {
     /// turns with the thread's model, and its own `-c model=` flag doesn't reach it.
     /// `continuing` picks up the folder's latest conversation when the session has none of its
     /// own. One whose saved conversation is gone does so either way: it held one here. `taken`
-    /// are the ones other sessions hold, which are left alone.
-    func prepare(tabID: UUID, threadID: String?, cwd: String, name: String, model: String? = nil, effort: String? = nil, host: String? = nil,
-                 continuing: Bool = false, taken: Set<String> = [], sharedServers: [SharedMCPServer] = []) async throws -> (threadID: String, command: String) {
+    /// are the ones other sessions hold, which are left alone. `name` is asked for once it is
+    /// needed: the first message can name the session while it still connects.
+    func prepare(tabID: UUID, threadID: String?, cwd: String, name: @autoclosure () -> String, model: String? = nil, effort: String? = nil, host: String? = nil,
+                 continuing: Bool = false, taken: Set<String> = [], fork: CodexFork? = nil, sharedServers: [SharedMCPServer] = []) async throws -> (threadID: String, command: String) {
         let connection = connection(for: tabID, host: host)
         connection.sessionEnvironment = host == nil ? sharedServers.compactMap(\.sessionEnvironment).first : nil
         // Taken out before the wait: a slow shutdown is reported once, not on every restart.
@@ -256,7 +317,13 @@ final class CodexManager: ObservableObject {
         var threadID = threadID
         var response: [String: Any] = [:]
         var continuing = continuing
-        if let saved = threadID {
+        if threadID == nil, let fork {
+            // The other session keeps its conversation; this one gets a copy up to that turn.
+            response = try await connection.request("thread/fork", params: choice.merging([
+                "threadId": fork.thread, "lastTurnId": fork.turn, "cwd": cwd, "excludeTurns": true
+            ]) { $1 })
+            continuing = false
+        } else if let saved = threadID {
             do { response = try await resume(saved) } catch CodexError.server(let message) where message.hasPrefix("no rollout found") {
                 threadID = nil
                 continuing = true
@@ -268,7 +335,7 @@ final class CodexManager: ObservableObject {
             threadID = latest
             response = resumed
         }
-        if threadID == nil {
+        if threadID == nil, response["thread"] == nil {
             response = try await connection.request("thread/start", params: choice.merging(["cwd": cwd]) { $1 })
         }
         guard let thread = response["thread"] as? [String: Any], let id = thread["id"] as? String,
@@ -276,7 +343,7 @@ final class CodexManager: ObservableObject {
         // Naming materializes a new conversation before a second client (the TUI)
         // resumes it, including conversations with no user turn yet.
         if threadID == nil {
-            _ = try await connection.request("thread/name/set", params: ["threadId": id, "name": name])
+            _ = try await connection.request("thread/name/set", params: ["threadId": id, "name": name()])
         }
         try Task.checkCancellation()
         register(tabID: tabID, threadID: id)
@@ -310,15 +377,6 @@ final class CodexManager: ObservableObject {
         "codex resume --remote \(Git.quote(endpoint)) --remote-auth-token-env OMUX_CODEX_TOKEN --no-alt-screen \(Git.quote(thread))"
     }
 
-    /// The terminal client can quit independently of a running turn. Reattach
-    /// only to this tab's live local server and exact saved conversation.
-    func reconnectCommand(_ tab: TabItem) -> String? {
-        guard let thread = tab.codexThreadID, threads[tab.id] == thread,
-              let client = connections[tab.id], client.isReady, client.localWatcherPID != nil,
-              let endpoint = client.tuiEndpoint else { return nil }
-        return Self.clientCommand(endpoint: endpoint, thread: thread)
-    }
-
     /// The newest conversation held in `directory`, other than the ones `taken`.
     private static func latestThread(in directory: String, taken: Set<String>, on connection: CodexConnection) async -> String? {
         // Codex compares the path as it recorded it, which may have its links resolved.
@@ -333,11 +391,57 @@ final class CodexManager: ObservableObject {
         return String(cString: resolved)
     }
 
+    /// A copy of a session's thread through one of its turns, for the session to go on in. The thread
+    /// stays as it is.
+    func fork(_ thread: String, through turn: String, for tabID: UUID, name: String) async throws -> String {
+        if let own = connections[tabID], own.isReady { return try await copy(thread, through: turn, name: name, settings: settings[tabID], on: own) }
+        // One that isn't up keeps its connection as it is: the session's shell has the token for it.
+        try? await retiring[tabID]?.value
+        let connection = CodexConnection(environment: environment)
+        defer { connection.close() }
+        try await connection.connect()
+        let now = CodexSettings(try await connection.request("thread/resume", params: ["threadId": thread, "excludeTurns": true]))
+        let made = try await copy(thread, through: turn, name: name, settings: now, on: connection)
+        connection.close()
+        // The session's own app-server goes on with it, and two at a time would be one too many.
+        try? await connection.waitForShutdown()
+        return made
+    }
+
+    private func copy(_ thread: String, through turn: String, name: String, settings: CodexSettings?, on connection: CodexConnection) async throws -> String {
+        let response = try await connection.request("thread/fork", params: ["threadId": thread, "lastTurnId": turn, "excludeTurns": true])
+        guard let copy = (response["thread"] as? [String: Any])?["id"] as? String else { throw GoBack.Failure.noFork }
+        // Codex takes the rest over by itself; the model would be the configuration's again.
+        if let change = settings?.modelUpdate { _ = try await connection.request("thread/settings/update", params: change.merging(["threadId": copy]) { $1 }) }
+        // With a name it is saved, and there for the app-server that goes on with it.
+        _ = try await connection.request("thread/name/set", params: ["threadId": copy, "name": name])
+        return copy
+    }
+
+    /// Puts a thread away among Codex's archived ones.
+    func archive(_ thread: String) async {
+        guard (try? await catalog.connect()) != nil else { return }
+        _ = try? await catalog.request("thread/archive", params: ["threadId": thread])
+    }
+
     /// Changes what the thread's next turns run with, live: the TUI attached to it follows.
     /// The turn already running keeps what it started with.
     func update(_ tabID: UUID, _ change: [String: Any]) async throws {
         guard let thread = threads[tabID], let connection = connections[tabID], connection.isReady else { throw CodexError.disconnected }
         _ = try await connection.request("thread/settings/update", params: change.merging(["threadId": thread]) { $1 })
+    }
+
+    /// Calls the conversation what its session is called now, in Codex's lists too. When nobody
+    /// chose that name (`automatic`), one given to it with /rename stays.
+    func rename(_ tabID: UUID, to name: String, automatic: Bool = false) {
+        guard let thread = threads[tabID], let connection = connections[tabID], connection.isReady else { return }
+        Task {
+            if automatic {
+                let now = try? await connection.request("thread/read", params: ["threadId": thread, "includeTurns": false])
+                guard let given = (now?["thread"] as? [String: Any])?["name"] as? String, CodexConversation.isPlaceholder(given) else { return }
+            }
+            _ = try? await connection.request("thread/name/set", params: ["threadId": thread, "name": name])
+        }
     }
 
     /// Has the transcript read the thread now: a conversation just resumed shows before anything
@@ -346,6 +450,7 @@ final class CodexManager: ObservableObject {
 
     func thread(for tabID: UUID) -> String? { threads[tabID] }
     func isConnected(_ tabID: UUID) -> Bool { connections[tabID]?.isReady == true }
+    func isLocal(_ tabID: UUID) -> Bool { connections[tabID]?.remote == nil }
     func localWatcherPID(_ tabID: UUID) -> pid_t? { connections[tabID]?.localWatcherPID }
 
     func approval(for tabID: UUID) -> CodexApproval? {
@@ -380,10 +485,6 @@ final class CodexManager: ObservableObject {
 
     /// Answers `approval`, the one the user was shown, and nothing else: once it's answered the
     /// next one moves up, and a second click (a double-click) must not accept that unseen.
-    func answer(_ approval: CodexApproval, tabID: UUID, allow: Bool) async throws {
-        try await answer(approval, tabID: tabID, choice: allow ? .allow : .deny)
-    }
-
     func answer(_ approval: CodexApproval, tabID: UUID, choice: PermissionChoice) async throws {
         guard self.approval(for: tabID) == approval, !answering.contains(approval),
               let result = approval.result(choice) else { return }
@@ -397,28 +498,198 @@ final class CodexManager: ObservableObject {
         publish(approval.threadID, CodexStatus(state: turns[approval.threadID] == nil ? .idle : .working))
     }
 
-    /// Deliver to the exact connected thread without typing into a terminal.
-    func coordinatorPrompt(_ text: String, tabID: UUID) async throws {
-        guard let root = threads[tabID], let client = connections[tabID], client.isReady,
-              turns[root] == nil, question(for: tabID) == nil, approval(for: tabID) == nil else {
-            throw CodexError.server("Codex is not ready for a new turn.")
+    /// Whether a message can go to the session's conversation without its terminal.
+    func canSend(_ tabID: UUID) -> Bool { threads[tabID] != nil && connections[tabID]?.isReady == true }
+
+    /// Whether messages wait for the end of a turn that reads none.
+    func holdsMessages(_ tabID: UUID) -> Bool { unread[tabID]?.contains { !$0.sent && $0.turn != nil } == true }
+
+    /// The turn the session's conversation is in, if any.
+    func turn(of tabID: UUID) -> String? { threads[tabID].flatMap { turns[$0] } }
+
+    /// Sends a message to the session's conversation: a new turn, or into the running one, which
+    /// reads it after its current step. Codex's own screen shows it too.
+    func send(_ message: Message, tabID: UUID) async throws {
+        guard canSend(tabID) else { throw CodexError.disconnected }
+        unread[tabID, default: []].append(message)
+        let before = sending[tabID]
+        let task = Task {
+            _ = await before?.result
+            try await deliver(message, tabID: tabID)
         }
-        _ = try await client.request("turn/start", params: ["threadId": root, "input": [["type": "text", "text": text]]])
+        sending[tabID] = task
+        defer { if sending[tabID] == task { sending[tabID] = nil } }
+        try await task.value
     }
 
+    private func deliver(_ message: Message, tabID: UUID) async throws {
+        guard let thread = threads[tabID], let connection = connections[tabID] else { return }
+        let params: [String: Any] = ["threadId": thread, "clientUserMessageId": message.id,
+                                     "input": CodexPrompt.input(message.text, local: connection.remote == nil)]
+        func mark(sent: Bool, until turn: String? = nil) throws {
+            // Given back while it waited.
+            guard threads[tabID] == thread, let index = unread[tabID]?.firstIndex(where: { $0.id == message.id }) else { throw CancellationError() }
+            unread[tabID]?[index].sent = sent
+            unread[tabID]?[index].turn = turn
+        }
+        // For a turn that reads no messages: this one goes out after it.
+        func wait(for turn: String) async throws {
+            try mark(sent: false, until: turn)
+            while turns[thread] == turn { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        do {
+            while let turn = turns[thread] {
+                // The model has no part in a "!" command. Codex would take the message into its
+                // turn and never answer.
+                if origins[thread] == "userShell" { try await wait(for: turn); continue }
+                try mark(sent: true)
+                do {
+                    _ = try await connection.request("turn/steer", params: params.merging(["expectedTurnId": turn]) { $1 })
+                    return took(message, into: turn, thread: thread, owner: tabID)
+                } catch CodexError.timeout {
+                    // It is read in this turn or not at all: the end of the turn tells.
+                    return took(message, into: turn, thread: thread, owner: tabID)
+                } catch CodexError.server(let reason) where reason.contains("cannot steer") {
+                    // It's a review or a compaction.
+                    try await wait(for: turn)
+                } catch CodexError.server(let reason) where reason.contains("active turn") {
+                    // It ended meanwhile, so Codex took nothing: this starts the next one.
+                    break
+                }
+            }
+            try mark(sent: true)
+            let turn = try await connection.request("turn/start", params: params)["turn"] as? [String: Any]
+            guard let id = turn?["id"] as? String else { return }
+            began(id, thread: thread, owner: tabID)
+            took(message, into: id, thread: thread, owner: tabID)
+        } catch {
+            switch error {
+            case CodexError.server: unread[tabID]?.removeAll { $0.id == message.id }
+            case CodexError.timeout: break
+            // Given back, or cut off on its way: `lookUpUnread` finds out whether it arrived.
+            default: return
+            }
+            throw error
+        }
+    }
+
+    /// Codex has the message, but the turn may be over by now without it.
+    private func took(_ message: Message, into turn: String, thread: String, owner: UUID) {
+        guard let index = unread[owner]?.firstIndex(where: { $0.id == message.id }) else { return }
+        unread[owner]?[index].turn = turn
+        if completedTurns[thread] == turn { returnUnread(owner, from: turn) }
+    }
+
+    /// The turn is over. Codex names every message it has read before it says so: the ones left
+    /// were dropped, because it was stopped first. What waited for its end isn't sent then either.
+    private func returnUnread(_ owner: UUID, from turn: String, stopped: Bool = false) {
+        let left = (unread[owner] ?? []).filter { $0.sent ? $0.turn == turn : stopped }
+        guard !left.isEmpty else { return }
+        unread[owner]?.removeAll(where: left.contains)
+        onUnread?(owner, left, true)
+    }
+
+    /// The connection is gone, and with it Codex's word on what it read. Once it has stopped, its
+    /// saved conversation has that; when it can't be read, it is looked at again as the session is back.
+    private func lookUpUnread(_ owner: UUID) {
+        guard let thread = threads[owner], let left = unread.removeValue(forKey: owner), !left.isEmpty else { return }
+        let stopping = retiring[owner], connection = connections[owner]
+        Task {
+            do {
+                try await stopping?.value
+                try await connection?.waitForShutdown()
+                let read = Set(try await transcriptPage(threadID: thread, tabID: owner).items.compactMap { $0["clientId"] as? String })
+                let dropped = left.filter { !read.contains($0.id) }
+                if !dropped.isEmpty { onUnread?(owner, dropped, true) }
+            } catch {
+                unread[owner, default: []].insert(contentsOf: left, at: 0)
+                onUnread?(owner, left, false)
+            }
+        }
+    }
+
+    /// The answer to a request that starts a turn can come before the turn's own event.
+    private func began(_ id: String, thread: String, owner: UUID) {
+        guard threads[owner] == thread, turns[thread] == nil, completedTurns[thread] != id else { return }
+        activePermissions[owner] = settings[owner]?.permission
+        turns[thread] = id
+    }
+
+    /// Has Codex look over changes, or whatever `target` says, in the session's conversation.
+    func review(_ target: [String: Any], tabID: UUID) async throws {
+        let (thread, connection) = try idle(tabID, "review")
+        let turn = try await connection.request("review/start", params: ["threadId": thread, "target": target])["turn"] as? [String: Any]
+        if let id = turn?["id"] as? String { began(id, thread: thread, owner: tabID) }
+    }
+
+    /// Summarizes the conversation so far, to make room in the model's context.
+    func compact(_ tabID: UUID) async throws {
+        let (thread, connection) = try idle(tabID, "compact the conversation")
+        _ = try await connection.request("thread/compact/start", params: ["threadId": thread])
+    }
+
+    /// Has Codex work until `text` is true, for at most `budget` tokens. It starts right away, or
+    /// after the turn it is in.
+    func setGoal(_ text: String, budget: Int?, tabID: UUID) async throws {
+        try await goal(tabID, ["objective": text, "status": "active", "tokenBudget": budget.map { $0 as Any } ?? NSNull()])
+    }
+
+    func changeGoal(_ tabID: UUID, status: String, budget: Int? = nil) async throws {
+        var change: [String: Any] = ["status": status]
+        if let budget { change["tokenBudget"] = budget }
+        try await goal(tabID, change)
+    }
+
+    private func goal(_ tabID: UUID, _ change: [String: Any], within limit: Duration = .seconds(20)) async throws {
+        guard let thread = threads[tabID], let connection = connections[tabID], connection.isReady else { throw CodexError.disconnected }
+        let response = try await connection.request("thread/goal/set", params: change.merging(["threadId": thread, "origin": "user"]) { $1 }, within: limit)
+        guard threads[tabID] == thread, let goal = (response["goal"] as? [String: Any]).flatMap(SessionGoal.init(codex:)) else { return }
+        goals[tabID] = goal
+    }
+
+    func clearGoal(_ tabID: UUID) async throws {
+        guard let thread = threads[tabID], let connection = connections[tabID], connection.isReady else { throw CodexError.disconnected }
+        _ = try await connection.request("thread/goal/clear", params: ["threadId": thread, "origin": "user"])
+        if threads[tabID] == thread { goals[tabID] = nil }
+    }
+
+    private func idle(_ tabID: UUID, _ action: String) throws -> (String, CodexConnection) {
+        guard let thread = threads[tabID], let connection = connections[tabID], connection.isReady else { throw CodexError.disconnected }
+        guard turns[thread] == nil else { throw CodexError.server("Codex is working. It can \(action) once it's done.") }
+        return (thread, connection)
+    }
+
+    /// The main turn stops first: a sub-agent that is slow to stop, or has just ended, must not
+    /// keep it working.
     func interrupt(_ tabID: UUID) async throws {
         guard let root = threads[tabID] else { return }
-        let threadIDs = (agents[tabID] ?? []).map(\.id) + [root]
-        for thread in threadIDs {
-            guard let turn = turns[thread] else { continue }
-            _ = try await connection(for: tabID).request("turn/interrupt", params: ["threadId": thread, "turnId": turn])
-            // The response acknowledges cancellation; turn/completed confirms it.
-            for _ in 0..<100 {
-                if turns[thread] != turn { break }
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            guard turns[thread] != turn else { throw CodexError.timeout }
+        var failure: Error?
+        // Codex would start the goal's next turn as soon as this one is stopped. The pause takes
+        // it a moment; without an answer the turn stops all the same.
+        if goals[tabID]?.state == .active { try? await goal(tabID, ["status": "paused"], within: .seconds(1)) }
+        do { try await stop(root, of: tabID) } catch { failure = error }
+        await withTaskGroup(of: Void.self) { group in
+            for agent in agents[tabID] ?? [] { group.addTask { try? await self.stop(agent.id, of: tabID) } }
         }
+        if let failure { throw failure }
+        if goals[tabID]?.state == .active {
+            throw CodexError.server("Codex couldn't pause its goal, so it may go on. Pause it above the message box.")
+        }
+    }
+
+    private func stop(_ thread: String, of tabID: UUID) async throws {
+        guard let turn = turns[thread] else { return }
+        do {
+            _ = try await connection(for: tabID).request("turn/interrupt", params: ["threadId": thread, "turnId": reviewWork[thread] ?? turn])
+        } catch CodexError.server(let reason) where reason.contains("no active turn") {
+            // It ended by itself, and is about to say so.
+        }
+        // The response acknowledges cancellation; turn/completed confirms it.
+        for _ in 0..<100 {
+            if turns[thread] != turn { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw CodexError.timeout
     }
 
     /// Stop a turn before removing its subscriber or deleting its worktree.
@@ -434,6 +705,9 @@ final class CodexManager: ObservableObject {
     }
 
     func shutdown() {
+        // No time to look anything up: the app quits.
+        for (id, left) in unread where !left.isEmpty { onUnread?(id, left, true) }
+        unread = [:]
         for id in threads.keys { clearActivity(id) }
         threads.removeAll()
         connections.values.forEach { $0.close() }
@@ -451,21 +725,27 @@ final class CodexManager: ObservableObject {
     }
 
     private func clearActivity(_ tabID: UUID) {
+        lookUpUnread(tabID)
         let ids = Set((threads[tabID].map { [$0] } ?? []) + (agents[tabID] ?? []).map(\.id))
         answering = answering.filter { !ids.contains($0.threadID) }
         for id in ids {
             if questions[id] != nil { questions[id] = nil }
-            approvals[id] = nil; turns[id] = nil; status[id] = nil; completedTurns[id] = nil; agentOwners[id] = nil
+            approvals[id] = nil; turns[id] = nil; status[id] = nil; completedTurns[id] = nil; agentOwners[id] = nil; steps[id] = nil; reviewWork[id] = nil; origins[id] = nil
+            roundsAwaited.remove(id)
         }
         activePermissions[tabID] = nil
         agents[tabID] = nil
         settings[tabID] = nil
+        if goals[tabID] != nil { goals[tabID] = nil }
+        contexts[tabID] = nil
+        warned[tabID] = nil
+        transcriptListeners[tabID]?(.ended)
     }
 
     /// The thread's latest items, oldest first: messages, commands, file changes and tool calls.
     /// A session that isn't running has no server of its own: the catalog's reads the thread from
     /// disk, which takes no hold of it, so the session can still start.
-    func transcriptItems(threadID: String, tabID: UUID) async throws -> [[String: Any]] {
+    func transcriptPage(threadID: String, tabID: UUID, before older: String? = nil) async throws -> CodexPage {
         let connection: CodexConnection
         if let own = connections[tabID], own.isReady {
             guard threads[tabID] == threadID || agentOwners[threadID] == tabID else { throw CodexError.disconnected }
@@ -474,12 +754,13 @@ final class CodexManager: ObservableObject {
             try await catalog.connect()
             connection = catalog
         }
-        return try await connection.transcriptItems(threadID: threadID)
+        return try await connection.transcriptPage(threadID: threadID, before: older)
+            .adding(refused: refused[threadID] ?? [], newest: older == nil)
     }
 
     func transcript(threadID: String, tabID: UUID) async throws -> String {
-        let items = try await transcriptItems(threadID: threadID, tabID: tabID)
-        return items.compactMap { item -> String? in
+        let page = try await transcriptPage(threadID: threadID, tabID: tabID)
+        return page.items.compactMap { item -> String? in
             switch item["type"] as? String {
             case "agentMessage": return item["text"] as? String
             case "userMessage":
@@ -493,7 +774,8 @@ final class CodexManager: ObservableObject {
         }.joined(separator: "\n\n")
     }
 
-    func recent(limit: Int = 300) async throws -> [CodexConversation] {
+    func recent() async throws -> [CodexConversation] {
+        let limit = 300
         try await catalog.connect()
         var result: [CodexConversation] = []
         var cursor: String?
@@ -515,7 +797,8 @@ final class CodexManager: ObservableObject {
         refreshingUsage = true
         defer { refreshingUsage = false }
         let connection: CodexConnection
-        if let ready = connections.values.first(where: \.isReady) {
+        // On another machine Codex can be signed in to another account.
+        if let ready = connections.values.first(where: { $0.isReady && $0.remote == nil }) {
             connection = ready
         } else {
             // No Codex session yet: ask the catalog server, the one the recent list uses.
@@ -525,15 +808,20 @@ final class CodexManager: ObservableObject {
             }
             connection = catalog
         }
-        do {
-            // A stale login makes the usage request fail with a 401; say so instead.
-            let account = try await connection.request("account/read", params: ["refreshToken": true])
+        func read(refreshing: Bool) async throws {
+            let account = try await connection.request("account/read", params: ["refreshToken": refreshing])
             guard account["account"] is [String: Any] else {
                 quotaBucket = [:]; limits = []; usageError = "Codex isn't signed in: run codex login"
                 return
             }
             let result = try await connection.request("account/rateLimits/read", params: ["excludeResetCreditDetails": true])
             applyLimits(result, replace: true)
+        }
+        do {
+            do { try await read(refreshing: false) } catch CodexError.server(let reason) where reason.contains("401") {
+                // The login has run out. Codex gets a new one only when it is asked to.
+                try await read(refreshing: true)
+            }
         } catch {
             quotaBucket = [:]; limits = []; usageError = "Codex usage unavailable"
         }
@@ -542,7 +830,9 @@ final class CodexManager: ObservableObject {
     private func applyLimits(_ result: [String: Any], replace: Bool = false) {
         if replace { quotaBucket = [:] }
         if let bucket = result["rateLimits"] as? [String: Any] {
-            if let planType = bucket["planType"] as? String, planType != "unknown" { plan = planType }
+            // Some models have a limit of their own. The one that is read is the account's main one.
+            let id = bucket["limitId"] as? String
+            if quotaBucket.isEmpty { quotaID = id } else if let id, let quotaID, id != quotaID { return }
             for key in ["primary", "secondary"] {
                 if let update = bucket[key] as? [String: Any] {
                     let previous = quotaBucket[key] as? [String: Any] ?? [:]
@@ -561,7 +851,21 @@ final class CodexManager: ObservableObject {
         usageError = limits.isEmpty ? "Codex usage unavailable for this account" : nil
     }
 
+    /// A turn towards a goal ended and Codex starts the next one by itself: the session is still
+    /// working, and nothing is announced between the two. If none comes it is done after all.
+    private func awaitNextRound(_ thread: String) {
+        roundsAwaited.insert(thread)
+        publish(thread, CodexStatus(state: .working))
+        let ended = completedTurns[thread], gap = roundGap
+        Task { [weak self] in
+            try? await Task.sleep(for: gap)
+            guard let self, self.roundsAwaited.contains(thread), self.turns[thread] == nil, self.completedTurns[thread] == ended else { return }
+            self.publish(thread, CodexStatus(state: .done))
+        }
+    }
+
     private func publish(_ thread: String, _ value: CodexStatus) {
+        if value.state != .working { roundsAwaited.remove(thread) }
         status[thread] = value
         guard let tab = threads.first(where: { $0.value == thread })?.key ?? agentOwners[thread] else { return }
         publishSession(tab)
@@ -574,7 +878,7 @@ final class CodexManager: ObservableObject {
             effective = CodexStatus(state: .blocked, kind: "permission", detail: approval.detail)
         } else if let input = question(for: tab) {
             let name = source(of: input, in: tab)
-            let detail = input.prompts.count == 1 ? "\(name) has a question" : "\(name) has \(input.prompts.count) questions"
+            let detail = input.form.map { "\($0.server) asks for your " + ($0.fields.isEmpty ? "OK" : "input") } ?? (input.prompts.count == 1 ? "\(name) has a question" : "\(name) has \(input.prompts.count) questions")
             if input.blocking || effective.state == .blocked {
                 effective = CodexStatus(state: .blocked, kind: "question", detail: detail)
             } else {
@@ -610,11 +914,11 @@ final class CodexManager: ObservableObject {
               let params = message["params"] as? [String: Any] else { return }
         let thread = params["threadId"] as? String
         if let thread, threads[owner] != thread, agentOwners[thread] != owner { return }
-        if method == "item/tool/requestUserInput", let input = CodexInput(message: message) {
+        if let input = CodexInput(message: message) ?? CodexInput(form: message, turn: thread.flatMap { turns[$0] }) {
             let id = input.threadID
             guard turns[id] == input.turnID || (turns[id] == nil && completedTurns[id] != input.turnID
                   && [.working, .blocked].contains(status[id]?.state)),
-                  questions[id]?.contains(where: { $0.requestID == input.requestID || $0.itemID == input.itemID }) != true else { return }
+                  questions[id]?.contains(where: { $0.requestID == input.requestID || !input.itemID.isEmpty && $0.itemID == input.itemID }) != true else { return }
             turns[id] = input.turnID
             questions[id, default: []].append(input)
             if agentOwners[id] == owner, input.blocking { updateAgent(id, owner: owner, state: "waiting") }
@@ -623,16 +927,32 @@ final class CodexManager: ObservableObject {
         }
         if let thread, thread == threads[owner], let listener = transcriptListeners[owner] {
             switch method {
-            case "item/agentMessage/delta":
-                if let item = (params["itemId"] ?? params["item_id"]) as? String, let delta = params["delta"] as? String { listener(.delta(item: item, text: delta)) }
+            case "item/agentMessage/delta", "item/plan/delta":
+                if let item = (params["itemId"] ?? params["item_id"]) as? String, let delta = params["delta"] as? String {
+                    listener(.delta(item: item, text: delta, plan: method == "item/plan/delta"))
+                }
             case "item/started", "item/completed":
-                let item = params["item"] as? [String: Any]
+                var item = params["item"] as? [String: Any]
+                // Not every kind of item says itself that it runs.
+                if method == "item/started" { item?["status"] = "inProgress" }
+                if let item { listener(.activity(item)) }
                 listener(.item(id: item?["id"] as? String ?? "", type: item?["type"] as? String ?? "", completed: method == "item/completed"))
             case "turn/started": listener(.turn(completed: false))
+            case "item/commandExecution/outputDelta":
+                if let item = params["itemId"] as? String, let delta = params["delta"] as? String { listener(.output(item: item, text: delta)) }
+            case "turn/plan/updated":
+                if let steps = params["plan"] as? [[String: Any]] { listener(.plan(steps)) }
             default: break
             }
         }
-        if let approval = CodexApproval(message: message), completedTurns[approval.threadID] != approval.turnID,
+        if let thread, thread == threads[owner] { onStep?(owner, method, params) }
+        if let thread, let item = params["item"] as? [String: Any], let id = item["id"] as? String {
+            steps[thread, default: []].removeAll { $0["id"] as? String == id }
+            if method == "item/started" { steps[thread]?.append(item.merging(["status": "inProgress"]) { $1 }) }
+        }
+        let asked = message["id"] == nil ? nil : thread.flatMap { steps[$0]?.first { $0["id"] as? String == params["itemId"] as? String } }
+        let edits = (asked?["changes"] as? [[String: Any]] ?? []).map(CodexFileChange.init)
+        if let approval = CodexApproval(message: message, edits: edits, folder: settings[owner]?.folder), completedTurns[approval.threadID] != approval.turnID,
            turns[approval.threadID] == approval.turnID || (turns[approval.threadID] == nil && [.working, .blocked].contains(status[approval.threadID]?.state)) {
             turns[approval.threadID] = approval.turnID
             if approvals[approval.threadID]?.contains(where: { $0.id == approval.id }) != true {
@@ -676,31 +996,66 @@ final class CodexManager: ObservableObject {
             guard let thread, let item = params["item"] as? [String: Any] else { return }
             if method == "item/completed", questions[thread] != nil,
                let id = item["id"] as? String, let turn = params["turnId"] as? String {
-                removeQuestions(thread) { $0.itemID == id && $0.turnID == turn }
+                // A form belongs to the tool that is running, whose item is over now.
+                removeQuestions(thread) { $0.turnID == turn && ($0.itemID == id || $0.form != nil && item["type"] as? String == "mcpToolCall") }
                 publishSession(owner)
             }
+            if origins[thread] == nil { origins[thread] = item["source"] as? String ?? "" }
+            if let id = item["clientId"] as? String { unread[owner]?.removeAll { $0.id == id } }
+            if item["type"] as? String == "enteredReviewMode", let turn = params["turnId"] as? String { began(turn, thread: thread, owner: owner) }
+            if method == "item/completed", let id = item["id"] as? String, let why = refusals.removeValue(forKey: id), item["status"] as? String == "declined" {
+                refused[thread, default: []].append(item.merging(["refusal": why, "turnId": params["turnId"] ?? ""]) { $1 })
+            }
+            // The model is back.
+            if status[thread]?.state == .working, status[thread]?.detail != nil { publish(thread, CodexStatus(state: .working)) }
             for event in CodexAgentActivity.events(in: item) {
                 updateAgent(event.id, owner: owner, name: event.name, state: event.state)
             }
+        case "item/autoApprovalReview/completed":
+            guard let step = params["targetItemId"] as? String, let review = params["review"] as? [String: Any],
+                  review["status"] as? String != "approved", let why = review["rationale"] as? String, !why.isEmpty else { return }
+            refusals[step] = why
+        case "error":
+            // One that ends the turn comes with the end of it. After any other Codex tries again.
+            guard let thread, params["willRetry"] as? Bool == true, turns[thread] != nil,
+                  let error = params["error"] as? [String: Any] else { return }
+            publish(thread, CodexStatus(state: .working, detail: error["message"] as? String))
+        case "mcpServer/oauthLogin/completed": AgentDesk.shared.codexSignedIn(owner, params)
+        case "warning", "guardianWarning":
+            // What the reviewer made of one step is on its row. What Codex says before the first
+            // turn is about its settings and stays on its own screen.
+            guard thread == nil || thread == threads[owner], turn(of: owner) != nil, let message = params["message"] as? String,
+                  !message.hasPrefix("Automatic approval review approved ("), !message.hasPrefix("Automatic approval review denied ("),
+                  warned[owner, default: []].insert(message).inserted else { return }
+            let stopped = message.hasPrefix("Automatic approval review rejected too many")
+            onWarning?(owner, stopped ? "The reviewer refused too many steps, so Codex stopped." : message)
         case "thread/settings/updated":
             guard let thread, thread == threads[owner], let raw = params["threadSettings"] as? [String: Any],
                   let value = CodexSettings(raw), settings[owner] != value else { return }
             settings[owner] = value
+        case "thread/goal/updated":
+            guard let thread, thread == threads[owner], let goal = (params["goal"] as? [String: Any]).flatMap(SessionGoal.init(codex:)), goals[owner] != goal else { return }
+            goals[owner] = goal
+        case "thread/goal/cleared":
+            if let thread, thread == threads[owner], goals[owner] != nil { goals[owner] = nil }
         case "thread/status/changed":
             guard let thread, let raw = params["status"] as? [String: Any], let value = CodexStatus.decode(raw) else { return }
             if value.state == .idle, let last = status[thread],
-               last.state == .done || last.state == .error || last.kind == "interrupted" { return }
+               last.state == .done || last.state == .error || last.kind == "interrupted" || roundsAwaited.contains(thread) { return }
             publish(thread, value)
             if agentOwners[thread] == owner {
                 updateAgent(thread, owner: owner, state: Self.agentState(value))
             }
         case "turn/started":
-            guard let thread, let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String else { return }
+            guard let thread, let turn = params["turn"] as? [String: Any], var id = turn["id"] as? String else { return }
+            reviewWork[thread] = nil; origins[thread] = nil
+            if let root = turn["rootTurnId"] as? String, root != id, root == turns[thread] { reviewWork[thread] = id; id = root }
             if threads[owner] == thread, turns[thread] != id { activePermissions[owner] = settings[owner]?.permission }
             removeQuestions(thread) { $0.turnID != id }
             // A resumed turn can announce itself after its first request.
             if turns[thread] != id { approvals[thread] = nil }
             turns[thread] = id
+            roundsAwaited.remove(thread)
             if agentOwners[thread] == owner { updateAgent(thread, owner: owner, state: "running") }
             publish(thread, CodexStatus(state: .working))
         case "turn/completed":
@@ -712,14 +1067,17 @@ final class CodexManager: ObservableObject {
                 // A late completion must not discard another turn's streaming reply.
                 transcriptListeners[owner]?(.turn(completed: true))
             }
-            turns[thread] = nil; approvals[thread] = nil
+            turns[thread] = nil; approvals[thread] = nil; reviewWork[thread] = nil; origins[thread] = nil
+            steps[thread]?.removeAll { !TranscriptEvent.outlivesTurn($0) }
             completedTurns[thread] = id
+            if threads[owner] == thread { returnUnread(owner, from: id, stopped: turn["status"] as? String == "interrupted") }
             let failed = turn["status"] as? String == "failed"
             if turn["status"] as? String == "interrupted" {
                 publish(thread, CodexStatus(state: .idle, kind: "interrupted"))
             } else {
                 let error = turn["error"] as? [String: Any]
-                publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String))
+                if !failed, threads[owner] == thread, goals[owner]?.state == .active { awaitNextRound(thread) }
+                else { publish(thread, CodexStatus(state: failed ? .error : .done, detail: error?["message"] as? String)) }
             }
             if agentOwners[thread] == owner {
                 updateAgent(thread, owner: owner, state: failed ? "errored" : turn["status"] as? String ?? "completed")
@@ -742,7 +1100,13 @@ final class CodexManager: ObservableObject {
             } else if status[target]?.kind == "approval" {
                 publish(target, CodexStatus(state: .idle))
             } else { publishSession(owner) }
-        case "account/rateLimits/updated": applyLimits(params)
+        case "thread/tokenUsage/updated":
+            guard let thread, thread == threads[owner], let usage = params["tokenUsage"] as? [String: Any],
+                  let used = (usage["last"] as? [String: Any])?["totalTokens"] as? Int, used > 0 else { return }
+            contexts[owner] = (used, usage["modelContextWindow"] as? Int)
+            transcriptListeners[owner]?(.usage(context: used, window: usage["modelContextWindow"] as? Int))
+        case "account/rateLimits/updated":
+            if connections[owner]?.remote == nil { applyLimits(params) }
         default: break
         }
     }

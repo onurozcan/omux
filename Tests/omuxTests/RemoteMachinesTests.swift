@@ -151,7 +151,6 @@ final class RemoteMachinesTests: XCTestCase {
         XCTAssertEqual(listing.path, "/")
         XCTAssertTrue(listing.names.contains("tmp") && listing.names.contains("usr"))
         let home = try await RemoteMachines.folders(on: host, in: "~").get()
-        XCTAssertEqual(home.path, report.home)
         if case .success = await RemoteMachines.folders(on: host, in: "/no/such/folder") { XCTFail("listed a folder that isn't there") }
         // What the compose box needs there: the folder's files for @, and a file sent over.
         let files = await RemoteMachines.files(on: host, in: "/etc/ssh")
@@ -163,7 +162,7 @@ final class RemoteMachinesTests: XCTestCase {
         let uploaded = await RemoteMachines.upload(local, to: host)
         let remote = try XCTUnwrap(uploaded)
         print("LIVE uploaded to:", remote)
-        XCTAssertTrue(remote.hasPrefix(report.home + "/.omux/attachments/"))
+        XCTAssertTrue(remote.hasPrefix(home.path + "/.omux/attachments/"))
         let back = await RemoteMachines.run("cat \(remote); rm -f \(remote)", on: host)
         XCTAssertEqual(back.output, "sent from the Mac\n")
         // The Files tab there: a folder listed, a file copied here, changed there, and saved back.
@@ -182,11 +181,26 @@ final class RemoteMachinesTests: XCTestCase {
         XCTAssertNotEqual(stamp, before, "a change there is noticed")
         _ = await RemoteFiles.fetch(host: host, path: work + "/a file.txt")
         XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "first\nsecond line\n")
-        try "edited on the Mac\n".write(to: copy, atomically: true, encoding: .utf8)
-        RemoteFiles.saved(copy)
-        try await Task.sleep(for: .seconds(2))
+        let sent = await RemoteFiles.send("edited on the Mac\n", to: copy)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "edited on the Mac\n")
         let there = await RemoteMachines.run("cat '\(work)/a file.txt'; stat -c %a '\(work)/a file.txt'", on: host)
         XCTAssertEqual(there.output, "edited on the Mac\n640\n", "saved back in place, permissions kept")
+        // Changed there since, and not noticed here yet: the editor asks before it writes over that.
+        let document = FileDocument(url: copy)
+        document.edited("mine\n")
+        _ = await RemoteMachines.run("sleep 1; printf 'theirs\\n' > '\(work)/a file.txt'", on: host)
+        func afterSaving(overwrite: Bool) async throws -> String {
+            document.save("mine\n", overwrite: overwrite)
+            while document.saving { try await Task.sleep(for: .milliseconds(50)) }
+            return await RemoteMachines.run("cat '\(work)/a file.txt'", on: host).output
+        }
+        let kept = try await afterSaving(overwrite: false)
+        XCTAssertEqual(kept, "theirs\n")
+        XCTAssertTrue(document.changedOnDisk)
+        let written = try await afterSaving(overwrite: true)
+        XCTAssertEqual(written, "mine\n")
+        XCTAssertFalse(document.dirty)
         if case .success = await RemoteFiles.fetch(host: host, path: work + "/nope.txt") { XCTFail("fetched a file that isn't there") }
         _ = await RemoteMachines.run("rm -rf \(work)", on: host)
         if let copies = RemoteFiles.localURL(host: host, path: work) { try? FileManager.default.removeItem(at: copies) }

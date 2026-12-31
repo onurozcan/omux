@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › Migration: brings a Muxy setup's projects and settings over to omux.
+/// Settings › Import from Muxy: brings a Muxy setup's projects and settings over to omux.
 struct MigrationSettings: View {
     @EnvironmentObject var store: Store
     /// What each Muxy folder holds, with what it would add; nil until first looked at.

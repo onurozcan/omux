@@ -11,7 +11,7 @@ struct MachineField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField("Machine", text: $host, prompt: Text("devbox, or me@10.0.0.5"))
+            TextField(text: $host, prompt: Text("devbox, or me@10.0.0.5")) { Text("Machine").font(.body) }
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
             let choices = machines.suggestions
@@ -24,7 +24,7 @@ struct MachineField: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Machines you've used, and the names in ~/.ssh/config")
+                .named("Machines you've used, and the names in ~/.ssh/config")
             }
         }
     }
@@ -108,7 +108,7 @@ struct RemoteFolderBrowser: View {
             HStack(spacing: 8) {
                 Button { open((path as NSString).deletingLastPathComponent) } label: { Image(systemName: "chevron.up") }
                     .disabled(path == "/" || path.isEmpty)
-                    .help("The folder above")
+                    .named("The folder above")
                 Text(path.isEmpty ? host : path)
                     .font(.system(size: 11, design: .monospaced))
                     .lineLimit(1).truncationMode(.head)
@@ -172,11 +172,12 @@ struct RemoteFolderBrowser: View {
 struct RemoteFolderField: View {
     let host: String
     @Binding var folder: String
+    var prompt = "~/code/app, a folder on that machine"
     @State private var browsing = false
 
     var body: some View {
         HStack {
-            TextField("Folder", text: $folder, prompt: Text("~/code/app, a folder on that machine"))
+            TextField(text: $folder, prompt: Text(prompt)) { Text("Folder").font(.body) }
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
             Button("Browse…") { browsing = true }
@@ -206,7 +207,7 @@ struct RemoteProjectSheet: View {
         return last.isEmpty || last == "~" ? machine : last
     }
 
-    var body: some View {
+    private var form: some View {
         Form {
             Section {
                 MachineField(host: $host)
@@ -218,16 +219,25 @@ struct RemoteProjectSheet: View {
                     Text(SessionProvider.shell.label).tag(SessionProvider.shell)
                 }
             } header: {
-                Text("New Remote Project").font(.headline)
-            } footer: {
-                Text("Sessions run on that machine over SSH and keep running there when omux is closed. Enter how you reach it with ssh: a name from ~/.ssh/config, or user@address.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("New Remote Project").font(.headline)
+                    Text("Sessions run on that machine over SSH and keep running there when omux is closed. Enter how you reach it with ssh: a name from ~/.ssh/config, or user@address.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if valid, machines.state(of: machine) != .unknown {
                 Section { MachineCheck(host: machine, folder: folder.isEmpty ? nil : folder, provider: provider) }
             } else if !machine.isEmpty, !valid {
                 Section { Text("A machine is one word, such as devbox or me@10.0.0.5.").font(.caption).foregroundStyle(Palette.error) }
             }
+        }
+        .formStyle(.grouped).scrollContentBackground(.hidden)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            form
+            Divider()
             HStack {
                 Button("Test") { test() }.disabled(!valid || machines.state(of: machine) == .checking)
                 Spacer()
@@ -235,15 +245,14 @@ struct RemoteProjectSheet: View {
                 Button("Create") { create() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!valid || machines.state(of: machine) == .checking)
-            }
+            }.padding(.horizontal, 22).padding(.vertical, 15)
         }
-        .formStyle(.grouped)
         .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             // Asked for with a machine named, as /remote devbox ~/code/app does: have a look at once.
-            (host, folder) = store.remoteDraft
-            store.remoteDraft = ("", "")
+            (host, folder) = Sheets.shared.remoteDraft
+            Sheets.shared.remoteDraft = ("", "")
             if valid { test() }
         }
     }
@@ -385,10 +394,10 @@ struct MachinesSettings: View {
                 Button("Open Here") { store.adoptRemoteSession(session, on: host) }
                     .help("Shows this session in a project here; it keeps running on \(host) as it is")
             } else if let mine {
-                Button("Show") { store.selectedTabID = mine.id; NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeKeyAndOrderFront(nil) }
+                Button("Show") { store.reveal(mine.id) }
             }
             Button(session.exited == nil ? "Close" : "Clear") {
-                if let mine { store.requestClose(mine.id) } else { Task { await machines.close(session: session.id, on: host) } }
+                if let mine { store.requestClose(mine.id, onRow: false) } else { Task { await machines.close(session: session.id, on: host) } }
             }
         }
         .controlSize(.small)
@@ -404,10 +413,10 @@ struct MachineBadge: View {
     var body: some View {
         let problem = machines.state(of: host).problem
         HStack(spacing: 3) {
-            Image(systemName: problem == nil ? "network" : "exclamationmark.triangle.fill").font(.system(size: 8))
-            Text(host).font(.system(size: 9.5, design: .monospaced)).lineLimit(1)
+            Image(systemName: problem == nil ? "network" : "exclamationmark.triangle.fill").font(.system(size: 9))
+            Text(host).font(.system(size: 10, design: .monospaced)).lineLimit(1)
         }
-        .foregroundStyle(problem == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Palette.needs))
+        .foregroundStyle(problem == nil ? .secondary : Palette.needs)
         .help(problem ?? "Sessions of this project run on \(host)")
     }
 }

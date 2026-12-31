@@ -4,6 +4,21 @@ import XCTest
 
 /// The processes under a session's shell, and the conversation found through them.
 final class ProcessTreeTests: XCTestCase {
+    func testTheFolderAProcessWorksIn() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("omux folder ü \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["20"]
+        child.currentDirectoryURL = folder
+        try child.run()
+        defer { child.terminate() }
+        let found = try XCTUnwrap(ProcessTree.folder(of: child.processIdentifier))
+        XCTAssertEqual((found as NSString).resolvingSymlinksInPath, (folder.path as NSString).resolvingSymlinksInPath)
+        XCTAssertNil(ProcessTree.folder(of: 0))
+    }
+
     func testFindsEveryProcessUnderAShell() async throws {
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -71,5 +86,25 @@ final class ProcessTreeTests: XCTestCase {
         XCTAssertEqual(TermView.trimmingEnd("     "), "")
         XCTAssertEqual(TermView.trimmingEnd(""), "")
         XCTAssertEqual(TermView.trimmingEnd("a\u{a0} "), "a\u{a0}", "only the terminal's own fill goes")
+    }
+
+    /// In a project new to Claude Code there is no folder to watch: the conversation is looked
+    /// for while the agent works, and read as soon as it is there.
+    @MainActor
+    func testTheFirstConversationOfAProjectIsFoundWhileTheAgentWorks() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("omux-first-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.jsonl")
+        let there = { FileManager.default.fileExists(atPath: file.path) ? file : nil }
+        let model = SessionTranscript(tabID: UUID(), provider: .claude, claudeFile: there, findClaudeFile: { there() }, codexThread: { nil })
+        model.resume()
+        await model.findFirstRecord()
+        XCTAssertTrue(model.blocks.isEmpty)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data((#"{"type":"user","message":{"role":"user","content":"Hello"},"timestamp":"2026-12-28T10:00:00.000Z"}"# + "\n").utf8).write(to: file)
+        await model.findFirstRecord()
+        for _ in 0..<100 where model.blocks.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.blocks.first?.text, "Hello")
+        model.pause()
     }
 }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OmuxCLIProtocol
 
 enum CodexError: LocalizedError {
     case unavailable, disconnected, timeout, server(String)
@@ -33,7 +34,6 @@ enum CodexRequestID: Hashable {
 @MainActor
 final class CodexConnection {
     let token = UUID().uuidString + UUID().uuidString
-    private(set) var endpoint: String?
     private(set) var isReady = false
     var onMessage: (([String: Any]) -> Void)?
     var onDisconnect: (() -> Void)?
@@ -54,8 +54,8 @@ final class CodexConnection {
     var sessionEnvironment: [String: String]?
     /// The machine Codex runs on, when it isn't this Mac, and a name for what is kept there.
     let remote: (host: String, name: String)?
-    /// Where the TUI, running where Codex does, reaches the app-server: the same address as
-    /// `endpoint` on this Mac, the far end of the tunnel on another machine.
+    /// Where the TUI, running where Codex does, reaches the app-server: on another machine the
+    /// far end of the tunnel, not the one on this Mac.
     private(set) var tuiEndpoint: String?
     /// The tunnel to cancel when the connection closes: it rides the shared SSH connection,
     /// which would otherwise keep it.
@@ -76,9 +76,9 @@ final class CodexConnection {
         """
         "${SHELL:-/bin/sh}" -lc 'exec codex app-server --listen ws://127.0.0.1:\(port) --ws-auth capability-token --ws-token-sha256 \(digest) -c analytics.enabled=false' </dev/null >/dev/null 2>&1 &
         child=$!
-        trap 'kill $child 2>/dev/null; exit' TERM INT HUP
+        trap '\(stop); exit' TERM INT HUP
         cat >/dev/null
-        kill $child 2>/dev/null
+        \(stop)
         """
     }
 
@@ -112,7 +112,6 @@ final class CodexConnection {
         do { try child.run() } catch { throw CodexError.unavailable }
         self.lifeline = lifeline
         self.forward = spec
-        self.endpoint = "ws://127.0.0.1:\(local)"
         self.tuiEndpoint = "ws://127.0.0.1:\(far)"
         return (child, local)
     }
@@ -144,7 +143,6 @@ final class CodexConnection {
         }
         let port = try Self.availablePort()
         let endpoint = "ws://127.0.0.1:\(port)"
-        self.endpoint = endpoint
         self.tuiEndpoint = endpoint
         let child = Process()
         child.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
@@ -162,7 +160,8 @@ final class CodexConnection {
         child.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
+        let words = LastWords()
+        child.standardError = words.pipe
         child.terminationHandler = { [weak self] child in
             Task { @MainActor in
                 // While connecting, open() sees the exit and reports .unavailable; closing here
@@ -173,7 +172,48 @@ final class CodexConnection {
         }
         do { try child.run() } catch { throw CodexError.unavailable }
         process = child
-        try await openSocket(port: port, child: child, endpoint: endpoint, attempts: 80)
+        do { try await openSocket(port: port, child: child, endpoint: endpoint, attempts: 80) }
+        catch CodexError.unavailable {
+            // Why, in Codex's own words, such as a setting it no longer knows.
+            if let reason = await words.reason() { throw CodexError.server("Codex didn’t start. It says: " + reason) }
+            throw CodexError.unavailable
+        }
+    }
+
+    /// What Codex writes as it fails to start. Read for as long as it runs, so it never waits on a full pipe.
+    private final class LastWords: @unchecked Sendable {
+        let pipe = Pipe()
+        private let lock = NSLock()
+        private var text = Data()
+
+        init() {
+            pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard !data.isEmpty else { handle.readabilityHandler = nil; return }
+                guard let self else { return }
+                self.lock.withLock { if self.text.count < 16_000 { self.text.append(data) } }
+            }
+        }
+
+        func reason() async -> String? {
+            for _ in 0..<5 {
+                if let reason = CodexConnection.reason(in: lock.withLock { String(decoding: text, as: UTF8.self) }) { return reason }
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            return nil
+        }
+    }
+
+    /// The line that starts with "Error", with the last cause it names.
+    nonisolated static func reason(in output: String) -> String? {
+        let lines = output.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression)
+            .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let start = lines.lastIndex(where: { $0.hasPrefix("Error") }) else { return nil }
+        var reason = lines[start].replacingOccurrences(of: #"^Error:\s*"#, with: "", options: .regularExpression)
+        if let causes = lines[start...].firstIndex(of: "Caused by:"), causes + 1 < lines.count {
+            reason += ": " + lines[causes + 1].replacingOccurrences(of: #"^\d+:\s*"#, with: "", options: .regularExpression)
+        }
+        return reason.isEmpty ? nil : String(reason.prefix(400))
     }
 
     private func openSocket(port: UInt16, child: Process, endpoint: String, attempts: Int) async throws {
@@ -223,14 +263,14 @@ final class CodexConnection {
         }
     }
 
-    func request(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+    func request(_ method: String, params: [String: Any] = [:], within limit: Duration = .seconds(20)) async throws -> [String: Any] {
         guard socket != nil else { throw CodexError.disconnected }
         nextID += 1
         let id = nextID
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             deadlines[id] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(20))
+                try? await Task.sleep(for: limit)
                 guard !Task.isCancelled else { return }
                 self?.finish(id, result: .failure(CodexError.timeout))
             }
@@ -241,21 +281,44 @@ final class CodexConnection {
         }
     }
 
+    /// Conversations from before Codex 0.151 can only be read by whole turns, and Codex goes
+    /// through all of their file each time: when each may be read again.
+    private var readByTurns: [String: ContinuousClock.Instant] = [:]
+
+    func transcriptPage(threadID: String, before older: String? = nil) async throws -> CodexPage {
+        var page: [String: Any] = ["threadId": threadID, "limit": 100, "sortDirection": "desc"]
+        page["cursor"] = older
+        // A page's place counts only for the way it was read.
+        if older == nil || readByTurns[threadID] == nil {
+            do {
+                let result = try await transcript("thread/items/list", page)
+                readByTurns[threadID] = nil
+                let entries = result["data"] as? [[String: Any]] ?? []
+                return CodexPage(items: entries.compactMap { entry in
+                    guard var item = entry["item"] as? [String: Any] else { return nil }
+                    item["turnId"] = entry["turnId"]
+                    return item
+                }.reversed(), older: result["nextCursor"] as? String)
+            } catch CodexError.server(let message) where message.contains("not supported yet") {}
+        }
+        // Its newest page is asked for after every step: most of the time it is left alone.
+        if older == nil, let rested = readByTurns[threadID] { try await Task.sleep(until: rested) }
+        page["limit"] = 25; page["itemsView"] = "full"
+        let start = ContinuousClock.now
+        let result = try await transcript("thread/turns/list", page)
+        readByTurns[threadID] = .now + (.now - start) * 4
+        return CodexPage(turns: result["data"] as? [[String: Any]] ?? [], older: result["nextCursor"] as? String)
+    }
+
     /// The transcript shows text and tool activity. Ask for references to images so
     /// opening a thread does not transfer the same image bytes on every refresh.
-    func transcriptItems(threadID: String) async throws -> [[String: Any]] {
-        let page: [String: Any] = ["threadId": threadID, "limit": 100, "sortDirection": "desc"]
-        let result: [String: Any]
+    private func transcript(_ method: String, _ page: [String: Any]) async throws -> [String: Any] {
         do {
-            var params = page
-            params["deferImages"] = true
-            result = try await request("thread/items/list", params: params)
+            return try await request(method, params: page.merging(["deferImages": true]) { $1 })
         } catch CodexError.server(let message) where message.contains("deferImages") {
             // Some CLI versions reject the optional flag instead of ignoring it.
-            result = try await request("thread/items/list", params: page)
+            return try await request(method, params: page)
         }
-        let entries = result["data"] as? [[String: Any]] ?? []
-        return entries.compactMap { $0["item"] as? [String: Any] }.reversed()
     }
 
     func respond(to id: CodexRequestID, result: [String: Any]) async throws {
@@ -277,7 +340,14 @@ final class CodexConnection {
         case .string(let value): data = Data(value.utf8)
         @unknown default: return nil
         }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        // A form's fields are shown in the order its server wrote them, which decoding loses.
+        if object?["method"] as? String == "mcpServer/elicitation/request", var params = object?["params"] as? [String: Any],
+           let schema = params["requestedSchema"] as? [String: Any] {
+            params["fieldOrder"] = ClaudeHook.fieldOrder(schema, in: data)
+            object?["params"] = params
+        }
+        return object
     }
 
     private func receive(_ object: [String: Any]) {
@@ -297,8 +367,12 @@ final class CodexConnection {
 
     /// `command` in the background, killed when `parent` is gone or the shell is told to stop.
     nonisolated static func watchedCommand(_ command: String, parent: pid_t) -> String {
-        "\(command) & child=$!; trap 'kill $child 2>/dev/null; exit' TERM INT HUP; while kill -0 \(parent) 2>/dev/null; do sleep 1; done; kill $child 2>/dev/null"
+        "\(command) & child=$!; trap '\(stop); exit' TERM INT HUP; while kill -0 \(parent) 2>/dev/null && kill -0 $child 2>/dev/null; do sleep 1; done; \(stop)"
     }
+
+    /// Told once, a Codex at work goes on until its turn is over, out of anyone's sight, and reads
+    /// what waits for it. Told twice, it stops.
+    private nonisolated static let stop = "kill $child 2>/dev/null; sleep 0.3; kill $child 2>/dev/null; wait $child 2>/dev/null"
 
     func close(notify: Bool = false) {
         connecting?.cancel()
@@ -319,7 +393,6 @@ final class CodexConnection {
         }
         forward = nil
         tuiEndpoint = nil
-        endpoint = nil
         isReady = false
         for id in Array(pending.keys) { finish(id, result: .failure(CodexError.disconnected)) }
         if notify { onDisconnect?() }

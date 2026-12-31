@@ -13,7 +13,7 @@ import SwiftUI
 //   EmptyState        what a panel shows when it has nothing to show
 //   RowHighlight      a row's selected and hovered background
 //   SoftRow           a list row that selects on a click and draws that highlight
-//   PromptButtonStyle the buttons on a card that asks something
+//   PromptButtonStyle the buttons of a card, a bar or a row that asks something
 //   .actsAsTitleBar() a top strip that drags the window and fills the screen, as a title bar would
 
 /// A toolbar glyph that lights up under the pointer and dims when it can't be used.
@@ -33,10 +33,10 @@ private struct IconButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 11.5, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .frame(width: size, height: size)
             .background(.primary.opacity(configuration.isPressed ? 0.16 : hovering && enabled ? 0.09 : 0),
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .opacity(enabled ? 1 : 0.35)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
@@ -51,25 +51,25 @@ struct ChipLabel: View {
     var logo: NSImage?
     var maxTextWidth: CGFloat?
     @Environment(\.chipCompact) private var compact
-    @Environment(\.composeStyle) private var style
+    @Environment(\.chipPlain) private var plain
 
     var body: some View {
         HStack(spacing: 5) {
             if let logo {
                 Image(nsImage: logo).resizable().interpolation(.high).scaledToFit().frame(width: 11, height: 11)
             } else if let icon {
-                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                Image(systemName: icon).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
             }
             // Its mark alone where the row has no room for the words; a chip with no mark keeps them.
             if !compact || (logo == nil && icon == nil) {
-                Text(text).font(.system(size: style.isEmpty ? 10 : 11.5, weight: .medium)).foregroundStyle(.primary.opacity(0.85)).lineLimit(1)
+                Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.85)).lineLimit(1)
                     .truncationMode(.middle).frame(maxWidth: maxTextWidth)
             }
-            Image(systemName: "chevron.down").font(.system(size: 6.5, weight: .bold)).foregroundStyle(.tertiary)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).imageScale(.small).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 8)
-        .frame(height: style.isEmpty ? 22 : 27)
-        .background(.primary.opacity(style == "focus" ? 0 : 0.07), in: RoundedRectangle(cornerRadius: style.isEmpty ? 11 : 7))
+        .frame(height: 27)
+        .background(.primary.opacity(plain ? 0 : 0.07), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(text))
@@ -80,14 +80,15 @@ private struct ChipCompactKey: EnvironmentKey {
     static let defaultValue = false
 }
 
-private struct ComposeStyleKey: EnvironmentKey {
-    static let defaultValue = ""
+private struct ChipPlainKey: EnvironmentKey {
+    static let defaultValue = false
 }
 
 extension EnvironmentValues {
-    var composeStyle: String {
-        get { self[ComposeStyleKey.self] }
-        set { self[ComposeStyleKey.self] = newValue }
+    /// Chips under this have no ground of their own, as Focus draws them.
+    var chipPlain: Bool {
+        get { self[ChipPlainKey.self] }
+        set { self[ChipPlainKey.self] = newValue }
     }
     /// Chips under this are drawn as their marks, without the words: for a row too narrow for both.
     var chipCompact: Bool {
@@ -103,7 +104,7 @@ struct RowHighlight: View {
     var hovering = false
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(.primary.opacity(selected ? 0.11 : hovering ? 0.05 : 0))
             .padding(.horizontal, 6)
     }
@@ -132,11 +133,11 @@ extension View {
     }
 
     /// The rounded box around a text field and what sits inside it.
-    func fieldBox(height: CGFloat = 24) -> some View {
+    func fieldBox() -> some View {
         self
             .padding(.horizontal, 9)
-            .frame(height: height)
-            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .frame(height: 24)
+            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     /// For a strip along the window's top. The window has no title bar of its own to click, so
@@ -198,7 +199,7 @@ struct CountBadge: View {
 
     var body: some View {
         Text("\(count)")
-            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
             .foregroundStyle(.secondary)
             .padding(.horizontal, 5)
             .frame(minWidth: 16, minHeight: 15)
@@ -267,43 +268,85 @@ struct SoftRow<Content: View>: View {
     }
 }
 
-/// The buttons on a prompt's card: the answer the card leads with is filled, the others are
-/// quiet, and the way out is plain text.
-struct PromptButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, ghost }
-    var kind: Kind = .secondary
+extension View {
+    /// The name in a row that is clicked as a whole: the row's button for VoiceOver. On the row
+    /// itself, the press would go to all it holds, its other buttons too.
+    func rowName(selected: Bool = false, action: @escaping () -> Void) -> some View {
+        accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton).accessibilityAction(.default, action)
+    }
 
-    init(_ kind: Kind = .secondary) { self.kind = kind }
-
-    func makeBody(configuration: Configuration) -> some View {
-        PromptButtonBody(configuration: configuration, kind: kind)
+    /// Gives a field the keyboard as it appears. It isn't in the window yet at that moment: asked for
+    /// only then, the keyboard often stayed in the message box, and a new name was typed there.
+    func takesKeyboard(_ focused: FocusState<Bool>.Binding) -> some View {
+        task {
+            for _ in 0..<10 where !focused.wrappedValue && !Task.isCancelled {
+                focused.wrappedValue = true
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+        }
     }
 }
 
-private struct PromptButtonBody: View {
-    let configuration: ButtonStyle.Configuration
-    let kind: PromptButtonStyle.Kind
-    @State private var hovering = false
-    @Environment(\.isEnabled) private var enabled
+/// The buttons of a card, a bar or a row that asks something: the way ahead is filled with the
+/// accent, the others are quiet, the way out is plain text, and what ends something is red.
+struct PromptButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary, ghost, danger }
+    /// On a card above the message box, in a bar or a panel, or in a session's row.
+    enum Size { case card, bar, row }
+    let kind: Kind
+    let size: Size
 
-    var body: some View {
-        configuration.label
-            .font(.system(size: 11.5, weight: kind == .primary ? .semibold : .medium))
-            .lineLimit(1)
-            .foregroundStyle(kind == .primary ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : kind == .ghost ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 11)
-            .frame(height: 24)
-            .background(fill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
-            .contentShape(Rectangle())
-            .onHover { hovering = $0 }
+    init(_ kind: Kind = .secondary, _ size: Size = .bar) {
+        self.kind = kind
+        self.size = size
     }
 
-    private var fill: AnyShapeStyle {
-        switch kind {
-        case .primary: AnyShapeStyle(.primary.opacity(hovering ? 1 : 0.92))
-        case .secondary: AnyShapeStyle(.primary.opacity(hovering ? 0.15 : 0.09))
-        case .ghost: AnyShapeStyle(.primary.opacity(hovering ? 0.08 : 0))
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, kind: kind, size: size)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyle.Configuration
+        let kind: Kind
+        let size: Size
+        @State private var hovering = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: size == .row ? 6 : 8, style: .continuous)
+            configuration.label
+                .font(.system(size: size == .row ? 11 : 12, weight: size == .bar && kind != .primary ? .medium : .semibold))
+                // On a card a long rule takes the lines it needs, so what it allows can be read in full.
+                .lineLimit(size == .card ? nil : 1).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(ink)
+                .padding(.horizontal, size == .card ? 10 : size == .bar ? 11 : 8).padding(.vertical, size == .card ? 4 : 0)
+                .frame(minHeight: size == .card ? 26 : 24)
+                .background(fill, in: shape)
+                .overlay(shape.fill(Color.white.opacity(kind == .primary && enabled && hovering ? 0.12 : 0)))
+                .contentShape(shape)
+                .opacity(configuration.isPressed ? 0.65 : enabled || kind == .primary ? 1 : 0.45)
+                .onHover { hovering = $0 }
+        }
+
+        private var ink: Color {
+            switch kind {
+            // Not possible yet: as grey as the message box's own button without a message.
+            case .primary: enabled ? WorkspaceStyle.onAccent : WorkspaceStyle.faint
+            case .secondary: WorkspaceStyle.ink
+            case .ghost: hovering && enabled ? WorkspaceStyle.ink : WorkspaceStyle.muted
+            case .danger: WorkspaceStyle.red
+            }
+        }
+
+        private var fill: Color {
+            let hovering = hovering && enabled
+            switch kind {
+            case .primary: return enabled ? WorkspaceStyle.accent : Color.primary.opacity(0.08)
+            case .secondary: return Color.primary.opacity(hovering ? 0.14 : 0.08)
+            case .ghost: return Color.primary.opacity(hovering ? 0.08 : 0)
+            case .danger: return WorkspaceStyle.red.opacity(hovering ? 0.2 : 0.1)
+            }
         }
     }
 }

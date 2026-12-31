@@ -4,11 +4,38 @@ import AppKit
 /// a small PNG copy kept in omux's own folder, so moving or deleting the original does not
 /// empty the rail.
 enum ProjectIcons {
-    /// "acme-web" → "AW", "infra" → "IN", "My Project" → "MP".
-    static func initials(_ name: String) -> String {
-        let words = name.split { !$0.isLetter && !$0.isNumber }.filter { !$0.isEmpty }
-        let letters = words.count >= 2 ? words.prefix(2).compactMap(\.first).map(String.init).joined() : String(name.filter { $0.isLetter || $0.isNumber }.prefix(2))
-        return letters.isEmpty ? "·" : letters.uppercased()
+    /// "acme-web" → "AW", "infra" → "IN", "FarHarbour" → "FH".
+    static func initials(_ name: String) -> String { candidates(name)[0] }
+
+    /// What the project's tile shows: its initials, or others of its letters when a project
+    /// before it in the alphabet has those.
+    @MainActor static func tile(_ name: String) -> String { shared[name] ?? initials(name) }
+
+    @MainActor private static var shared: [String: String] = [:]
+    @MainActor static func share(among names: [String]) { shared = distinct(names) }
+
+    /// One pair of letters each. By name and not by place, so a tile keeps its letters when the
+    /// projects move.
+    static func distinct(_ names: [String]) -> [String: String] {
+        var taken: Set<String> = [], result: [String: String] = [:]
+        for name in Set(names).sorted(by: { $0.lowercased() == $1.lowercased() ? $0 < $1 : $0.lowercased() < $1.lowercased() }) {
+            let options = candidates(name)
+            let letters = options.first { !taken.contains($0) } ?? options[0]
+            taken.insert(letters)
+            result[name] = letters
+        }
+        return result
+    }
+
+    /// The first letters of two words, else the first with each that follows it.
+    private static func candidates(_ name: String) -> [String] {
+        let spaced = name.replacingOccurrences(of: #"([\p{Ll}\d])(\p{Lu})"#, with: "$1 $2", options: .regularExpression)
+        let words = spaced.split { !$0.isLetter && !$0.isNumber }
+        let letters = name.filter { $0.isLetter || $0.isNumber }
+        guard let first = letters.first else { return ["·"] }
+        var options = words.count >= 2 ? words.dropFirst().compactMap(\.first).map { "\(first)\($0)" } : []
+        options += letters.count == 1 ? [String(first)] : letters.dropFirst().map { "\(first)\($0)" }
+        return options.map { $0.uppercased() }
     }
 
     /// The longest side of a stored picture, in pixels: twice the tile, so it stays sharp on Retina.

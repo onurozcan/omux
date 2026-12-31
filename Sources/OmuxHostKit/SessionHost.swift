@@ -69,9 +69,6 @@ public final class SessionHost: @unchecked Sendable {
                 if let code = session.info.exited { client.send(HostFrame(message: .exited(session: id, code: code))) }
                 session.watchers[client.id] = client
                 return .started(info: session.info)
-            case .detach(let id):
-                sessions[id]?.watchers[client.id] = nil
-                return .done
             case .input(let id, let data):
                 guard let process = sessions[id]?.process else { return .failed(reason: "Session \(id) isn't running") }
                 process.write(data)

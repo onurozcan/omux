@@ -10,8 +10,8 @@ import Musl
 // omux-host: the session host as a program, and a command line to it.
 //
 // Sessions started through it belong to a host process that stays behind when the command,
-// the terminal or the SSH connection that started them goes away. The Mac app reaches the
-// same host with `omux-host connect` over SSH.
+// the terminal or the SSH connection that started them goes away. The Mac app runs these
+// commands over SSH.
 
 let usage = """
 omux-host — sessions that keep running on this machine
@@ -28,7 +28,6 @@ omux-host mirror --dir DIR --session ID
                               send a Claude Code session's files as they grow (for the app)
 omux-host shutdown            hang up on every session and stop the host
 omux-host serve               run the host in the foreground (it starts itself when needed)
-omux-host connect             speak the host's protocol on standard input and output
 omux-host version
 
 --socket PATH before the command uses another host than \(HostServer.defaultSocket).
@@ -299,28 +298,6 @@ case "mirror":
             return true
         }
     }
-
-case "connect":
-    // Standard input and output become the socket: what the app runs at the far end of SSH.
-    do { _ = try Daemon.connect(to: socket) } catch { fail("\(error)") }
-    let address = socket
-    @Sendable func pump(from input: Int32, to output: Int32) {
-        var buffer = [UInt8](repeating: 0, count: 64 << 10)
-        while true {
-            let count = read(input, &buffer, buffer.count)
-            if count <= 0 { if count < 0, errno == EINTR { continue }; break }
-            var sent = 0
-            while sent < count {
-                let wrote = buffer.withUnsafeBytes { write(output, $0.baseAddress! + sent, count - sent) }
-                if wrote <= 0 { if wrote < 0, errno == EINTR { continue }; exit(0) }
-                sent += wrote
-            }
-        }
-        exit(0)
-    }
-    guard let descriptor = try? UnixSocket.rawConnect(address) else { fail("no host at \(address)") }
-    Thread.detachNewThread { pump(from: STDIN_FILENO, to: descriptor) }
-    pump(from: descriptor, to: STDOUT_FILENO)
 
 case "version", "--version":
     print("omux-host protocol \(HostProtocol.version) build \(Daemon.build)")

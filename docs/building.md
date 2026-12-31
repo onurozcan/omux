@@ -13,7 +13,7 @@ open /Applications/omux.app
 
 builds and installs **omux Beta** next to the release app instead, with its own bundle id, preferences and workspace, so you can try a branch without touching your sessions. On its first launch it copies the release app's settings.
 
-The main app and Beta share the workspace features. Run `./build.sh --beta-main` to stage the regular profile in `build/beta-main/omux.app` with automatic updates turned off. This leaves your installed apps untouched.
+Run `./build.sh --beta-main` to stage the regular profile in `build/beta-main/omux.app` with automatic updates turned off. This leaves your installed apps untouched.
 
 ## Distribution
 

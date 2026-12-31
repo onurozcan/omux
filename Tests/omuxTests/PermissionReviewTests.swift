@@ -38,6 +38,77 @@ final class PermissionReviewTests: XCTestCase {
         XCTAssertNil(CodexPermissionProfile([:]))
     }
 
+    /// Turning it down stands first and quiet, going on last and strong, whoever asks.
+    func testTheWayAheadIsTheLastButton() throws {
+        func buttons(_ request: PermissionRequest) -> [String] {
+            PermissionActions(request: request) { _ in }.items.map { "\($0.kind) \($0.title)" }
+        }
+        func codex(_ method: String, _ fields: [String: Any]) throws -> [String] {
+            buttons(.codex(try XCTUnwrap(CodexApproval(message: request(method, fields: fields)))))
+        }
+        XCTAssertEqual(try codex("item/commandExecution/requestApproval", ["command": "ls", "availableDecisions": ["accept", "acceptForSession", "cancel"]]),
+                       ["ghost Cancel turn", "secondary Allow for this session", "primary Allow once"])
+        XCTAssertEqual(try codex("item/permissions/requestApproval", ["permissions": ["network": ["enabled": true]]]).last, "primary Allow this turn")
+        let ask = try XCTUnwrap(ClaudeRequest(["tool_name": "Bash", "tool_input": ["command": "npm test"], "permission_suggestions": [
+            ["type": "addRules", "rules": [["toolName": "Bash", "ruleContent": "npm test:*"]], "behavior": "allow", "destination": "session"]
+        ]]))
+        let shown = buttons(.claudeCode(ask))
+        XCTAssertEqual([shown.first, shown.last], ["ghost Deny", "primary Allow once"])
+        XCTAssertEqual(shown.count, 3)
+        XCTAssertTrue(shown[1].hasPrefix("secondary "))
+    }
+
+    /// An edit names whole passages, of which it often changes one line.
+    @MainActor
+    func testAnEditShowsWhatChangesAndWhatStandsBesideIt() {
+        func shown(_ old: String?, _ new: String?) -> [String] {
+            DiffPreview.lines(old: old, new: new).map { line in
+                switch line.kind {
+                case .removed: "-" + line.text
+                case .added: "+" + line.text
+                case .same: " " + line.text
+                case .gap: "~"
+                }
+            }
+        }
+        let passage = (1...9).map { "line \($0)" }
+        var changed = passage
+        changed[4] = "line five"
+        XCTAssertEqual(shown(passage.joined(separator: "\n"), changed.joined(separator: "\n")),
+                       ["~", " line 3", " line 4", "-line 5", "+line five", " line 6", " line 7", "~"])
+        XCTAssertEqual(shown(nil, "a\nb\n"), ["+a", "+b"], "A line break at the end isn't a line")
+        XCTAssertEqual(shown("a\nb", ""), ["-a", "-b"])
+        XCTAssertEqual(shown("a", "a\n"), [], "Only the line break at the end changes")
+        XCTAssertEqual(shown("a\nb\nc", "a\nx\nb\nc"), [" a", "+x", " b", " c"])
+        // Too much to compare line by line: all that goes, then all that comes.
+        let before = (0..<600).map { "old \($0)" }.joined(separator: "\n"), after = (0..<600).map { "new \($0)" }.joined(separator: "\n")
+        let long = shown(before, after)
+        XCTAssertEqual(long.count, 1200)
+        XCTAssertEqual([long[0], long[599], long[600]], ["-old 0", "-old 599", "+new 0"])
+    }
+
+    func testAFileIsNamedByItsPlaceInTheFolder() {
+        XCTAssertEqual(ClaudeRequest.place(of: "/work/app/src/a.swift", in: "/work/app"), "src/a.swift")
+        for outside in ["/work/app2/a.swift", "/etc/hosts", "/work/app/../secret", "/work/app/"] {
+            XCTAssertEqual(ClaudeRequest.place(of: outside, in: "/work/app"), outside, "Another place is worth noticing")
+        }
+        XCTAssertEqual(ClaudeRequest.place(of: "/a.txt", in: "/"), "/a.txt")
+        XCTAssertEqual(ClaudeRequest.place(of: "/a.txt", in: nil), "/a.txt")
+    }
+
+    func testASessionSaysWhatItWaitsForInPlainWords() {
+        func line(_ detail: String?, _ kind: String? = nil, _ provider: SessionProvider = .claude) -> String? {
+            var rt = TabRuntime(provider: provider)
+            (rt.statusState, rt.statusDetail, rt.statusKind) = (.blocked, detail, kind)
+            return rt.statusLine()
+        }
+        XCTAssertEqual(line("approve Bash: npm test"), "Needs you · Bash: npm test")
+        XCTAssertEqual(line("permission prompt"), "Needs you")
+        XCTAssertEqual(line(nil, "permission", .codex), "Needs you")
+        XCTAssertEqual(line("approve ExitPlanMode: 1. Read"), "Plan ready to review")
+        XCTAssertEqual(line("Which one?", "question"), "Waiting for your answer")
+    }
+
     @MainActor
     func testBlockedBeforeDetailsAndDuplicateTurnStartedKeepTheApproval() throws {
         let manager = CodexManager(), tab = UUID()

@@ -47,6 +47,13 @@ public enum GeminiHistory {
         return result
     }
 
+    /// A prompt as it was typed. Gemini replays an image sent with it as "[Image: image/png, 0.2 KB]"
+    /// behind the text, which names the file too: the mark goes when that file is still there.
+    public static func prompt(_ text: String) -> String {
+        guard text.hasSuffix(" KB]"), !TranscriptParser.imageFiles(in: text).isEmpty else { return text }
+        return text.replacingOccurrences(of: #"(?:\[Image: image/[a-z0-9.+-]+, [0-9.]+ KB\])+$"#, with: "", options: .regularExpression)
+    }
+
     public static func isUserText(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty && !trimmed.hasPrefix("<session_context>") && !trimmed.hasPrefix("[Function Response:")

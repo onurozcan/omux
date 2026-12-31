@@ -27,7 +27,7 @@ public enum Transcript {
             detail = (path as NSString).lastPathComponent
         } else if let pattern = input["pattern"] as? String {
             detail = "\"\(pattern)\""
-        } else if let other = ["url", "query", "description", "prompt", "path"].lazy.compactMap({ input[$0] as? String }).first {
+        } else if let other = ["url", "query", "description", "prompt", "path", "skill"].lazy.compactMap({ input[$0] as? String }).first {
             detail = other
         }
         detail = detail.replacingOccurrences(of: "\n", with: " ")

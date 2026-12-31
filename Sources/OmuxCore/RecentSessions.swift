@@ -83,32 +83,35 @@ public struct RecentSession: Identifiable, Hashable {
         let decoder = JSONDecoder()
         var result: [RecentSession] = []
         for (url, date) in files.prefix(limit) {
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
-                  let handle = try? FileHandle(forReadingFrom: url) else { continue }
-            let head = handle.readData(ofLength: 128 * 1024)
-            try? handle.close()
-            // Lossy: the cut can split a character, which only spoils the (partial) last line.
-            let text = String(decoding: head, as: UTF8.self)
-            // Claude Code's own text (isMeta) only stands in when the user typed nothing else.
-            var found: (cwd: String, prompt: String)?
-            for line in text.split(separator: "\n") {
-                guard let record = try? decoder.decode(Record.self, from: Data(line.utf8)),
-                      record.type == "user",
-                      let cwd = record.cwd,
-                      let prompt = record.message?.content?.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !prompt.isEmpty, !prompt.hasPrefix("<") // skip slash-command and system messages
-                else { continue }
-                if record.isMeta == true {
-                    if found == nil { found = (cwd, prompt) }
-                    continue
-                }
-                found = (cwd, prompt)
-                break
-            }
-            if let found {
-                result.append(RecentSession(id: id, cwd: found.cwd, prompt: found.prompt.replacingOccurrences(of: "\n", with: " "), date: date))
-            }
+            if let session = read(url, date: date, decoder: decoder) { result.append(session) }
         }
         return result
+    }
+
+    /// The conversation in one file, from its head.
+    public static func read(_ url: URL, date: Date = .distantPast, decoder: JSONDecoder = JSONDecoder()) -> RecentSession? {
+        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        let head = handle.readData(ofLength: 128 * 1024)
+        try? handle.close()
+        // Lossy: the cut can split a character, which only spoils the (partial) last line.
+        let text = String(decoding: head, as: UTF8.self)
+        // Claude Code's own text (isMeta) only stands in when the user typed nothing else.
+        var found: (cwd: String, prompt: String)?
+        for line in text.split(separator: "\n") {
+            guard let record = try? decoder.decode(Record.self, from: Data(line.utf8)),
+                  record.type == "user",
+                  let cwd = record.cwd,
+                  let prompt = record.message?.content?.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !prompt.isEmpty, !prompt.hasPrefix("<") // skip slash-command and system messages
+            else { continue }
+            if record.isMeta == true {
+                if found == nil { found = (cwd, prompt) }
+                continue
+            }
+            found = (cwd, prompt)
+            break
+        }
+        return found.map { RecentSession(id: id, cwd: $0.cwd, prompt: $0.prompt.replacingOccurrences(of: "\n", with: " "), date: date) }
     }
 }

@@ -261,8 +261,9 @@ final class MuxyMigrationTests: XCTestCase {
     }
 
     func testApplyingWritesOnlyTheSettingsThatAreSet() throws {
-        let suite = "omux-muxy-tests-" + UUID().uuidString
+        let suite = "test.omux.muxy"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("Glass", forKey: Prefs.notifySound)
 

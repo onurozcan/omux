@@ -1,58 +1,13 @@
 import SwiftUI
 import OmuxCore
 
-enum WorkspacePage: String, CaseIterable, Identifiable, Codable {
-    case workspace = "Workspace", inbox = "Inbox", agents = "Agents", hq = "HQ"
-    case overview = "Overview", board = "Board", canvas = "Canvas", notes = "Notes", workflows = "Workflows"
-    case activity = "Activity"
-    var id: Self { self }
-    // Keep the original raw value for saved workspace layouts.
-    var title: String { self == .overview ? "Home" : rawValue }
-    static let tools: [Self] = [.workflows, .notes, .activity]
-    var global: Bool { self == .workspace || self == .inbox || self == .agents || self == .hq }
-    var destination: Self { self == .board || self == .canvas ? .workflows : self }
-    var icon: String {
-        switch self {
-        case .workspace: "square.grid.2x2"
-        case .inbox: "tray"
-        case .agents: "square.3.layers.3d"
-        case .hq: "building.2"
-        case .overview: "house"
-        case .board: "rectangle.split.3x1"
-        case .canvas: "point.3.connected.trianglepath.dotted"
-        case .notes: "note.text"
-        case .workflows: "arrow.triangle.branch"
-        case .activity: "chart.bar"
-        }
-    }
-}
-
-/// The editor and the library share one sidebar destination. Explicit links
-/// (e.g. a task in Inbox) can still request a particular view.
-struct WorkflowNavigation: Codable, Equatable {
-    var selected: [UUID: UUID] = [:]
-    private var views: [UUID: WorkspacePage] = [:]
-
-    func view(in project: UUID) -> WorkspacePage { views[project] == .canvas ? .canvas : .board }
-
-    mutating func visit(_ page: WorkspacePage, project: UUID, flow: UUID?) {
-        if let flow { selected[project] = flow }
-        if page == .board || page == .canvas { views[project] = page }
-    }
-}
-
 /// Presentation preferences only. Archiving a session never closes the terminal.
 struct WorkspaceLayout: Codable, Equatable {
     var pinned: Set<UUID> = []
     var archived: Set<UUID> = []
     var recent: [UUID] = []
-    var hidden: [UUID: Set<WorkspacePage>] = [:]
     var collapsed: Set<String> = []
     var order: [UUID] = []
-
-    func visibleTools(in project: UUID) -> [WorkspacePage] {
-        WorkspacePage.tools.filter { hidden[project]?.contains($0) != true }
-    }
 
     /// Background output must not displace the session the user last visited.
     func lastSession(in group: TabGroup, selected: UUID?, remembered: UUID?, runtime: [UUID: TabRuntime]) -> UUID? {
@@ -63,6 +18,14 @@ struct WorkspaceLayout: Codable, Equatable {
         let available = Set(ids)
         if let previous = recent.first(where: available.contains) { return previous }
         return ids.max { (runtime[$0]?.lastActivity ?? .distantPast) < (runtime[$1]?.lastActivity ?? .distantPast) }
+    }
+
+    /// A project's sessions in the order its list has them: pinned ones, then the others. An archived
+    /// one is left out unless it is the open one: that comes last, as in the list.
+    func listed(_ tabs: [TabItem], selected: UUID?, order: ([TabItem]) -> [TabItem] = { $0 }) -> [TabItem] {
+        tabs.filter { pinned.contains($0.id) }
+            + order(tabs.filter { !pinned.contains($0.id) && !archived.contains($0.id) })
+            + tabs.filter { archived.contains($0.id) && $0.id == selected }
     }
 
     mutating func visit(_ id: UUID) {
@@ -102,12 +65,19 @@ struct WorkspaceLayout: Codable, Equatable {
         order = rows.map(\.id)
     }
 
+    /// An activated project goes first in an order made by dragging too: a drag places a project,
+    /// it doesn't hold all of them where they were.
+    mutating func raise(_ id: UUID) {
+        guard !order.isEmpty, order.first != id else { return }
+        order.removeAll { $0 == id }
+        order.insert(id, at: 0)
+    }
+
     mutating func prune(groups: [TabGroup]) {
         let ids = Set(groups.map(\.id)), tabs = Set(groups.flatMap { $0.tabs.map(\.id) })
         pinned.formIntersection(tabs)
         archived.formIntersection(tabs)
         recent.removeAll { !tabs.contains($0) }
-        hidden = hidden.filter { ids.contains($0.key) }
         order.removeAll { !ids.contains($0) }
     }
 }
@@ -116,7 +86,14 @@ struct WorkspaceLayout: Codable, Equatable {
 final class WorkspaceSettings: ObservableObject {
     static let shared = WorkspaceSettings()
     private let key = "workspaceLayout.v1"
-    @Published var layout: WorkspaceLayout {
+    var layout: WorkspaceLayout {
+        willSet {
+            // Which sessions were visited last only counts once the selection moves, and that draws
+            // the project list by itself: noting it here drew the whole list a second time.
+            var drawn = newValue
+            drawn.recent = layout.recent
+            if drawn != layout { objectWillChange.send() }
+        }
         didSet {
             if oldValue != layout, let data = try? JSONEncoder().encode(layout) {
                 UserDefaults.standard.set(data, forKey: key)
@@ -131,14 +108,30 @@ final class WorkspaceSettings: ObservableObject {
 }
 
 extension TabGroup {
-    var workflowRoot: String? {
+    /// A name none of its sessions has: "Session 3", and for a shell "Shell", then "Shell 2".
+    func nextName(shell: Bool = false) -> String {
+        let taken = Set(tabs.map(\.name))
+        return ((shell ? 1 : tabs.count + 1)...).lazy.map { shell ? $0 == 1 ? "Shell" : "Shell \($0)" : "Session \($0)" }.first { !taken.contains($0) }!
+    }
+
+    /// New sessions start in a worktree of their own. This Mac's Git makes it, so never for a
+    /// project on another machine, whatever is saved with it.
+    var startsInWorktree: Bool { useWorktrees && !isRemote }
+
+    /// The project's folder, when it is on this Mac.
+    var localFolder: String? {
         guard !isRemote, let directory, !directory.isEmpty else { return nil }
         return (directory as NSString).expandingTildeInPath
     }
 }
 
 extension TabRuntime {
-    var needsDecision: Bool { needsAttention || statusState == .blocked || statusState == .error || statusKind == "optionalQuestion" }
+    /// It asks something, and goes on only with an answer.
+    var needsDecision: Bool { shownState == .blocked || statusKind == "optionalQuestion" }
+
+    /// Something happened in it that the user hasn't seen, such as the end of a turn. What it asks,
+    /// a failure and work in progress have marks of their own.
+    var hasNews: Bool { needsAttention && !needsDecision && shownState != .working && shownState != .error }
 
     /// Return in a terminal dialog can approve a change or select a default.
     var hasInputDialog: Bool {
@@ -151,126 +144,44 @@ extension TabRuntime {
     }
 }
 
+/// What a project's sessions are up to, for its dot in the strip and its heading in the list.
+struct SessionCounts {
+    let waiting, failed, working, news: Int
+
+    init(_ sessions: [TabRuntime]) {
+        waiting = sessions.filter(\.needsDecision).count
+        failed = sessions.filter { $0.shownState == .error }.count
+        working = sessions.filter { $0.shownState == .working && !$0.needsDecision }.count
+        news = sessions.filter(\.hasNews).count
+    }
+
+    /// The most pressing of them, in words and as a color.
+    var first: (text: String, color: Color)? {
+        if waiting > 0 { ("\(waiting) waiting", Palette.needs) }
+        else if failed > 0 { ("\(failed) failed", Palette.error) }
+        else if working > 0 { ("\(working) working", Palette.working) }
+        else if news > 0 { ("\(news) new", Palette.done) }
+        else { nil }
+    }
+}
+
 extension Store {
-    var workspaceGroup: TabGroup? {
-        RailState.shared.shownGroup(in: groups, selected: selectedGroup)
-    }
-
-    /// Browsing another project's notes or plan must not start a terminal or clear a pending approval.
-    func browse(_ page: WorkspacePage, in group: TabGroup? = nil, flow: UUID? = nil, step: UUID? = nil) {
-        let rail = RailState.shared, home = homeState
-        if let group { rail.shownGroupID = group.id }
-        rail.open = false
-        if page.destination == .workflows, let id = (group ?? workspaceGroup)?.id {
-            home.workflows.visit(page, project: id, flow: flow)
-        }
-        home.showWorkflowList = false
-        home.step = step
-        home.page = page.destination
-        home.shown = true
-        showStats = false
-    }
-
+    /// Goes back to the project's last session. A project without one to show opens on its start
+    /// screen, with nothing started in it.
     func switchProject(_ project: TabGroup) {
         // A menu can outlive a move or close. Resolve its project against the current tabs.
         guard let group = groups.first(where: { $0.id == project.id }) else { return }
         let rail = RailState.shared, layout = WorkspaceSettings.shared.layout
-        // A replacement selected behind Home or HQ may never have been on screen.
-        let remembered = rail.lastSession(in: group.id) ?? selectedTabID
-        guard let id = layout.lastSession(in: group, selected: visibleSelection?.tab, remembered: remembered, runtime: runtime) else {
-            browse(.overview, in: group)
-            return
-        }
+        HomeState.shared.leave()
         rail.shownGroupID = group.id
         rail.open = false
-        showConversation(id)
+        selectedTabID = layout.lastSession(in: group, selected: visibleSelection?.tab, remembered: rail.lastSession(in: group.id) ?? selectedTabID, runtime: runtime)
     }
 
-    func presentPlan(_ flow: Flow, page: WorkspacePage = .canvas) {
-        guard let group = groups.first(where: { $0.id == flow.project && $0.workflowRoot == flow.root }) else { return }
-        FlowHub.shared.add(flow)
-        browse(page, in: group, flow: flow.id)
-    }
-}
-
-/// Plans are editable local workflow definitions. Only the queue can launch a command.
-enum WorkspacePlan {
-    static let defaultTeam: [FlowAgent] = [.claude, .codex, .claude]
-
-    enum Command: String, CaseIterable {
-        case plan = "/plan", review = "/review", test = "/test", workflow = "/workflow"
-
-        init?(_ input: String) {
-            guard let first = input.split(maxSplits: 1, whereSeparator: \.isWhitespace).first else { return nil }
-            self.init(rawValue: first.lowercased())
-        }
-    }
-
-    static func mentions(_ text: String) -> [FlowAgent] {
-        var result: [FlowAgent] = []
-        for word in text.split(whereSeparator: \.isWhitespace) {
-            guard word.first == "@",
-                  let agent = FlowAgent.allCases.first(where: { $0.rawValue.lowercased() == word.dropFirst().lowercased() }),
-                  !result.contains(agent) else { continue }
-            result.append(agent)
-        }
-        return result
-    }
-
-    static func make(_ text: String, in group: TabGroup, agents: [FlowAgent] = [], template: Flow? = nil) -> Flow? {
-        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let command = Command(input)
-        let brief = String(input.dropFirst(command?.rawValue.count ?? 0)).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let root = group.workflowRoot, !brief.isEmpty else { return nil }
-        let line = brief.prefix(while: { !$0.isNewline }).drop(while: { $0 == "#" || $0.isWhitespace })
-        let title = (line.isEmpty ? "New task" : String(line.prefix(52))) + (line.count > 52 ? "…" : "")
-        if let template {
-            guard template.project == group.id, !template.steps.isEmpty,
-                  var copy = template.template(project: group.id, root: root) else { return nil }
-            copy.name = title
-            copy.notes = brief
-            return copy
-        }
-        let team = agents.isEmpty ? mentions(brief) : agents
-        if team.isEmpty, command == nil || command == .plan || command == .workflow,
-           let creative = CreativeTemplate.suggest(for: brief),
-           var flow = try? creative.plan(count: creative.count(in: brief))
-            .build(brief: brief, project: group.id, root: root, writer: group.provider == .claude ? .claude : .codex) {
-            flow.name = title
-            return flow
-        }
-        let review = command == .review
-        let test = command == .test
-        if team.count == 1 || (review || test) && team.isEmpty {
-            let provider = team.first ?? .codex
-            let prompt = review ? "Review for defects, regressions and missing tests. Cite files and lines.\n\n" :
-                test ? "Run the relevant tests and report the commands, results and causes of any failures.\n\n" : ""
-            let task = FlowStep(name: title, prompt: prompt + brief, agent: provider,
-                                readOnly: review && provider.native, isolated: !review)
-            return Flow(name: title, project: group.id, root: root, steps: [task])
-        }
-        let providers = team.isEmpty ? defaultTeam : team
-        let plan = FlowStep(name: "Plan", prompt: "Inspect the project and outline the changes and checks for the brief.",
-                            agent: providers[0], readOnly: providers[0].native, isolated: false)
-        var steps = [plan]
-        for (index, provider) in providers.enumerated().dropFirst() {
-            let implement = index == 1 && !review
-            let action = test ? "Run the relevant tests and report results." : "Implement the plan and run the relevant tests."
-            steps.append(FlowStep(name: implement ? (test ? "Test" : "Implement") : "Review",
-                                  prompt: implement ? action : "Inspect the upstream work. Report risks, file and line references, and test gaps.",
-                                  agent: provider, readOnly: !implement && provider.native, isolated: implement,
-                                  after: [steps[index - 1].id]))
-        }
-        return Flow(name: title, project: group.id, root: root, steps: steps, notes: brief)
-    }
-
-    static func briefing(in project: TabGroup, scope: String, updates: [String]) -> Flow? {
-        guard let root = project.workflowRoot else { return nil }
-        let prompt = """
-        Summarize \(scope) from the attached status snapshot only. Use three short bullets covering progress, decisions and the best next action. Say when information is missing. Do not execute any commands.
-        """
-        let task = FlowStep(name: "Catch me up", prompt: prompt, agent: .codex, readOnly: true,
-                            isolated: false, attachment: String(updates.joined(separator: "\n").prefix(12000)))
-        return Flow(name: "Briefing · " + scope, project: project.id, root: root, steps: [task])
+    /// The notes of a project, beside its last session.
+    func openNotes(of project: TabGroup) {
+        switchProject(project)
+        SessionInspector.shared.select(project.id)
+        showPanel(.notes)
     }
 }

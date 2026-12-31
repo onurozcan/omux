@@ -53,7 +53,7 @@ public struct CLIResponse: Codable, Equatable {
     public var sessions: [CLISession]?
     public var session: CLISession?
     public var screen: [String]?
-    /// Coordinator replies carry a structured JSON object across the local socket.
+    /// The answer of one of omux's tools for agents, a JSON object.
     public var result: String?
 
     public init(ok: Bool, error: String? = nil, sessions: [CLISession]? = nil, session: CLISession? = nil, screen: [String]? = nil) {
@@ -102,13 +102,11 @@ public enum CLIArguments {
                                       (default: blocked,done,error,stopped; timeout 600)
     omux --json …                     machine-readable output
 
-    Address a session by id or exact name. Coordinator screens are private. Other sessions
-    can only be steered or closed if you started them with omux new.
+    Address a session by id or exact name. Other sessions can only be steered or closed if you
+    started them with omux new.
 
-    Coordinator access is granted per session in omux → Coordinate projects…
-    omux mcp                          start the local MCP server on stdio
-    \(CoordinatorTool.allCases.map(\.usage).joined(separator: "\n"))
-    Coordinator commands return JSON. Use --prompt - to read the prompt from stdin.
+    omux asks the user before an agent opens a shell, types into one, or sends another agent a
+    command (text that starts with / or !). The command waits for the answer, up to 10 minutes.
     """
 
     public static func parse(_ arguments: [String]) -> Result<(command: CLICommand, json: Bool), CLIUsageError> {

@@ -59,6 +59,35 @@ final class SessionProviderTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(TabGroup.self, from: Data(#"{"name":"Old"}"#.utf8)).skipPermissions)
     }
 
+    func testASessionsModelAndEffortComeBeforeItsProjects() {
+        var group = TabGroup(name: "P")
+        func flags(_ model: String?, _ effort: String?, command: String = "claude") -> String {
+            var tab = TabItem(name: "S")
+            tab.model = model; tab.effort = effort
+            return Store.claudeFlags(for: command, tab: tab, group: group)
+        }
+        XCTAssertEqual(flags(nil, nil), "")
+        group.model = " opus "; group.effort = "high"
+        XCTAssertEqual(flags(nil, nil), " --model 'opus' --effort high", "the project's")
+        XCTAssertEqual(flags("sonnet", "low"), " --model 'sonnet' --effort low", "its own")
+        for none in ["", "default"] { XCTAssertEqual(flags(none, none), "", "a session can go back to the agent's default") }
+        XCTAssertEqual(flags("sonnet", "auto"), " --model 'sonnet'")
+
+        XCTAssertEqual(flags("sonnet", "low", command: "claude --model haiku"), " --effort low", "the command names its own model")
+        XCTAssertEqual(flags("sonnet", "low", command: "claude --effort max"), " --model 'sonnet'")
+        group.skipPermissions = true
+        XCTAssertEqual(flags("sonnet", nil), " --model 'sonnet' --effort high --dangerously-skip-permissions")
+    }
+
+    func testANewTerminalStartsWithoutWhatTheLastOneReported() {
+        let child = TabRuntime.StatusChild(id: "a", state: .working, kind: nil, message: nil, title: nil)
+        var runtime = TabRuntime(provider: .shell, agentConnected: true, agentConnectedAt: Date(), tuiReady: true, title: "old", cwd: "/old",
+                                 needsAttention: true, exited: true, statusState: .blocked, statusDetail: "asks", statusKind: "question", statusChildren: [child])
+        runtime.started(.claude, in: "~/code/app")
+        XCTAssertEqual(runtime, TabRuntime(provider: .claude, cwd: "~/code/app", needsAttention: true),
+                       "the folder as it was given: on another machine \"~\" isn't this Mac's home folder")
+    }
+
     func testCustomCommandsRemainCustom() {
         for command in ["env codex", "codex exec task", "npm run dev", "/path/to/wrapper"] {
             XCTAssertEqual(SessionProvider.infer(command: command), .custom)

@@ -17,6 +17,18 @@ public enum ShellPath {
         return value
     }
 
+    /// `current` for a program started in a repository: without relative folders such as
+    /// `./node_modules/.bin`, which would be the repository's own.
+    public static var absolute: String { absolute(current) }
+    static func absolute(_ path: String) -> String {
+        path.split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":")
+    }
+
+    /// Where the user's shell finds a command, nil when it isn't installed. Blocks as `current` does.
+    public static func find(_ command: String, on path: String = absolute) -> String? {
+        path.split(separator: ":").lazy.map { "\($0)/\(command)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     public static func load() async -> String {
         await Task.detached(priority: .userInitiated) { current }.value
     }
@@ -26,9 +38,9 @@ public enum ShellPath {
         Task.detached(priority: .utility) { _ = current }
     }
 
-    private static func resolve(home: String = NSHomeDirectory(), inherited: String? = ProcessInfo.processInfo.environment["PATH"], shell: String? = nil) -> String {
-        var dirs: [String] = []
-        if let shell = shell ?? readShellPath() { dirs += shell.split(separator: ":").map(String.init) }
+    private static func resolve() -> String {
+        let home = NSHomeDirectory(), inherited = ProcessInfo.processInfo.environment["PATH"]
+        var dirs = (readShellPath() ?? "").split(separator: ":").map(String.init)
         dirs += (inherited ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
         dirs += ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.volta/bin", "\(home)/.bun/bin", "\(home)/.npm-global/bin", "\(home)/.cargo/bin"]
         let node = "\(home)/.nvm/versions/node"

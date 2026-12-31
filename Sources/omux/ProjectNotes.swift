@@ -330,18 +330,14 @@ final class NotesDocument: ObservableObject {
 
 struct ProjectNotesTab: View {
     @EnvironmentObject private var store: Store
+    /// Without a session, it decides which project is `store.selectedGroup`.
     @ObservedObject private var rail = RailState.shared
-    @AppStorage(Prefs.sidebarLayout) private var layout = "rail"
     let theme: Theme
 
     var body: some View {
-        let project = layout == "rail"
-            ? rail.shownGroup(in: store.groups, selected: store.selectedGroup)
-            : store.selectedGroup
-        if let project {
+        if let project = store.selectedGroup {
             let place = ProjectNotes.place(for: project)
-            NotesPanel(name: project.name, place: place, theme: theme,
-                       target: project.id == store.selectedGroup?.id ? store.promptTarget : nil, project: project).id(place.url)
+            NotesPanel(name: project.name, place: place, theme: theme, target: store.promptTarget).id(place.url)
         } else {
             EmptyState(icon: "note.text", title: "No project", detail: "Open a project to keep notes.")
         }
@@ -351,16 +347,13 @@ struct ProjectNotesTab: View {
 /// The Notes tab: a page of plain text for the project, beside its sessions. Saved as it is
 /// typed; there is nothing to press.
 struct NotesPanel: View {
-    @EnvironmentObject private var store: Store
-    let project: TabGroup
     let name: String
     let theme: Theme
     @StateObject private var document: NotesDocument
     @State private var selection = ""
     let target: UUID?
 
-    init(name: String, place: NotesPlace, theme: Theme, target: UUID?, project: TabGroup) {
-        self.project = project
+    init(name: String, place: NotesPlace, theme: Theme, target: UUID?) {
         self.name = name
         self.theme = theme
         self.target = target
@@ -377,14 +370,14 @@ struct NotesPanel: View {
                     .lineLimit(1)
                     .layoutPriority(1)
                 Text(document.place.inProject ? fileName : "kept on this Mac")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let problem = document.problem {
                     Text("Not saved")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Palette.error)
                         .fixedSize()
                         .help("These notes couldn't be saved: \(problem) They are tried again as you type.")
@@ -408,23 +401,12 @@ struct NotesPanel: View {
                                  ? "Notes for \(name). Saved as you type, to \(fileName) in the project's folder."
                                  : "Notes for \(name). Saved as you type, on this Mac: the project has no folder here.")
                                 .font(.system(size: 13))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 14)
                                 .padding(.top, 10)
                                 .allowsHitTesting(false)
                         }
                     }
-                if project.workflowRoot != nil && !document.text.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 9) {
-                            Text(selection.isEmpty ? "Use note" : "Use selection").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            taskActions
-                        }.fixedSize(horizontal: false, vertical: true)
-                        VStack(spacing: 5) { taskActions }
-                    }.padding(10)
-                        .disabled(document.changedOnDisk || (selection.isEmpty ? document.text : selection).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
                 if let target, !document.text.isEmpty {
                     AddContextButton(target: target, title: selection.isEmpty ? "Add note to prompt" : "Add selection to prompt",
                                      context: .notes(selection.isEmpty ? document.text : selection, selection: !selection.isEmpty))
@@ -432,20 +414,6 @@ struct NotesPanel: View {
             }
         }
         .onDisappear { document.save() }
-    }
-
-    @ViewBuilder private var taskActions: some View {
-        Button("Add to board", systemImage: "rectangle.split.3x1") { makePlan(team: false) }
-            .buttonStyle(PromptButtonStyle()).fixedSize()
-        Button("Plan with 3 agents", systemImage: "sparkles") { makePlan(team: true) }
-            .buttonStyle(WorkspaceButton(primary: true)).fixedSize()
-    }
-
-    private func makePlan(team: Bool) {
-        let brief = selection.isEmpty ? document.text : selection
-        guard let flow = WorkspacePlan.make(brief, in: project, agents: team ? WorkspacePlan.defaultTeam : [.codex]) else { return }
-        document.save()
-        store.presentPlan(flow, page: team ? .canvas : .board)
     }
 
     /// The file was written by someone else under unsaved typing: which of the two stays is asked.

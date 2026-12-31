@@ -55,4 +55,15 @@ final class QuitAlertTests: XCTestCase {
         XCTAssertEqual(quit.informativeText, "1 session is running. Agent conversation IDs are saved so you can continue them next launch.")
         XCTAssertEqual(quit.buttons.map(\.title), ["Quit", "Cancel"])
     }
+
+    @MainActor
+    func testUnsavedChangesAreNamed() {
+        let one = AppDelegate.quitAlert(running: 0, update: nil, unsaved: ["a.txt"])
+        XCTAssertEqual(one.messageText, "Quit omux?")
+        XCTAssertEqual(one.informativeText, "Unsaved changes will be lost: a.txt.")
+
+        let many = AppDelegate.quitAlert(running: 2, update: "0.9.2", unsaved: ["a", "b", "c", "d", "e"])
+        XCTAssertTrue(many.informativeText.hasPrefix("Unsaved changes will be lost: a, b, c and 2 more. 2 sessions are running."))
+        XCTAssertTrue(many.informativeText.contains("next time you quit"))
+    }
 }

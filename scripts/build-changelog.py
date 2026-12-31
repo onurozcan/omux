@@ -21,6 +21,9 @@ current = None; section = None
 for raw in source.splitlines():
     line = raw.rstrip()
     m = re.match(r"^## \[?([^\]]+?)\]?(?: - (\d{4}-\d{2}-\d{2}))?$", line)
+    if m and m.group(1) == "Unreleased":
+        current = None
+        continue
     if m:
         current = {"version": m.group(1), "date": m.group(2), "intro": [], "sections": []}
         releases.append(current); section = None

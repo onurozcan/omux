@@ -87,16 +87,24 @@ struct TurnReview: Identifiable {
             if block.kind == .user && !block.inQueue && block.pending != .removed { break }
             guard block.kind == .tools else { continue }
             for row in block.tools {
-                guard !row.isError, ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(row.name),
-                      let path = row.path, !path.isEmpty else { continue }
+                // Gemini's "edit" is there before it is done.
+                guard !row.isError, ["Edit", "Write", "MultiEdit", "NotebookEdit", "edit"].contains(row.name),
+                      row.name != "edit" || row.result != nil, let path = row.path, !path.isEmpty else { continue }
                 let patch: String
                 if let diff = row.unified {
-                    patch = diff
+                    // The two characters that end a line in a file from Windows are one to Swift.
+                    patch = diff.replacingOccurrences(of: "\r\n", with: "\n")
                 } else if row.old != nil || row.new != nil {
-                    let before = Self.lines(row.old).map { "-" + $0 }
-                    let after = Self.lines(row.new).map { "+" + $0 }
                     let location = row.line.map { "@@ line \($0) @@" } ?? "@@ edit @@"
-                    patch = ([location] + before + after).joined(separator: "\n")
+                    let lines = DiffPreview.lines(old: row.old, new: row.new).map { line in
+                        switch line.kind {
+                        case .same: " " + line.text
+                        case .removed: "-" + line.text
+                        case .added: "+" + line.text
+                        case .gap: "@@ … @@"
+                        }
+                    }
+                    patch = ([location] + lines).joined(separator: "\n")
                 } else { continue }
                 if index[path] == nil { index[path] = edits.count; edits.append(File(path: path)) }
                 guard let i = index[path] else { continue }
@@ -111,13 +119,6 @@ struct TurnReview: Identifiable {
         guard !edits.isEmpty else { return nil }
         self.tabID = tabID
         files = edits
-    }
-
-    private static func lines(_ text: String?) -> [String] {
-        guard let text, !text.isEmpty else { return [] }
-        var lines = text.components(separatedBy: "\n")
-        if lines.last == "" { lines.removeLast() }
-        return lines
     }
 }
 
@@ -141,13 +142,20 @@ struct PromptContext: Identifiable, Equatable {
              body: "Diff for \(path)\n" + patch)
     }
 
+    /// A file the agent is to look at, or a passage of it, each its own.
+    static func file(_ url: URL, excerpt: String = "") -> Self {
+        excerpt.isEmpty ? Self(id: "file:" + url.path, label: url.lastPathComponent, body: "File: " + url.path)
+            : Self(id: "excerpt:" + url.path + excerpt, label: url.lastPathComponent + " excerpt", body: "From \(url.path):\n\n" + excerpt)
+    }
+
     static func notes(_ text: String, selection: Bool = false) -> Self {
         let label = selection ? "Notes excerpt" : ProjectNotes.fileName
         return Self(id: "notes", label: label, body: label + "\n" + text)
     }
 
-    static func message(_ draft: String, with additions: [Self]) -> String {
-        ([draft] + additions.map(\.body)).joined(separator: "\n\n")
+    @MainActor static func message(_ draft: String, with additions: [Self]) -> String {
+        for item in additions { PastedText.remember(item.body) }
+        return ([draft] + additions.map(\.body)).joined(separator: "\n\n")
     }
 }
 

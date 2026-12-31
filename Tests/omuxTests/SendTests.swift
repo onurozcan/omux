@@ -3,17 +3,16 @@ import XCTest
 @testable import OmuxCore
 
 final class SendTests: XCTestCase {
-    /// A Return the agent took as a line break leaves the prompt in its input box: the last
-    /// screen line starting with the prompt mark. A submitted prompt leaves the box empty, and
-    /// the prompt echoed above it (Claude Code's "> ") doesn't count.
+    /// A Return Codex took as a line break leaves the prompt in its input box: the last screen
+    /// line starting with the prompt mark. A submitted prompt leaves the box empty.
     func testPromptStillInTheInputBoxIsRecognised() {
         let head = Store.inputHead(of: "whats graph engineering\nsecond line")
         XCTAssertEqual(head, "whats graph engineering")
-        XCTAssertTrue(Store.inputHolds(head, in: ["──────", "❯ whats graph engineering", "──────", "  ~/omux  main"]))
         XCTAssertTrue(Store.inputHolds(head, in: ["› whats graph engineering", "  ? for shortcuts"]))
-        XCTAssertFalse(Store.inputHolds(head, in: ["> whats graph engineering", "──────", "❯\u{a0}", "──────"]))
+        XCTAssertFalse(Store.inputHolds(head, in: ["  whats graph engineering", "› ", "  ? for shortcuts"]))
         XCTAssertFalse(Store.inputHolds(head, in: ["Trust this folder?", "  1. Yes"]))
-        XCTAssertFalse(Store.inputHolds("ok", in: ["❯ ok"]))
+        XCTAssertFalse(Store.inputHolds("ok", in: ["› ok"]))
+        XCTAssertTrue(Store.inputHolds("/approvals", in: ["› an earlier message", "» /approvals"]))
     }
 
     /// Codex updates itself on launch and quits asking for a restart; omux reads that off the
@@ -31,6 +30,35 @@ final class SendTests: XCTestCase {
         XCTAssertFalse(Store.showsComposer(["Updating Codex via `npm install -g @openai/codex`", "onur@mac ~ %"]))
     }
 
+    /// A list or page Codex has open takes what is typed after it. Otherwise its input box is the
+    /// last line with a mark, under messages that can look like a choice.
+    func testAListOrPageInCodexsTerminalCoversItsBox() {
+        let list = ["› 1. fix the header", "• Updated the plan", "  Implement this plan?", "", "› 1. Yes, implement this plan          Switch to Default and start coding",
+                    "  2. Yes, clear context and implement  Fresh thread with this plan", "  3. No, stay in Plan mode             Continue planning with the model"]
+        XCTAssertTrue(Store.coversCodexBox(list))
+        XCTAssertTrue(Store.coversCodexBox(list + ["", "  Press enter to confirm or esc to go back"]))
+        XCTAssertTrue(Store.coversCodexBox(["› hello", "  Session status", "  Model:   gpt-5.5-codex", "", "  ←/→ tabs · ↑/↓/j/k select · c copy all · esc close", ""]))
+        XCTAssertTrue(Store.coversCodexBox(["›                    │", "  gpt-5.5-codex      │ +more", "                     │ esc close · ↑/↓ read"]))
+        // The last lines of /title, /experimental, /resume, /config and /warnings in 0.180.
+        for last in [["  space toggle · ←/→ reorder · enter save · esc cancel"], ["  space toggle · enter save · esc cancel"],
+                     [" enter resume   ⌃a archive   esc exit   ⌃c exit   tab focus   ←/→ option", " ⌃o comfy   ⌃t preview   ⌃e exp   ↑/↓ browse"],
+                     [" enter resume   ⌃a archive   esc clear   ⌃c exit   tab focus   ←/→ option", " ⌃o comfy   ⌃t preview   ⌃e exp   ↑/↓ browse"],
+                     ["  left/right group · / search · enter open · esc clear search/close"], ["  k keep & next · esc dismiss & close · ⌃o copy"]] {
+            XCTAssertTrue(Store.coversCodexBox(["› hello", "• Hi"] + last), last[0])
+        }
+        let footer = ["  gpt-5.5-codex default · ~/work", "  esc again to edit previous message"]
+        // The agents under the box: it takes commands.
+        XCTAssertFalse(Store.coversCodexBox(["› Ask Codex to do anything", "  gpt-5.5-codex default · ~/work · hello          d · delete   esc · close", "  ← for agents · ? for shortcuts"]))
+        XCTAssertFalse(Store.coversCodexBox(["› 1. fix the header", "• Working (1s • esc to interrupt)", "› Ask Codex to do anything"] + footer))
+        XCTAssertFalse(Store.coversCodexBox(["› 1. fix the header", "• Press esc back there", "» /status"] + footer))
+        XCTAssertFalse(Store.coversCodexBox(["  1. a list in a reply"]))
+        XCTAssertFalse(Store.coversCodexBox([]))
+
+        XCTAssertTrue(Store.asksAboutPlan(list))
+        XCTAssertFalse(Store.asksAboutPlan(list + ["› Ask Codex to do anything"] + footer), "answered, and only still in sight")
+        XCTAssertFalse(Store.asksAboutPlan(["  Select Model and Effort", "› 1. gpt-5.5-codex", "  enter select · esc back"]))
+    }
+
     /// The app-server runs under a shell that follows omux out, so a crash leaves no Codex
     /// behind holding the conversation's writer lock. When one does, the error says what to do.
     func testAppServerFollowsOmuxOut() {
@@ -46,6 +74,8 @@ final class SendTests: XCTestCase {
         XCTAssertTrue(Store.showsDialog(["Switch model?", "", "The conversation is cached…", "  Yes, switch", "  No, go back"]))
         XCTAssertTrue(Store.showsDialog(["Do you trust this folder?", "  1. Yes"]))
         XCTAssertFalse(Store.showsDialog(["● pong7", "", "❯ "]))
+        // Talked about in the conversation, with the prompt box below.
+        XCTAssertFalse(Store.showsDialog(["● Claude Code asks “Do you trust this folder?”", "", "────────────────────", "❯ ", "────────────────────"]))
     }
 
     /// The agents animate a spinner in front of the title; the title is what comes after it.
@@ -61,6 +91,14 @@ final class SendTests: XCTestCase {
     func testLatestConversationOfAFolder() throws {
         XCTAssertEqual(Store.claudeProjectFolder(for: "/Users/me/Desktop/omux.app/"), "-Users-me-Desktop-omux-app")
         let fm = FileManager.default
+        // A project behind a link has the folder's own name, as Claude Code sees it.
+        let real = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString), link = real.path + "-link"
+        XCTAssertFalse(Store.claudeProjectFolder(for: link).hasPrefix("-private"), "not there yet")
+        try fm.createDirectory(at: real, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: real.path)
+        defer { try? fm.removeItem(atPath: link); try? fm.removeItem(at: real) }
+        for _ in 0..<2 { XCTAssertEqual(Store.claudeProjectFolder(for: link), ClaudePaths.projectFolder(for: FolderFiles.real(real.path))) }
+        XCTAssertTrue(Store.claudeProjectFolder(for: link).hasPrefix("-private"))
         let projects = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let folder = projects + "/-Users-me-app"
         try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -75,6 +113,8 @@ final class SendTests: XCTestCase {
         try write(newer, "{}\n", at: Date(timeIntervalSinceNow: -10))
         try write(empty, "", at: Date())
         try "{}\n".write(toFile: folder + "/agent-notes.jsonl", atomically: true, encoding: .utf8)
+        // `claude -p` in a script: `claude --continue` leaves those out, too.
+        try write(UUID(), #"{"type":"user","entrypoint":"sdk-cli"}"# + "\n", at: Date())
         XCTAssertEqual(Store.latestClaudeConversation(in: "/Users/me/app", projects: projects), newer)
         XCTAssertEqual(Store.latestClaudeConversation(in: "/Users/me/app", taken: [newer], projects: projects), older)
         XCTAssertNil(Store.latestClaudeConversation(in: "/Users/me/other", projects: projects))
@@ -98,6 +138,7 @@ final class SendTests: XCTestCase {
     func testTheCommandListHasRemoteControlAndPluginCommands() throws {
         XCTAssertTrue(CommandIndex.claude.contains { $0.name == "remote-control" })
         XCTAssertEqual(Set(CommandIndex.claude.map(\.name)).count, CommandIndex.claude.count, "no command listed twice")
+        XCTAssertTrue(Set(CommandIndex.claude.map(\.name)).isDisjoint(with: ["vim", "todos", "pr-comments"]), "Claude Code has these no more")
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("omux-plugins-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

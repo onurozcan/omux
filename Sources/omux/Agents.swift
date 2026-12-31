@@ -94,6 +94,8 @@ final class AgentMonitor: ObservableObject {
                 for (tab, list) in found {
                     let kids = children[tab] ?? []
                     let blocked = kids.filter { $0.state == .blocked }
+                    // The session's status leaves out what omux holds for an agent.
+                    let asking = Set(ClaudeHooks.shared.existing(tab)?.requests.compactMap(\.agentID) ?? [])
                     result[tab] = list.compactMap { agent in
                         var agent = agent
                         // An agent stopped with TaskStop never writes "finished": once its
@@ -105,7 +107,7 @@ final class AgentMonitor: ObservableObject {
                             agent.finished = true
                             agent.ended = since
                         }
-                        agent.blocked = !agent.finished && blocked.contains { Self.matches($0, agent) }
+                        agent.blocked = !agent.finished && (asking.contains(agent.id) || blocked.contains { Self.matches($0, agent) })
                         return agent
                     }
                     if result[tab]?.isEmpty == true { result[tab] = nil }
@@ -231,7 +233,11 @@ final class AgentTranscript: ObservableObject {
                                 break
                             }
                         }
-                    } else if let text = message?["content"] as? String, !text.isEmpty {
+                    } else if var text = message?["content"] as? String, !text.isEmpty {
+                        // A workflow's task comes indented, behind a note to the agent about where it is from.
+                        if !sawTask, let end = text.range(of: "The computed task text follows:\n") {
+                            text = text[end.upperBound...].replacingOccurrences(of: "\n  ", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
                         events.append(sawTask ? .text(text) : .task(text))
                         sawTask = true
                     }
@@ -303,54 +309,6 @@ struct AgentDot: View {
     }
 }
 
-/// Keep running children visible when another session is selected.
-struct AgentRows: View {
-    @EnvironmentObject var store: Store
-    @ObservedObject private var monitor = AgentMonitor.shared
-    let tabID: UUID
-    let selected: Bool
-    @State private var showAll = false
-
-    var body: some View {
-        let all = monitor.agents[tabID] ?? []
-        let visible = selected ? all : all.filter { !$0.finished }
-        if !visible.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(showAll ? visible : Array(visible.prefix(3))) { agent in
-                    Button { store.openAgentTranscript(agent, in: tabID) } label: {
-                        HStack(spacing: 6) {
-                            AgentDot(agent: agent)
-                            Text(agent.description).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(agent.shortActivity)
-                                .font(.system(size: 10))
-                                .foregroundStyle(agent.blocked ? Palette.needs : Color.secondary)
-                        }
-                        .padding(.leading, CGFloat(min(agent.depth, 3) - 1) * 10)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(
-                            store.openAgent?.agentID == agent.id ? Color.accent.opacity(0.22) : .clear,
-                            in: RoundedRectangle(cornerRadius: 4)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("\(agent.type) · \(agent.activity ?? "starting")")
-                }
-                if visible.count > 3 {
-                    Button(showAll ? "Show less" : "+\(visible.count - 3) more") { showAll.toggle() }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 17)
-                }
-            }
-            .font(.caption)
-            .padding(.top, 3)
-        }
-    }
-}
-
 /// "●●● 3 agents" in the header strip; opens the list of the session's agents.
 struct AgentPill: View {
     @ObservedObject private var monitor = AgentMonitor.shared
@@ -395,16 +353,25 @@ struct AgentList: View {
     var body: some View {
         let agents = monitor.agents[tabID] ?? []
         let running = agents.filter { !$0.finished }.count
+        let done = agents.count - running + Set(agents.compactMap(\.run)).reduce(0) { $0 + $1.done }
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Agents").font(.system(size: 12, weight: .semibold))
-                Text("\(running) running · \(agents.count - running) done").font(.caption).foregroundStyle(.secondary)
+                if !inPanel { Text("Agents").font(.system(size: 12, weight: .semibold)) }
+                Text("\(running) running · \(done) done").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 8)
             .padding(.bottom, 4)
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 VStack(spacing: 2) {
                     ForEach(agents) { agent in
+                        // A workflow's agents stand together, under its name.
+                        if let run = agent.run, agents.first(where: { $0.run?.id == run.id })?.id == agent.id {
+                            Text("\(run.name) · \(run.elapsedText) · \(run.done) done")
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 6)
+                        }
                         Button {
                             store.openAgentTranscript(agent, in: tabID)
                             dismiss()
@@ -432,7 +399,7 @@ struct AgentList: View {
                     .font(.system(size: 10, design: .monospaced))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                 Text(agent.description).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 4)
                 Text(agent.elapsedText).font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -460,6 +427,8 @@ struct AgentTranscriptView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var monitor = AgentMonitor.shared
     @StateObject private var transcript: AgentTranscript
+    /// The end is in view: only then do new steps pull the transcript along.
+    @State private var atEnd = true
     let ref: AgentRef
 
     init(ref: AgentRef) {
@@ -480,7 +449,7 @@ struct AgentTranscriptView: View {
                     .font(.system(size: 10, design: .monospaced))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                 Spacer()
                 if let live {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -488,10 +457,10 @@ struct AgentTranscriptView: View {
                     }
                 }
                 if live?.blocked == true, store.runtime[ref.tabID]?.awaitsPermission == true {
-                    PermissionButtons(tabID: ref.tabID)
+                    PermissionButtons(tabID: ref.tabID, agent: ref.agentID)
                 }
                 Button { store.openAgent = nil } label: { Image(systemName: "xmark") }
-                    .help("Back to the agents")
+                    .named("Back to the agents")
             }
             .panelHeader()
 
@@ -500,13 +469,16 @@ struct AgentTranscriptView: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(transcript.entries) { entry(for: $0) }
                         Color.clear.frame(height: 1).id("end")
+                            .onAppear { atEnd = true }
+                            .onDisappear { atEnd = false }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                 }
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
-                .onChange(of: transcript.entries.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                // For a result too: it can add a line, and the end would be out of view.
+                .onChange(of: transcript.entries) { _, _ in if atEnd { proxy.scrollTo("end", anchor: .bottom) } }
             }
         }
     }

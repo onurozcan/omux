@@ -63,9 +63,19 @@ final class GeminiSession: ObservableObject {
     private var requestedModel: String?
     private var cancelTimer: Task<Void, Never>?
     private var closing = false
+    /// A prompt held until the running turn ends: Gemini takes one at a time and has no queue.
+    private struct Held {
+        var block: Int
+        let text: String
+        let images: Bool
+    }
+    private var queue = [Held]()
+    /// The running turn's prompt has gone to Gemini; before that there is nothing to cancel there.
+    private var prompted = false
+    /// The running turn was asked to stop.
+    private var stopping = false
     private(set) var commands = [Choice]()
-    @Published private(set) var mode = "default" { didSet { modeReported = true } }
-    private(set) var modeReported = false
+    @Published private(set) var mode = "default"
     @Published private(set) var model = "auto"
     @Published private(set) var modes = [Choice]()
     @Published private(set) var models = [Choice]()
@@ -79,6 +89,8 @@ final class GeminiSession: ObservableObject {
     var onStatus: ((TabRuntime.StatusState, String?) -> Void)?
     var onConversation: ((UUID, String) -> Void)?
     var onModel: ((String) -> Void)?
+    /// Prompts that were waiting when the turn was stopped or Gemini went away, to be edited or sent again.
+    var onUnsent: ((String) -> Void)?
 
     init(folder: String, sessionID: UUID?, model: String?, transcript: SessionTranscript,
          environment: [String: String]? = nil) {
@@ -189,39 +201,117 @@ final class GeminiSession: ObservableObject {
                                               ended: ended, replay: replaying)
     }
 
+    /// Sends a prompt to an idle Gemini. `images` sends the contents of the image files it names
+    /// too: only for what the user wrote, since another agent's prompt could name any file.
     @discardableResult
-    func send(_ text: String) -> Bool {
+    func send(_ text: String, images: Bool = false) -> Bool {
+        guard begin(text, images: images) else { return false }
+        transcript.remember(text)
+        return true
+    }
+
+    /// Sends a prompt now, or once the running turn ends.
+    @discardableResult
+    func submit(_ text: String, images: Bool = false) -> Bool {
+        guard working else { return send(text, images: images) }
+        guard ready, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        queue.append(Held(block: transcript.queueForGemini(text), text: text, images: images))
+        transcript.remember(text)
+        return true
+    }
+
+    private func begin(_ text: String, images: Bool) -> Bool {
         guard ready, let client = connection, let sessionID, !changing, !working,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         working = true
+        prompted = false
+        stopping = false
         error = nil
-        transcript.remember(text)
-        transcript.geminiUpdates([["sessionUpdate": "user_message_chunk", "content": ["text": text]]])
+        transcript.geminiPrompt(text)
         onStatus?(.working, nil)
-        if persistID, !text.hasPrefix("/") {
+        if persistID, !TranscriptParser.isCommand(text) {
             persistID = false
-            onConversation?(sessionID, text)
+            let title = TranscriptParser.inlineImages(in: text, thumbnails: false).text
+            onConversation?(sessionID, title.isEmpty ? "Image" : title)
         }
+        let attaches = images && client.acceptsImages && ComposeBox.mayNameImage(text)
         Task { [weak self] in
             do {
-                let result = try await client.request("session/prompt", [
-                    "sessionId": sessionID.uuidString.lowercased(), "prompt": [["type": "text", "text": text]]
-                ])
+                let found = attaches ? await Task.detached(priority: .userInitiated) { GeminiImages.read(from: text) }.value : GeminiImages()
                 guard let self, self.connection === client else { return }
-                self.finish()
+                if self.stopping { self.ended(stopped: true); return }
+                if found.leftOut > 0 {
+                    self.transcript.note("Couldn't attach \(found.leftOut == 1 ? "an image" : "\(found.leftOut) images"). Gemini got the file path instead.")
+                }
+                self.prompted = true
+                let result = try await client.request("session/prompt", [
+                    "sessionId": sessionID.uuidString.lowercased(), "prompt": [["type": "text", "text": text]] + found.pictures.map(\.block)
+                ])
+                guard self.connection === client else { return }
                 let usage = result["usage"] as? JSON
                 self.transcript.geminiUsage(model: self.model, output: usage?["outputTokens"] as? Int ?? 0)
-                let stopped = result["stopReason"] as? String == "cancelled"
-                if stopped { self.transcript.note("Interrupted") }
-                self.onStatus?(stopped ? .idle : .done, nil)
+                self.ended(stopped: result["stopReason"] as? String == "cancelled")
             } catch {
                 guard let self, self.connection === client else { return }
                 self.finish()
+                self.giveBack()
                 self.error = error.localizedDescription
                 self.onStatus?(.error, self.error)
             }
         }
         return true
+    }
+
+    /// The turn is over: the next prompt in the queue goes at once, so the session doesn't
+    /// report itself done in between.
+    private func ended(stopped: Bool) {
+        finish()
+        if stopped { transcript.note("Interrupted") }
+        if let next = queue.first {
+            transcript.dismissEcho(next.block)
+            queue.removeFirst()
+            if begin(next.text, images: next.images) { return }
+            queue.insert(next, at: 0)
+            giveBack()
+        }
+        onStatus?(stopped ? .idle : .done, nil)
+    }
+
+    private func giveBack() {
+        guard !queue.isEmpty else { return }
+        let texts = queue.map(\.text)
+        for held in queue { transcript.dismissEcho(held.block) }
+        queue.removeAll()
+        onUnsent?(texts.joined(separator: "\n\n"))
+    }
+
+    /// The prompt behind a block in the queue, with the paths of its images.
+    func queued(_ block: Int) -> String? { queue.first { $0.block == block }?.text }
+
+    /// "up", "down" or "remove" for a prompt in the queue; "now" stops the turn to send the queue.
+    /// False when it has gone out already.
+    @discardableResult
+    func requeue(_ action: String, block: Int) -> Bool {
+        guard let index = queue.firstIndex(where: { $0.block == block }) else { return false }
+        switch action {
+        case "now": stopTurn()
+        case "remove":
+            transcript.dismissEcho(block)
+            queue.remove(at: index)
+        case "up" where index > 0: swap(index - 1)
+        case "down" where index < queue.count - 1: swap(index)
+        default: return false
+        }
+        return true
+    }
+
+    /// A block's id is its place, so the prompts from there on are shown anew in their new order.
+    private func swap(_ index: Int) {
+        queue.swapAt(index, index + 1)
+        for place in index..<queue.count {
+            transcript.dismissEcho(queue[place].block)
+            queue[place].block = transcript.queueForGemini(queue[place].text)
+        }
     }
 
     func answer(_ token: UUID, option: String?) {
@@ -248,9 +338,18 @@ final class GeminiSession: ObservableObject {
         } catch { if connection === client { self.error = error.localizedDescription } }
     }
 
+    /// Stops the turn. What was waiting behind it comes back to the message box; what is sent
+    /// from here on goes once Gemini has stopped.
     func cancel() {
+        guard working else { return }
+        giveBack()
+        stopTurn()
+    }
+
+    private func stopTurn() {
         guard working, let sessionID, let connection else { return }
-        connection.cancel(session: sessionID.uuidString.lowercased())
+        stopping = true
+        if prompted { connection.cancel(session: sessionID.uuidString.lowercased()) }
         for item in approvals { connection.reply(to: item.request, option: nil) }
         approvals.removeAll()
         updateAgents(ended: true)
@@ -272,11 +371,11 @@ final class GeminiSession: ObservableObject {
         connection?.close()
         connection = nil
         ready = false
-        modeReported = false
         connecting = false
         replaying = false
         replay.removeAll()
         finish()
+        giveBack()
         if let reason {
             error = reason
             onStatus?(.error, reason)

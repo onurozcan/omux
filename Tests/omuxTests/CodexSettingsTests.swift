@@ -82,7 +82,7 @@ final class CodexSettingsTests: XCTestCase {
 
         // Codex lists a conversation once it has a prompt. This one goes to a port nothing answers on.
         _ = try await manager.connection(for: tab).request("turn/start", params: ["threadId": started.threadID, "input": [["type": "text", "text": "hello"]]])
-        func prompts() async throws -> Int { try await manager.transcriptItems(threadID: started.threadID, tabID: tab).filter { $0["type"] as? String == "userMessage" }.count }
+        func prompts() async throws -> Int { try await manager.transcriptPage(threadID: started.threadID, tabID: tab).items.filter { $0["type"] as? String == "userMessage" }.count }
         for _ in 0..<200 { if try await prompts() == 1 { break }; try await Task.sleep(for: .milliseconds(25)) }
 
         // Stopped: still readable, and the folder's next session goes on from it unless it's taken.

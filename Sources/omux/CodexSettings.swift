@@ -58,6 +58,7 @@ struct CodexSettings: Equatable {
     var effort: String?
     var permission: Permission
     var plan: Bool
+    var folder: String?
 
     /// From the answer to thread/start or thread/resume, or the settings in thread/settings/updated,
     /// which name two of the fields differently.
@@ -66,6 +67,7 @@ struct CodexSettings: Equatable {
         self.model = model
         effort = (raw["effort"] ?? raw["reasoningEffort"]) as? String
         plan = (raw["collaborationMode"] as? [String: Any])?["mode"] as? String == "plan"
+        folder = raw["cwd"] as? String
         let sandbox = ((raw["sandboxPolicy"] ?? raw["sandbox"]) as? [String: Any])?["type"] as? String
         let reviewer = raw["approvalsReviewer"] as? String ?? "user"
         // A profile of the user's own reports the nearest sandbox; it isn't one of the presets.
@@ -79,6 +81,13 @@ struct CodexSettings: Equatable {
         case ("dangerFullAccess", "never", _): permission = .full
         default: permission = .custom
         }
+    }
+
+    /// The thread/settings/update that has another thread run on the same model.
+    var modelUpdate: [String: Any] {
+        var change: [String: Any] = ["model": model]
+        if let effort { change["effort"] = effort }
+        return change
     }
 
     /// Plan mode on or off. Codex takes the model and effort along with it, so they stay as they are.

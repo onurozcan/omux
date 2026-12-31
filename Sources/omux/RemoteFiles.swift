@@ -4,11 +4,13 @@ import SwiftUI
 
 /// Files of a project on another machine. A folder is listed there when it is opened; a file
 /// looked at is copied here first, into the caches, and shown from the copy by the same
-/// preview and editor as a local file. Saving the copy sends it back.
+/// preview and editor as a local file. Saving it writes it there first, and then the copy.
 enum RemoteFiles {
     struct Entry: Identifiable, Hashable {
         let path: String
         let isDirectory: Bool
+        /// Set for the last line of a long folder, which says how many aren't listed.
+        var note: String?
         var id: String { path }
         var name: String { (path as NSString).lastPathComponent }
     }
@@ -55,7 +57,7 @@ enum RemoteFiles {
         return origins[local.standardizedFileURL.path]
     }
 
-    private static func remember(_ local: URL, host: String, path: String, stamp: String) {
+    static func remember(_ local: URL, host: String, path: String, stamp: String) {
         lock.lock(); origins[local.standardizedFileURL.path] = (host, path, stamp); lock.unlock()
     }
 
@@ -67,21 +69,32 @@ enum RemoteFiles {
     /// The folder's real path there and what is in it: folders first, hidden names and the
     /// usual heaps left out, as in the local tree.
     static func list(host: String, folder: String) async -> Result<(path: String, entries: [Entry]), MachineProblem> {
-        let answer = await RemoteMachines.run(RemotePath.entering(folder) + "pwd; ls -1p 2>/dev/null | head -600", on: host)
+        let answer = await RemoteMachines.run(RemotePath.entering(folder) + listing, on: host)
         if answer.status == 127 { return .failure(MachineProblem(text: "No folder \(folder) on \(host).")) }
         guard answer.status == 0 else { return .failure(MachineProblem(text: RemoteMachines.explain(answer.error, host: host))) }
-        var lines = answer.output.split(whereSeparator: \.isNewline).map(String.init)
-        guard !lines.isEmpty else { return .failure(MachineProblem(text: "\(host) said nothing.")) }
+        guard let found = listed(answer.output) else { return .failure(MachineProblem(text: "\(host) said nothing.")) }
+        return .success(found)
+    }
+
+    /// The first 600, then how many more after a slash, which no name begins with.
+    static let listing = #"pwd; ls -1p 2>/dev/null | awk 'NR <= 600; END { if (NR > 600) print "/" (NR - 600) }'"#
+
+    static func listed(_ output: String) -> (path: String, entries: [Entry])? {
+        var lines = output.split(whereSeparator: \.isNewline).map(String.init)
+        guard !lines.isEmpty else { return nil }
         let here = lines.removeFirst()
+        let more = lines.last.flatMap { $0.hasPrefix("/") ? Int($0.dropFirst()) : nil }
+        if more != nil { lines.removeLast() }
         let entries = lines.compactMap { line -> Entry? in
             let isDirectory = line.hasSuffix("/")
             let name = isDirectory ? String(line.dropLast()) : line
             guard !name.isEmpty, !FileNode.skipped.contains(name) else { return nil }
             return Entry(path: here == "/" ? "/" + name : here + "/" + name, isDirectory: isDirectory)
         }
-        return .success((here, entries.sorted { a, b in
+        let sorted = entries.sorted { a, b in
             a.isDirectory != b.isDirectory ? a.isDirectory : a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }))
+        }
+        return (here, sorted + (more.map { [Entry(path: here + "/", isDirectory: false, note: "\($0.formatted()) more not shown")] } ?? []))
     }
 
     /// Size and time of the file there, as one word that changes when the file does.
@@ -90,6 +103,15 @@ enum RemoteFiles {
         let answer = await RemoteMachines.run(script, on: host)
         let stamp = answer.output.trimmingCharacters(in: .whitespacesAndNewlines)
         return answer.status == 0 && !stamp.isEmpty ? stamp : nil
+    }
+
+    /// Brings a copy up to date when the file there has changed since. False when it has, and
+    /// can't be copied.
+    @discardableResult
+    static func update(_ local: URL) async -> Bool {
+        guard let origin = origin(of: local), let now = await stamp(host: origin.host, path: origin.path), now != origin.stamp else { return true }
+        if case .failure = await fetch(host: origin.host, path: origin.path) { return false }
+        return true
     }
 
     /// Copies the file here to be looked at. `path` is its full path there.
@@ -122,21 +144,28 @@ enum RemoteFiles {
         return .success(local)
     }
 
-    /// Sends a saved copy back to where it came from, written in place so the file keeps its
-    /// permissions. Nothing to do for a file that isn't a copy.
+    /// Writes `contents` to where the copy came from, in place so the file keeps its permissions,
+    /// and then to the copy. When that fails a notice says why, and the copy stays as it was.
     @MainActor
-    static func saved(_ local: URL) {
-        guard let origin = origin(of: local) else { return }
-        Task {
-            let script = named(origin.path) + #"cat > "$F" && (stat -c '%s-%Y' -- "$F" 2>/dev/null || stat -f '%z-%m' -- "$F")"#
-            let answer = await RemoteMachines.run(script, on: origin.host, timeout: 20, input: local)
+    static func send(_ contents: String, to local: URL) async -> Bool {
+        guard let origin = origin(of: local) else { return false }
+        let script = named(origin.path) + #"cat > "$F" && (stat -c '%s-%Y' -- "$F" 2>/dev/null || stat -f '%z-%m' -- "$F")"#
+        let outgoing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: outgoing) }
+        let problem: String
+        do {
+            try Data(contents.utf8).write(to: outgoing)
+            let answer = await RemoteMachines.run(script, on: origin.host, timeout: 20, input: outgoing)
             if answer.status == 0 {
+                try? Data(contents.utf8).write(to: local)
                 remember(local, host: origin.host, path: origin.path, stamp: answer.output.trimmingCharacters(in: .whitespacesAndNewlines))
-            } else {
-                Notices.shared.post("Couldn't save \(local.lastPathComponent) on \(origin.host)",
-                                    detail: "Your changes are in the copy on this Mac only. " + RemoteMachines.explain(answer.error, host: origin.host), isError: true)
+                return true
             }
-        }
+            problem = RemoteMachines.explain(answer.error, host: origin.host)
+        } catch { problem = error.localizedDescription }
+        Notices.shared.post("Couldn't save \(local.lastPathComponent) on \(origin.host)",
+                            detail: "Your changes are kept, so you can save them again. " + problem, isError: true)
+        return false
     }
 }
 
@@ -208,6 +237,9 @@ struct RemoteFilePanel: View {
     @State private var preview: URL?
     @State private var problem: String?
     @State private var fetching = false
+    /// The file picked last: one that takes longer to come must not take its place.
+    @State private var wanted: String?
+    @AppStorage(Prefs.filesBrowserCollapsed) private var folded = false
 
     init(host: String, folder: String, theme: Theme) {
         self.host = host; self.folder = folder; self.theme = theme
@@ -215,74 +247,68 @@ struct RemoteFilePanel: View {
     }
 
     var body: some View {
-        VSplitView {
-            Group {
-                if let preview {
-                    FilePreview(url: preview).id(preview)
-                } else {
-                    EmptyState(icon: problem != nil ? "exclamationmark.triangle" : fetching ? nil : "doc.text.magnifyingglass",
-                               title: problem != nil ? "Couldn't get the file" : fetching ? "Getting the file from \(host)…" : "No file open",
-                               detail: problem ?? (fetching ? nil : "Pick a file below; it is copied here to be shown.")) {
-                        if fetching { ProgressView().controlSize(.small).padding(.top, 4) }
-                    }
-                }
-            }
-            .frame(minHeight: 120)
+        FilesSplit(open: preview != nil || fetching || problem != nil, folded: folded) {
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "network").font(.caption2).foregroundStyle(.tertiary)
-                    Text(tree.root.map { ($0 as NSString).lastPathComponent } ?? folder)
-                        .font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                    Text(host).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
-                    Spacer()
+                FolderHeader(name: tree.root.map { ($0 as NSString).lastPathComponent } ?? folder, path: "\(tree.root ?? folder) on \(host)",
+                             folded: preview != nil ? $folded : nil) {
                     if tree.loading { ProgressView().controlSize(.mini) }
+                    Text(host).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                     Button { tree.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                        .help("List the folders again")
+                        .named("List the folders again")
                 }
-                .panelHeader()
                 if let problem = tree.problem, tree.root == nil {
-                    Text(problem).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    EmptyState(icon: "exclamationmark.triangle", title: "Couldn't list the folder", detail: problem)
                 } else {
-                    List(tree.rows, id: \.entry.id, selection: $selected) { row in
-                        HStack(spacing: 5) {
-                            Image(systemName: row.entry.isDirectory ? (tree.expanded.contains(row.entry.path) ? "chevron.down" : "chevron.right") : "circle")
-                                .font(.system(size: 7, weight: .semibold))
-                                .foregroundStyle(row.entry.isDirectory ? Color.secondary : Color.clear)
-                                .frame(width: 9)
-                            Image(systemName: row.entry.isDirectory ? "folder" : "doc").font(.system(size: 10)).foregroundStyle(.secondary)
-                            Text(row.entry.name).lineLimit(1)
-                        }
-                        .padding(.leading, CGFloat(row.depth) * 12)
-                        .tag(row.entry.path)
-                        .contextMenu {
-                            Button("Copy Path") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(row.entry.path, forType: .string)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(tree.rows, id: \.entry.id) { row in
+                                if let note = row.entry.note {
+                                    FolderNote(note: FileNode.Note(text: note), depth: row.depth)
+                                } else {
+                                    FileRow(name: row.entry.name, isDirectory: row.entry.isDirectory, open: tree.expanded.contains(row.entry.path),
+                                            depth: row.depth, selected: selected == row.entry.path) {
+                                        selected = row.entry.path
+                                        if row.entry.isDirectory { withAnimation(FolderFiles.motion) { tree.toggle(row.entry.path) } } else { show(row.entry.path) }
+                                    }
+                                    .contextMenu {
+                                        Button("Copy Path") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(row.entry.path, forType: .string)
+                                        }
+                                    }
+                                    .transition(.opacity)
+                                }
                             }
                         }
+                        .padding(.vertical, 6)
                     }
-                    .listStyle(.sidebar)
-                    .scrollContentBackground(.hidden)
                 }
             }
-            .frame(minHeight: 80, idealHeight: 200)
+        } file: {
+            Group {
+                if let preview {
+                    FilePreview(url: preview, theme: theme) { self.preview = nil; selected = nil }.id(preview)
+                } else {
+                    EmptyState(icon: problem != nil ? "exclamationmark.triangle" : nil,
+                               title: problem != nil ? "Couldn't get the file" : "Getting the file from \(host)…", detail: problem) {
+                        if fetching {
+                            ProgressView().controlSize(.small).padding(.top, 4)
+                        } else {
+                            Button("Close") { problem = nil }.buttonStyle(PromptButtonStyle()).fixedSize().padding(.top, 4)
+                        }
+                    }
+                }
+            }
         }
-        .background(Color(nsColor: theme.background))
+        .background(theme.surface)
         .onAppear { tree.open(folder); showRequested() }
-        .onChange(of: selected) { _, path in
-            guard let path, let row = tree.rows.first(where: { $0.entry.path == path }) else { return }
-            if row.entry.isDirectory { tree.toggle(path) } else { show(path) }
-        }
         .onChange(of: store.previewRequest) { _, _ in showRequested() }
         // The file may change there while it is open here, an agent editing it: keep the copy fresh.
         .task(id: preview) {
-            guard let preview, let origin = RemoteFiles.origin(of: preview) else { return }
+            guard let preview else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
-                guard let now = await RemoteFiles.stamp(host: origin.host, path: origin.path),
-                      now != RemoteFiles.origin(of: preview)?.stamp else { continue }
-                _ = await RemoteFiles.fetch(host: origin.host, path: origin.path)
+                await RemoteFiles.update(preview)
             }
         }
     }
@@ -295,12 +321,24 @@ struct RemoteFilePanel: View {
     }
 
     private func show(_ path: String) {
+        wanted = path
         fetching = true
         problem = nil
         Task {
-            switch await RemoteFiles.fetch(host: host, path: path) {
+            let answer = await RemoteFiles.fetch(host: host, path: path)
+            guard wanted == path else { return }
+            switch answer {
             case .success(let local): preview = local
-            case .failure(let failure): preview = nil; problem = failure.text
+            case .failure(let failure):
+                // The file can't be had, but what was typed into it before can.
+                let typed = RemoteFiles.localURL(host: host, path: path).flatMap { FileDocument.draft(of: $0) == nil ? nil : $0 }
+                if typed != nil || preview == nil {
+                    preview = typed
+                    problem = typed == nil ? failure.text : nil
+                } else {
+                    // The file on show stays: it may be a link in it that leads nowhere.
+                    Notices.shared.post("Couldn't get \((path as NSString).lastPathComponent)", detail: failure.text, isError: true)
+                }
             }
             fetching = false
         }

@@ -105,7 +105,7 @@ final class BreathingDotView: NSView {
     }
 
     private func breathe() {
-        guard pulsing else {
+        guard pulsing, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             dot.removeAnimation(forKey: Self.animationKey)
             return
         }
@@ -137,6 +137,10 @@ final class TerminalPeek: ObservableObject {
         }
     }
 
+    func toggle(_ id: UUID, store: Store) {
+        if tabs.contains(id) { hide(id) } else { show(id, store: store) }
+    }
+
     func hide(_ id: UUID) {
         tabs.remove(id)
         automatic.remove(id)
@@ -152,13 +156,26 @@ final class TerminalPeek: ObservableObject {
 @MainActor
 enum SessionViewMode {
     /// Whether the transcript view applies to a session: the project's own choice, else Settings'.
-    /// Every session, shells included; the compose box turns a shell into an agent session on the first message.
-    static func showsTranscript(_ tabID: UUID, store: Store) -> Bool {
-        guard store.tab(tabID) != nil else { return false }
+    /// A plain shell is its terminal, also with an agent typed into it, until ▶ makes it an
+    /// agent session or its composer is opened.
+    /// `setting` is Settings' choice, for a view that follows it.
+    static func showsTranscript(_ tabID: UUID, store: Store, setting: String? = nil) -> Bool {
+        guard let tab = store.tab(tabID) else { return false }
         if store.composerSessions.contains(tabID) || store.usesGemini(tabID) { return true }
+        if store.transcriptProvider(of: tab) == .shell { return false }
         if let own = store.group(containing: tabID)?.sessionView, !own.isEmpty { return own == "transcript" }
-        return UserDefaults.standard.string(forKey: Prefs.sessionView) == "transcript"
+        return (setting ?? UserDefaults.standard.string(forKey: Prefs.sessionView)) == "transcript"
     }
+
+    /// Whether the session's chat is what is on show, and not the terminal behind it.
+    static func chatIsUp(_ tabID: UUID, store: Store) -> Bool {
+        showsTranscript(tabID, store: store) && !TerminalPeek.shared.tabs.contains(tabID)
+    }
+}
+
+extension View {
+    /// A little of the terminal's own colour around its text.
+    func terminalMargin(_ theme: Theme) -> some View { padding(9).background(Color(nsColor: theme.background)) }
 }
 
 /// A session in the main panel: its terminal, or the transcript over the terminal. The terminal
@@ -175,26 +192,18 @@ struct SessionSurface<Terminal: View>: View {
     var hooks: DropHooks? = nil
     @ViewBuilder let terminal: () -> Terminal
 
-    /// The same decision as SessionViewMode, read through the view's own setting so it follows changes.
-    private var mode: Bool {
-        guard store.tab(tabID) != nil else { return false }
-        if store.composerSessions.contains(tabID) || store.usesGemini(tabID) { return true }
-        if let own = store.group(containing: tabID)?.sessionView, !own.isEmpty { return own == "transcript" }
-        return sessionView == "transcript"
-    }
-
     var body: some View {
-        let mode = mode
+        let mode = SessionViewMode.showsTranscript(tabID, store: store, setting: sessionView)
         let peeking = mode && peek.tabs.contains(tabID)
         let transcript = mode && !peeking
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             terminal()
                 .environment(\.terminalVisible, !transcript)
                 .opacity(transcript ? 0 : 1)
                 .allowsHitTesting(!transcript)
                 .accessibilityHidden(transcript)
             if mode, let tab = store.tab(tabID) {
-                TranscriptPanel(tab: tab, provider: store.transcriptProvider(of: tab), theme: theme, compact: true, slot: slot, hooks: hooks,
+                TranscriptPanel(tab: tab, provider: store.transcriptProvider(of: tab), theme: theme, slot: slot, drop: hooks,
                                 claudeFile: { [store] in store.claudeTranscriptURL(for: tabID) },
                                 claudeFolder: { [store] in store.claudeProjectFolderURL(for: tabID) },
                                 codexThread: { [store] in store.tab(tabID)?.codexThreadID })
@@ -202,24 +211,6 @@ struct SessionSurface<Terminal: View>: View {
                     .opacity(peeking ? 0 : 1)
                     .allowsHitTesting(!peeking)
                     .accessibilityHidden(peeking)
-            }
-            // The one session the window shows goes back with the eye in the header; a pane has
-            // no header of its own showing while its terminal is up, so it keeps this button.
-            if peeking, slot != "single", !Persistence.workspaceEnabled {
-                Button { peek.hide(tabID) } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "text.bubble").imageScale(.small)
-                        Text("Back to transcript")
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.primary.opacity(0.15)))
-                }
-                .buttonStyle(.plain)
-                .padding(10)
-                .help("Back to the conversation (⌥⌘P)")
             }
         }
     }

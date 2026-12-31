@@ -31,7 +31,7 @@ final class GitTests: XCTestCase {
         try "x\n".write(toFile: dir + "/notes.md", atomically: true, encoding: .utf8)
         try "y\n".write(toFile: dir + "/newdir/a.txt", atomically: true, encoding: .utf8)
         XCTAssertEqual(Git.uncommittedFileCount(dir), 2)
-        XCTAssertTrue(Git.hasUncommittedChanges(dir))
+        XCTAssertGreaterThan(Git.uncommittedFileCount(dir), 0)
     }
 
     func testTypeChangeDiffSkipsTheSecondFileHeader() {

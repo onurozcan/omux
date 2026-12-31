@@ -4,6 +4,22 @@ import Foundation
 /// ~/.claude/projects/<project>/<session>/subagents/agent-<id>.meta.json, with its
 /// transcript next to it as agent-<id>.jsonl.
 public struct SubAgent: Identifiable, Equatable {
+    /// One run of Claude Code's Workflow tool, whose agents come and go by the dozen.
+    public struct Run: Hashable {
+        /// "wf_2ec10bbf-76d", as the step that started it names it.
+        public let id: String
+        public let name: String
+        public let started: Date
+        /// How many of its agents are through. Only those at work are listed.
+        public let done: Int
+
+        public init(id: String, name: String, started: Date, done: Int) {
+            self.id = id; self.name = name; self.started = started; self.done = done
+        }
+
+        public var elapsedText: String { SubAgent.elapsed(from: started, to: Date()) }
+    }
+
     public let id: String
     public let type: String
     public let description: String
@@ -15,11 +31,16 @@ public struct SubAgent: Identifiable, Equatable {
     public let transcript: URL
     public var activity: String?
     public var toolCount: Int
-    /// Set from the session's OSC 7501 child records when one matches this agent.
+    /// It waits for an answer: by what Claude Code asks omux itself, or by the session's OSC 7501
+    /// child records when one matches this agent.
     public var blocked = false
+    /// The workflow that started it, when one did.
+    public var run: Run?
 
-    public var elapsedText: String {
-        let seconds = Int(max(0, (ended ?? Date()).timeIntervalSince(started)))
+    public var elapsedText: String { Self.elapsed(from: started, to: ended ?? Date()) }
+
+    private static func elapsed(from start: Date, to end: Date) -> String {
+        let seconds = Int(max(0, end.timeIntervalSince(start)))
         return seconds >= 3600 ? "\(seconds / 3600)h \(seconds % 3600 / 60)m" : String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
@@ -54,6 +75,15 @@ public final class AgentScanner: @unchecked Sendable {
         var requestShape: String?
         var spawnDepth: Int?
         var finished: Bool?
+        var workflowPhase: String?
+    }
+
+    /// What a workflow's journal has said so far.
+    private struct Journal {
+        var offset: UInt64 = 0
+        var remainder = Data()
+        var running: [String] = []
+        var done: Set<String> = []
     }
 
     private struct Progress {
@@ -70,6 +100,7 @@ public final class AgentScanner: @unchecked Sendable {
     private var folders: [String: URL] = [:]
     private var misses: [String: Date] = [:]
     private var progress: [String: Progress] = [:]
+    private var journals: [String: Journal] = [:]
 
     /// The agents per session, and the paths whose changes call for another scan: the subagents
     /// folder and the files of agents still running, or, before the folder exists, the nearest
@@ -86,10 +117,11 @@ public final class AgentScanner: @unchecked Sendable {
                 continue
             }
             watch.insert(folder.path)
-            let agents = agents(in: folder, active: session.active)
+            var agents = agents(in: folder, active: session.active)
+            if session.active { agents += workflowAgents(in: folder, watch: &watch) }
             for agent in agents where !agent.finished {
                 watch.insert(agent.transcript.path)
-                watch.insert(folder.appendingPathComponent(agent.id + ".meta.json").path)
+                watch.insert(agent.transcript.deletingPathExtension().appendingPathExtension("meta.json").path)
             }
             if !agents.isEmpty { result[session.tab] = agents }
         }
@@ -118,11 +150,45 @@ public final class AgentScanner: @unchecked Sendable {
         return nil
     }
 
-    private func agents(in folder: URL, active: Bool) -> [SubAgent] {
+    /// The agents a workflow has at work. Each run has a folder of its own under the session's
+    /// subagents, with a journal that names every agent as it starts and as it is through.
+    private func workflowAgents(in subagents: URL, watch: inout Set<String>) -> [SubAgent] {
+        let fm = FileManager.default
+        let folder = subagents.appendingPathComponent("workflows")
+        guard let ids = try? fm.contentsOfDirectory(atPath: folder.path) else { return [] }
+        watch.insert(folder.path)
+        let records = subagents.deletingLastPathComponent().appendingPathComponent("workflows")
+        let scripts = (try? fm.contentsOfDirectory(atPath: records.appendingPathComponent("scripts").path)) ?? []
+        return ids.sorted().flatMap { id -> [SubAgent] in
+            let run = folder.appendingPathComponent(id), url = run.appendingPathComponent("journal.jsonl")
+            let written = modified(url) ?? Date()
+            var journal = journals[url.path] ?? Journal()
+            guard !journal.running.isEmpty || Date().timeIntervalSince(written) < 1800 else { return [] }
+            for line in Transcript.newObjects(url, offset: &journal.offset, remainder: &journal.remainder) {
+                guard let agent = line["agentId"] as? String else { continue }
+                journal.running.removeAll { $0 == agent }
+                if line["type"] as? String == "started" { journal.running.append(agent) } else { journal.done.insert(agent) }
+            }
+            // The record of a run is written as it ends or is stopped. A run that is taken up again
+            // keeps it, and goes on in its journal.
+            let over = modified(records.appendingPathComponent(id + ".json")).map { $0.addingTimeInterval(1) > written } ?? false
+            if over { journal.running = [] }
+            journals[url.path] = journal
+            guard !over else { return [] }
+            watch.formUnion([run.path, url.path])
+            let name = scripts.first { $0.hasSuffix("-\(id).js") }.map { String($0.dropLast(id.count + 4)) }
+            let started = try? fm.attributesOfItem(atPath: url.path)[.creationDate] as? Date
+            return agents(in: run, active: true, only: journal.running.map { "agent-" + $0 },
+                          run: .init(id: id, name: name ?? "Workflow", started: started ?? written, done: journal.done.count))
+        }
+    }
+
+    private func agents(in folder: URL, active: Bool, only ids: [String]? = nil, run: SubAgent.Run? = nil) -> [SubAgent] {
         let fm = FileManager.default
         let now = Date()
         var agents: [SubAgent] = []
-        for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".meta.json") {
+        let names = ids.map { $0.map { $0 + ".meta.json" } } ?? (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasSuffix(".meta.json") {
             let id = String(name.dropLast(".meta.json".count))
             let metaURL = folder.appendingPathComponent(name)
             let transcript = folder.appendingPathComponent(id + ".jsonl")
@@ -147,7 +213,7 @@ public final class AgentScanner: @unchecked Sendable {
             let started = (try? fm.attributesOfItem(atPath: transcript.path)[.creationDate] as? Date) ?? metaDate
             agents.append(SubAgent(
                 id: id,
-                type: meta.agentType ?? "agent",
+                type: meta.agentType == "workflow-subagent" ? meta.workflowPhase ?? "agent" : meta.agentType ?? "agent",
                 description: meta.description ?? id,
                 background: background,
                 depth: max(1, meta.spawnDepth ?? 1),
@@ -156,7 +222,8 @@ public final class AgentScanner: @unchecked Sendable {
                 ended: finished ? metaDate : nil,
                 transcript: transcript,
                 activity: state.activity,
-                toolCount: state.tools
+                toolCount: state.tools,
+                run: run
             ))
         }
         return agents.sorted { $0.started < $1.started }

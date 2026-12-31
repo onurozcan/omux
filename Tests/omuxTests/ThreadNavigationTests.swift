@@ -8,41 +8,29 @@ final class ThreadNavigationTests: XCTestCase {
         let a = UUID(), b = UUID(), c = UUID(), d = UUID()
         XCTAssertEqual(ThreadOrder.recent(current: b, recent: [c, UUID(), a, c], sessions: [a,b,c,d], archived: [a]), [b,c,d])
         XCTAssertEqual(ThreadOrder.recent(current: a, recent: [b,c], sessions: [a,b,c], archived: [a]), [a,b,c])
+        XCTAssertEqual(ThreadOrder.recent(current: nil, recent: [c], sessions: [a,b,c], archived: []), [c,a,b], "with none on show, the last used one leads")
     }
 
-    func testWaitingWrapsWithoutVisitingTheSendingSession() {
+    func testTheFirstStepWithNoSessionOnShowSkipsNone() {
+        XCTAssertEqual(ThreadOrder.step(1, from: 0, of: 3), 1)
+        XCTAssertEqual(ThreadOrder.step(1, from: 2, of: 3), 0)
+        XCTAssertEqual(ThreadOrder.step(-1, from: 0, of: 3), 2)
+        XCTAssertEqual(ThreadOrder.step(1, from: nil, of: 3), 0)
+        XCTAssertEqual(ThreadOrder.step(-1, from: nil, of: 3), 2)
+        XCTAssertEqual(ThreadOrder.step(1, from: nil, of: 1), 0, "the only one left")
+    }
+
+    func testWaitingGoesRoundWithoutComingBackToTheSessionItLeft() {
         let a = UUID(), b = UUID(), c = UUID()
-        func next(_ id: UUID, waiting: (UUID) -> Bool) -> InboxTarget? {
-            InboxTarget.next(after: .session(id), flows: [], sessions: [a, b, c], waiting: waiting)
+        func next(_ id: UUID?, _ waits: @escaping (UUID) -> Bool) -> UUID? {
+            ThreadOrder.waiting(after: id, sessions: [a, b, c], waits: waits)
         }
-        XCTAssertEqual(next(a) { $0 == c }, .session(c))
-        XCTAssertEqual(next(c) { _ in true }, .session(a))
+        XCTAssertEqual(next(a) { $0 == c }, c)
+        XCTAssertEqual(next(c) { _ in true }, a)
         XCTAssertNil(next(b) { $0 == b })
-        XCTAssertEqual(next(UUID()) { _ in true }, .session(a))
-    }
-
-    func testInboxFollowsReviewsFailuresAndSessionsEvenAfterResolvingTheCursor() {
-        let a = UUID(), b = UUID()
-        let start = FlowStep(name: "Running", prompt: "", phase: .running)
-        let review = FlowStep(name: "Review", prompt: "", phase: .review)
-        let failed = FlowStep(name: "Failed", prompt: "", phase: .failed)
-        var flow = Flow(name: "Plan", project: UUID(), root: "/tmp", steps: [start, review, failed])
-        let first = InboxTarget.task(flow: flow.id, step: review.id)
-        let second = InboxTarget.task(flow: flow.id, step: failed.id)
-        func next(_ current: InboxTarget?) -> InboxTarget? {
-            InboxTarget.next(after: current, flows: [flow], sessions: [a, b]) { $0 == b }
-        }
-        XCTAssertEqual(next(nil), first)
-        XCTAssertEqual(next(first), second)
-        XCTAssertEqual(next(second), .session(b))
-        XCTAssertEqual(next(.session(a)), .session(b))
-        XCTAssertEqual(next(.session(b)), first)
-        flow.steps[2].phase = .done
-        XCTAssertEqual(next(second), .session(b))
-        flow.steps[1].phase = .done
-        XCTAssertNil(next(.session(b)))
-        XCTAssertEqual(next(.session(UUID())), .session(b))
-        XCTAssertNil(InboxTarget.next(after: nil, flows: [], sessions: []) { _ in true })
+        XCTAssertEqual(next(UUID()) { _ in true }, a, "from a session that is gone")
+        XCTAssertEqual(next(nil) { $0 != a }, b, "from a project without sessions")
+        XCTAssertNil(ThreadOrder.waiting(after: nil, sessions: [], waits: { _ in true }))
     }
 
     func testSplitWidthsRespectNestedPanesAndSavedFraction() {
@@ -58,6 +46,12 @@ final class ThreadNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testQuickSwitchOffersTheSessionBeforeThisOneFirst() {
+        let ids = (0..<4).map { _ in UUID() }
+        XCTAssertEqual(WorkspaceSwitcher.order(used: [ids[0], ids[1], ids[2]], shown: ids[0], all: ids), [ids[1], ids[2], ids[0], ids[3]])
+        XCTAssertEqual(WorkspaceSwitcher.order(used: [], shown: ids[1], all: ids), ids)
+    }
+
     func testSettingsSearch() {
         XCTAssertTrue(SettingsView.Pane.mcp.matches("MCP server"))
         XCTAssertTrue(SettingsView.Pane.sessions.matches("bypass"))

@@ -39,7 +39,7 @@ final class GitUntrustedTests: XCTestCase {
         return FileManager.default.fileExists(atPath: marker)
     }
 
-    /// Everything the Changes panel, the sidebar and Home read by themselves.
+    /// Everything the Changes panel and the sidebar read by themselves.
     private func look(in dir: String) -> [ChangedFile] {
         _ = Git.topLevel(dir); _ = Git.gitDirectory(dir); _ = Git.currentBranch(dir); _ = Git.branches(dir)
         let base = Git.diffBase(dir: dir, worktree: nil)
@@ -47,7 +47,6 @@ final class GitUntrustedTests: XCTestCase {
         for file in files { _ = Git.diff(dir: dir, base: base, file: file) }
         _ = Git.uncommittedFileCount(dir)
         _ = Git.blobIDs(dir: dir, paths: files.map(\.path))
-        _ = WorkStats.commits(in: dir, from: .distantPast, to: Date().addingTimeInterval(60))
         return files
     }
 

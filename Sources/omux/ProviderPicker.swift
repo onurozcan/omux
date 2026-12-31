@@ -85,7 +85,7 @@ enum CodexModels {
                     if chunk.isEmpty { reply.finish([]); return }
                     if let found = reply.lines(adding: chunk).lazy.compactMap(modelList).first { reply.finish(found) }
                 }
-                let models = reply.models(within: 15)
+                let models = reply.models()
                 output.fileHandleForReading.readabilityHandler = nil
                 if process.isRunning { process.terminate() }
                 continuation.resume(returning: models)
@@ -133,9 +133,9 @@ enum CodexModels {
             }
         }
 
-        /// The list, or none when it isn't in within `seconds`.
-        func models(within seconds: TimeInterval) -> [Model] {
-            _ = ended.wait(timeout: .now() + seconds)
+        /// The list, or none when it isn't in within 15 seconds.
+        func models() -> [Model] {
+            _ = ended.wait(timeout: .now() + 15)
             return lock.withLock { list ?? [] }
         }
     }

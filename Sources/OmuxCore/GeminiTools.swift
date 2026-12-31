@@ -65,7 +65,7 @@ extension AgentConfig {
             func add(_ config: Object, _ scope: String, editable: Bool) {
                 for (name, value) in config["mcpServers"] as? [String: Object] ?? [:] {
                     let transport = value["httpUrl"] != nil ? "HTTP" : value["url"] != nil ? "SSE" : "stdio"
-                    servers[name] = Row(name: name, detail: transport, note: scope, state: excluded.contains(name) ? "off" : "on",
+                    servers[name] = Row(name: name, detail: transport, note: scope, state: excluded.contains(name) ? "off" : "",
                                         actions: editable ? ["remove"] : [], arg: scope)
                 }
             }

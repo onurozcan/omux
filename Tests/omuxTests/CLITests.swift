@@ -115,8 +115,8 @@ final class CLITests: XCTestCase {
         let tool = products.appendingPathComponent("omux-cli").path
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: tool), "omux-cli isn't built next to the tests")
         let server = CommandServer()
-        server.handler = { request in
-            CLIResponse(ok: true, session: CLISession(id: request.from, name: "echo \(request.command)", provider: "shell", state: "running"))
+        server.handler = { request, _ in
+            .answer(CLIResponse(ok: true, session: CLISession(id: request.from, name: "echo \(request.command)", provider: "shell", state: "running")))
         }
         server.start()
         defer { server.stop() }

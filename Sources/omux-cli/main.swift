@@ -32,7 +32,11 @@ func connect(_ path: String) throws -> Int32 {
     return fd
 }
 
-func checkedExchange(_ request: CLIRequest, socketPath: String) throws -> CLIResponse {
+/// `patience` is how long to wait for the reply, in milliseconds; -1 waits for as long as it takes.
+/// `staysOpen` keeps this end of the connection open meanwhile, so the app sees when the tool is gone.
+/// `slow` is called once when no reply is there after a moment.
+func checkedExchange(_ request: CLIRequest, socketPath: String, patience: Int32 = 15_000, staysOpen: Bool = false,
+                     slow: (() -> Void)? = nil) throws -> CLIResponse {
     let fd = try connect(socketPath)
     defer { close(fd) }
     guard var data = try? JSONEncoder().encode(request) else { throw CLIUsageError("couldn't encode the request") }
@@ -43,14 +47,17 @@ func checkedExchange(_ request: CLIRequest, socketPath: String) throws -> CLIRes
         guard n > 0 else { throw CLIUsageError("omux closed the connection") }
         sent += n
     }
-    shutdown(fd, SHUT_WR)
+    if !staysOpen { shutdown(fd, SHUT_WR) }
     var reply = Data()
     var buffer = [UInt8](repeating: 0, count: 65536)
     var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    if let slow, poll(&poller, 1, 1_500) == 0 { slow() }
     // One line of JSON ends the reply; no need to wait for the connection to close.
     while true {
         // The app answers from its main thread; a dialog there can hold it up, not forever.
-        guard poll(&poller, 1, 15_000) > 0 else { throw CLIUsageError("omux didn't answer within 15 seconds (is a dialog open?)") }
+        guard poll(&poller, 1, patience) > 0 else {
+            throw CLIUsageError(slow == nil ? "omux didn't answer within 15 seconds (is a dialog open?)" : "the user didn't answer within \(patience / 60_000) minutes")
+        }
         let n = read(fd, &buffer, buffer.count)
         if n <= 0 { break }
         let end = buffer[..<n].firstIndex(of: 10)
@@ -89,12 +96,8 @@ func print(_ response: CLIResponse, json: Bool) {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-if arguments == ["mcp"] { CoordinatorServer.run(); exit(0) }
-if let tool = CoordinatorTool(rawValue: (arguments.first == "--json" ? arguments.dropFirst().first : arguments.first)?.replacingOccurrences(of: "-", with: "_") ?? "") {
-    do { try CoordinatorServer.command(tool, arguments: arguments) }
-    catch { fail(String(describing: error)) }
-    exit(0)
-}
+if arguments == ["mcp", "session"] { ToolServer.run(); exit(0) }
+if arguments.count == 2, arguments[0] == ClaudeHook.command { HookCommand.run(arguments[1]) }
 
 let parsed: (command: CLICommand, json: Bool)
 switch CLIArguments.parse(arguments) {
@@ -139,6 +142,13 @@ if case .wait(_, let states, let timeout) = command {
     }
 }
 
-let response = exchange(request, socketPath: socketPath)
+// These can wait for the user, who is asked in omux.
+let asks = ["new", "send"].contains(request.command)
+let response: CLIResponse
+do {
+    response = try checkedExchange(request, socketPath: socketPath, patience: asks ? 600_000 : 15_000, staysOpen: asks, slow: asks ? {
+        FileHandle.standardError.write(Data("omux: waiting for the user to allow this in omux…\n".utf8))
+    } : nil)
+} catch { fail(String(describing: error), code: 2) }
 print(response, json: parsed.json)
 if !response.ok { fail(response.error ?? "failed") }

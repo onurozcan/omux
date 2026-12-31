@@ -11,44 +11,70 @@ import UniformTypeIdentifiers
 @MainActor
 enum ComposeDrafts {
     static var text: [UUID: String] = load()
-    /// Files attached per session, kept while you switch around; sent with the next message.
-    static var attachments: [UUID: [URL]] = [:]
+    /// Files attached per session; sent with the next message.
+    static var attachments: [UUID: [URL]] = loadFiles()
+    /// Sessions whose attached files are on their way to another machine, the message with them.
+    static var copying: Set<UUID> = []
     /// Raised after something other than typing changed a draft or its attachments.
     static var version = 0 { didSet { changed.send() } }
     static let changed = PassthroughSubject<Void, Never>()
     static var pendingSection: [UUID: String] = [:]
-    private static let key = "transcriptDrafts"
+    private static let key = "transcriptDrafts", filesKey = "transcriptDraftFiles"
 
-    /// Drafts survive a relaunch; saved a moment after typing stops.
+    /// Drafts survive a relaunch, with their files; saved a moment after typing stops.
     static func save() {
-        let kept = text.filter { !$0.value.isEmpty }.reduce(into: [String: String]()) { $0[$1.key.uuidString] = $1.value }
-        if kept.isEmpty { UserDefaults.standard.removeObject(forKey: key) } else { UserDefaults.standard.set(kept, forKey: key) }
+        store(text.filter { !$0.value.isEmpty }, as: key)
+        store(attachments.filter { !$0.value.isEmpty }.mapValues { $0.map(\.path) }, as: filesKey)
+    }
+
+    private static func store<Value>(_ kept: [UUID: Value], as key: String) {
+        UserDefaults.standard.set(kept.isEmpty ? nil : Dictionary(uniqueKeysWithValues: kept.map { ($0.key.uuidString, $0.value) }), forKey: key)
+    }
+
+    /// A pasted picture lies in the temporary folder, which macOS empties now and then.
+    static func loadFiles() -> [UUID: [URL]] {
+        (UserDefaults.standard.dictionary(forKey: filesKey) as? [String: [String]] ?? [:]).reduce(into: [:]) {
+            guard let id = UUID(uuidString: $1.key) else { return }
+            let files = $1.value.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+            if !files.isEmpty { $0[id] = files }
+        }
+    }
+
+    /// The session was closed.
+    static func forget(_ id: UUID) {
+        text[id] = nil; attachments[id] = nil; pendingSection[id] = nil
+        save()
+    }
+
+    /// Puts prompts the agent never took in front of what has been written since.
+    static func giveBack(_ unsent: String, to id: UUID) {
+        let draft = text[id] ?? ""
+        text[id] = draft.isEmpty ? unsent : unsent + "\n\n" + draft
+        version += 1
+        save()
     }
 
     private static func load() -> [UUID: String] {
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:])
-            .reduce(into: [UUID: String]()) { if let id = UUID(uuidString: $1.key) { $0[id] = $1.value } }
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]).reduce(into: [UUID: String]()) {
+            guard let id = UUID(uuidString: $1.key) else { return }
+            $0[id] = $1.value
+            // What of it was pasted isn't known any more.
+            PastedText.remember($1.value)
+        }
     }
 }
 
 /// Keep a single set of menus alive while the composer resizes. The model
-/// title gets whatever space is left after the permission and effort controls.
+/// title gets whatever space is left after the permission control.
 struct ComposerControlsLayout: Equatable {
     let room: CGFloat
-    let workspace: Bool
 
-    static func stackActions(width: CGFloat, workspace: Bool) -> Bool {
-        // Reserve space for the compact controls even while Stop is visible.
-        width < (workspace ? 330 : 280)
-    }
+    /// Too narrow for the chips and the buttons in one row.
+    static func stackActions(width: CGFloat) -> Bool { width < 330 }
 
-    var showDetails: Bool { room >= (workspace ? 330 : 390) }
+    var showDetails: Bool { room >= 330 }
     var showModel: Bool { room >= 230 }
-    var showHint: Bool { !workspace && room >= 520 }
-    var modelTextWidth: CGFloat {
-        let reserved: CGFloat = showDetails ? (workspace ? 250 : 310) : 180
-        return max(0, room - reserved - (showHint ? 164 : 0))
-    }
+    var modelTextWidth: CGFloat { max(0, room - (showDetails ? 220 : 180)) }
 }
 
 struct ComposeBox: View {
@@ -56,40 +82,43 @@ struct ComposeBox: View {
     @ObservedObject private var inspector = SessionInspector.shared
     @ObservedObject private var shelf = PromptShelf.shared
     @State private var expanded = false
+    /// The send button has just become Stop.
+    @State private var turning = false
     /// The width the chips have left of the composer's buttons.
     @State private var chipRoom: CGFloat = 0
     @State private var stackActions = false
-    private var controls: ComposerControlsLayout {
-        ComposerControlsLayout(room: chipRoom, workspace: Persistence.workspaceEnabled)
-    }
-    private var focusMode: Bool { Persistence.workspaceEnabled && inspector.layout.focus }
+    private var controls: ComposerControlsLayout { ComposerControlsLayout(room: chipRoom) }
+    private var focusMode: Bool { inspector.layout.focus }
     private var additions: [PromptContext] { shelf.items[tabID] ?? [] }
     let tabID: UUID
     let name: String
     let provider: SessionProvider
-    let theme: Theme
     @ObservedObject var model: SessionTranscript
+    /// What Claude Code says it runs on.
+    @ObservedObject private var hooks: ClaudeLink
     @Binding var notice: String?
-    let send: (String, Bool) -> Void
+    /// The notice is kept there: the box follows it wherever it is shown.
+    @ObservedObject private var delivery = PromptDelivery.shared
+    @ObservedObject private var switching = AgentSwitch.shared
+    /// The message, whether to go on to the next session that waits, and whether what is in the
+    /// box stays there. False when it couldn't go.
+    let send: (String, Bool, Bool) -> Bool
     /// The field took focus: the pane around it should become the selected one.
     var onFocus: () -> Void = {}
     /// The box serves several panes: it says which one it writes to.
     var addressed = false
     /// Reorders, removes or sends the queue: "up", "down", "remove" or "now", and the prompt's block.
-    var onQueue: (String, Int) -> Void = { _, _ in }
+    let onQueue: (String, Int) -> Bool
 
     @State private var draft: String
     @State private var suggestions: [Suggestion] = []
-    @State private var planning = false
-    @State private var templateID: UUID?
-    private var workflowProject: TabGroup? {
-        guard Persistence.workspaceEnabled, !isHQ, let group = store.group(containing: tabID), group.workflowRoot != nil else { return nil }
-        return group
-    }
-    private var planTemplate: Flow? {
-        guard let templateID else { return nil }
-        return FlowHub.shared.flows.first { $0.id == templateID }
-    }
+    @State private var comparing = false
+    /// The draft is a goal to work towards rather than a message.
+    @State private var aiming = false
+    @AppStorage("goalRounds") private var goalRounds = 5
+    @AppStorage("goalTokens") private var goalTokens = 250_000
+    /// The task can go to both agents: it needs a folder on this Mac for their worktrees.
+    private var canCompare: Bool { store.group(containing: tabID)?.localFolder != nil }
     @State private var selected = 0
     @State private var historyIndex: Int?
     @State private var mode: String?
@@ -102,22 +131,20 @@ struct ComposeBox: View {
     @State private var files: FileIndex?
     @State private var saveWork: DispatchWorkItem?
     @State private var attachments: [URL]
-    /// Attached files are on their way to the session's machine; the message goes when they are there.
-    @State private var uploading = false
     @State private var dropping = false
     /// ⌘V with an image or files on the clipboard attaches them; the field takes text as usual.
     @State private var pasteMonitor: Any?
     /// The message field has the keyboard; see `PromptEditor`.
     @State private var focused = false
 
-    init(tabID: UUID, name: String, provider: SessionProvider, theme: Theme, model: SessionTranscript, notice: Binding<String?>,
-         send: @escaping (String, Bool) -> Void, onFocus: @escaping () -> Void = {}, addressed: Bool = false,
-         onQueue: @escaping (String, Int) -> Void = { _, _ in }) {
+    init(tabID: UUID, name: String, provider: SessionProvider, model: SessionTranscript, notice: Binding<String?>,
+         send: @escaping (String, Bool, Bool) -> Bool, onFocus: @escaping () -> Void = {}, addressed: Bool = false,
+         onQueue: @escaping (String, Int) -> Bool = { _, _ in false }) {
         self.tabID = tabID
         self.name = name
         self.provider = provider
-        self.theme = theme
         self.model = model
+        hooks = ClaudeHooks.shared.link(tabID)
         _notice = notice
         self.send = send
         self.onFocus = onFocus
@@ -146,14 +173,14 @@ struct ComposeBox: View {
     static let modes = ["default", "accept edits", "plan", "auto"]
 
     private var isAgent: Bool { provider.isAgent }
-    private var isHQ: Bool { store.headquarters?.tab.id == tabID }
-    private var sendingHQ: Bool { isHQ && store.hqDelivery.busy }
-    private var empty: Bool { draft.allSatisfy(\.isWhitespace) }
+    private var wordless: Bool { draft.allSatisfy(\.isWhitespace) }
+    /// Nothing to send. A picture goes without words; an added diff or note alone asks nothing.
+    private var empty: Bool { wordless && (attachments.isEmpty || !additions.isEmpty) }
 
     /// The agent asks something first. The box stays as it is, to go on writing in; nothing
     /// is sent from it, so a late Return can't land on the question.
     private var waiting: Bool {
-        guard !planning, let runtime = store.runtime[tabID] else { return false }
+        guard let runtime = store.runtime[tabID] else { return false }
         switch runtime.provider {
         case .codex: return runtime.hasInputDialog || codex.question(for: tabID)?.blocking == true
         case .claude: return runtime.hasInputDialog && (runtime.awaitsQuestion || model.pendingTool?.name == "AskUserQuestion")
@@ -211,37 +238,41 @@ struct ComposeBox: View {
     }
 
     private func toolsPopover(_ section: AgentSection) -> some View {
-        AgentTools(project: projectDirectory, tabID: tabID, provider: provider, section: section) { agent, token in
-            if agent == .codex {
+        AgentTools(project: projectDirectory, tabID: tabID, provider: provider, section: section) { token in
+            if provider == .codex {
                 draft += (draft.isEmpty ? "" : " ") + token + " "
             } else {
                 draft = token + " " + draft
             }
             focused = true
-        } manage: { agent, overview in
-            guard agent == provider, machine == nil else { return }
-            model.presentTools(overview, project: projectDirectory)
+        } manage: { overview, adding in
+            guard machine == nil else { return }
+            model.present(overview, adding: adding, in: store)
             focused = true
         }
     }
 
     private var composerWithDrafts: some View {
         composerBox
-        .onPasteCommand(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff]) { providers in take(providers) }
-        .onDrop(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff], isTargeted: $dropping) { providers in take(providers); return true }
+        .onPasteCommand(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff]) { providers in Self.take(providers, add: add) }
+        .onDrop(of: [UTType.fileURL, UTType.image, UTType.png, UTType.tiff], isTargeted: $dropping) { providers in Self.take(providers, add: add); return true }
         .onAppear {
             pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard focused, store.foregroundSessionID == tabID,
+                guard focused, store.selectedTabID == tabID,
                       let editor = NSApp.keyWindow?.firstResponder as? PromptTextView,
                       editor.ownerID == tabID, !editor.hasMarkedText(),
-                      event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                      event.charactersIgnoringModifiers?.lowercased() == "v" else { return event }
-                return pasteFromClipboard() ? nil : event
+                      event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return event }
+                switch event.charactersIgnoringModifiers?.lowercased() {
+                case "v": return Self.pasteFiles(add) ? nil : event
+                // The page of a conversation that hasn't begun is out of sight behind the start screen.
+                case "f": return !model.isEmptyConversation && TranscriptPages.shared.find(in: tabID) ? nil : event
+                default: return event
+                }
             }
             syncDraft()
             // Only the selected pane's box takes the keyboard; several panes appearing at once
             // would otherwise fight over it and move the selection to the last one.
-            if store.foregroundSessionID == tabID { focused = true }
+            if store.selectedTabID == tabID { focused = true }
             files = machine.map { FileIndex.shared(for: remoteDirectory, host: $0) } ?? FileIndex.shared(for: projectDirectory)
         }
         .onChange(of: store.selectedTabID) { _, id in
@@ -249,7 +280,7 @@ struct ComposeBox: View {
         }
         .onReceive(TerminalPeek.shared.$tabs.map { $0.contains(tabID) }.removeDuplicates().dropFirst()) { peeking in
             // Back from the terminal: what is typed next is a message.
-            if !peeking, store.foregroundSessionID == tabID, store.terminal(ifRunning: tabID)?.holdsKeyboard == true { focused = true }
+            if !peeking, store.selectedTabID == tabID, store.terminal(ifRunning: tabID)?.holdsKeyboard == true { focused = true }
         }
         .onChange(of: draft) { _, text in
             // A file dropped on the field lands as its path; an image becomes an attachment instead.
@@ -283,8 +314,7 @@ struct ComposeBox: View {
 
     private var composerBorder: Color {
         if dropping { return Color.accent }
-        if focused { return (Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent).opacity(0.56) }
-        return Persistence.workspaceEnabled ? WorkspaceStyle.stroke : Color.primary.opacity(0.15)
+        return focused ? WorkspaceStyle.accent.opacity(0.56) : WorkspaceStyle.stroke
     }
 
     @ViewBuilder private var composerBox: some View {
@@ -296,9 +326,17 @@ struct ComposeBox: View {
                 RecipientChip(tabID: tabID, name: name)
                     .padding(.horizontal, 12).padding(.top, 8)
             }
-            if let notice {
-                Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    .padding(.horizontal, 14).padding(.top, 8).help(notice)
+            if let next = switching.waiting[tabID] {
+                HStack(spacing: 8) {
+                    Text("Switches to \(next.agent.label) when this turn ends.").foregroundStyle(.secondary)
+                    Button("Cancel") { switching.stay(tabID) }.buttonStyle(.plain).fontWeight(.medium)
+                }
+                .font(.caption).padding(.horizontal, 14).padding(.top, 8)
+            }
+            // With a queue above the box, the queue says what it waits for.
+            if let notice, notice != PromptDelivery.holding || !Self.holdsQueue(runtime) || !model.blocks.contains(where: \.inQueue) {
+                Text(notice).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(notice)
+                    .padding(.horizontal, 14).padding(.top, 8)
             }
             if provider == .codex, let current = codex.activePermissions[tabID],
                let next = codex.settings[tabID]?.permission, current != next {
@@ -307,14 +345,22 @@ struct ComposeBox: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 13).padding(.top, 9)
             }
-            if planning {
-                HStack(spacing: 6) {
-                    Label(planTemplate?.name ?? "Plan as workflow", systemImage: "arrow.triangle.branch").lineLimit(1)
+            if aiming {
+                HStack(spacing: 8) {
+                    Label("Work until this is true", systemImage: "scope").lineLimit(1)
                     Spacer()
-                    Text("Backlog").foregroundStyle(.secondary)
-                    Button { planning = false; templateID = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(IconButtonStyle(size: 20)).help("Send to session instead")
-                }.font(.caption).foregroundStyle(Color.workspaceMint).padding(.horizontal, 13).padding(.top, 7)
+                    Menu("Stop after \(provider == .codex ? GoalLimit.label(tokens: goalTokens > 0 ? goalTokens : nil).lowercased() : "\(goalRounds) rounds")") {
+                        if provider == .codex {
+                            ForEach(GoalLimit.tokens, id: \.self) { tokens in Button(GoalLimit.label(tokens: tokens)) { goalTokens = tokens ?? 0 } }
+                        } else {
+                            ForEach(GoalLimit.rounds, id: \.self) { rounds in Button("\(rounds) rounds") { goalRounds = rounds } }
+                        }
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                    .help(provider == .codex ? "Codex stops when it has used this many tokens" : "A round ends when Claude Code thinks it is done and the goal is checked")
+                    Button { aiming = false } label: { Image(systemName: "xmark") }
+                        .buttonStyle(IconButtonStyle(size: 20)).help("Send as a message instead")
+                }.font(.caption).foregroundStyle(WorkspaceStyle.accent).padding(.horizontal, 13).padding(.top, 7)
             }
             if !attachments.isEmpty || !additions.isEmpty { attachmentRow }
             promptField(empty: empty, waiting: waiting)
@@ -323,10 +369,10 @@ struct ComposeBox: View {
         .onChange(of: waiting) { _, now in
             guard !now else { return }
             if notice == Self.answerFirst { notice = nil }
-            if store.foregroundSessionID == tabID { focused = true }
+            if store.selectedTabID == tabID { focused = true }
         }
-        .background(Persistence.workspaceEnabled ? WorkspaceStyle.paper : Color.primary.opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(composerBorder, lineWidth: dropping ? 1.5 : 1))
+        .background(WorkspaceStyle.paper, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(composerBorder, lineWidth: dropping ? 1.5 : 1))
         .overlay(alignment: .top) { suggestionMenu }
         .onReceive(shelf.focus) { target in
             guard tabID == target else { return }
@@ -342,12 +388,12 @@ struct ComposeBox: View {
 
     private func promptField(empty: Bool, waiting: Bool) -> some View {
         PromptEditor(tabID: tabID, text: typed, focused: $focused,
-                     placeholder: waiting ? "Answer above, or draft your next message…" : placeholder, fontSize: Persistence.workspaceEnabled ? 14 : 13,
+                     placeholder: waiting || isAgent && store.runtime[tabID]?.shownState == .blocked ? "Answer above, or draft your next message…" : placeholder,
                      lines: expanded && !waiting ? 7...18 : (focusMode ? 1...10 : 2...10)) { key in
             switch key {
             case .submit: submit(); return true
             case .submitAndAdvance:
-                guard Persistence.workspaceEnabled, !planning, !empty else { return false }
+                guard !empty else { return false }
                 submit(advance: true); return true
             case .up: return moveUp() == .handled
             case .down: return moveDown() == .handled
@@ -355,7 +401,7 @@ struct ComposeBox: View {
             case .escape: return dismiss() == .handled
             }
         }
-        .focusedValue(\.sendAndAdvance, Persistence.workspaceEnabled && !planning && !empty ? { submit(advance: true) } : nil)
+        .focusedValue(\.sendAndAdvance, empty ? nil : { submit(advance: true) })
         .padding(.horizontal, 14)
         .padding(.top, focusMode ? 10 : 12)
         .padding(.bottom, 8)
@@ -369,108 +415,94 @@ struct ComposeBox: View {
             chips(runtime)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chipRoom = $0 }
-            composerActions(runtime, canSend: !empty && !sendingHQ && !waiting).fixedSize()
+            composerActions(runtime, canSend: !empty && !waiting).fixedSize()
         }
-        .onGeometryChange(for: Bool.self) {
-            ComposerControlsLayout.stackActions(width: $0.size.width, workspace: Persistence.workspaceEnabled)
-        } action: { stackActions = $0 }
-        .environment(\.composeStyle, Persistence.workspaceEnabled ? (focusMode ? "focus" : "review") : "")
+        .onGeometryChange(for: Bool.self) { ComposerControlsLayout.stackActions(width: $0.size.width) } action: { stackActions = $0 }
+        .environment(\.chipPlain, focusMode)
         .padding(.horizontal, 9)
         .padding(.bottom, 9)
     }
 
     private func composerActions(_ runtime: TabRuntime, canSend: Bool) -> some View {
         HStack(spacing: 6) {
-            if isAgent {
-                // Its place is kept while the agent rests: a button that came in between the
-                // others moved them, and a click on its way to one of them stopped the agent.
-                let working = runtime.statusState == .working
-                Button { store.interruptTurn(tabID) } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Palette.error)
-                        .frame(width: 26, height: 26)
-                        .background(Palette.error.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(".", modifiers: .command)
-                .help("Interrupt the agent (⌘.)")
-                .disabled(!working)
-                .opacity(working ? 1 : 0)
-                .allowsHitTesting(working)
-                .accessibilityHidden(!working)
-            }
-            if Persistence.workspaceEnabled {
-                Button { PromptEditor.resizing { expanded.toggle() }; focused = true } label: {
-                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                }
-                .buttonStyle(IconButtonStyle(size: 22))
-                .foregroundStyle(.secondary)
-                .help(expanded ? "Collapse prompt" : "Expand prompt for writing")
+            if expanded {
+                Button { resize() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                    .buttonStyle(IconButtonStyle(size: 24)).foregroundStyle(.secondary).help("Smaller message box")
             }
             Button { dictate() } label: { Image(systemName: "mic") }
                 .buttonStyle(IconButtonStyle(size: 24))
                 .foregroundStyle(.secondary)
                 .help("Dictate into the message")
-            if Persistence.workspaceEnabled, !planning {
-                Button { submit(advance: true) } label: { Image(systemName: "arrow.up.forward") }
-                    .buttonStyle(IconButtonStyle(size: 24))
-                    .disabled(!canSend)
-                    .help("Send and go to the next Inbox item (⇧⌘Return)")
-                    .accessibilityLabel("Send and go to next Inbox item")
-            }
-            Button(action: submit) {
-                Image(systemName: planning ? "arrow.triangle.branch" : "arrow.up")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(!canSend ? Color.secondary : Persistence.workspaceEnabled ? WorkspaceStyle.onAccent : Color.white)
-                    .frame(width: Persistence.workspaceEnabled ? 30 : 26, height: Persistence.workspaceEnabled ? 30 : 26)
-                    .background(!canSend ? Color.primary.opacity(0.08) : Persistence.workspaceEnabled ? WorkspaceStyle.accent : Color.accent, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .keyboardShortcut(.return, modifiers: .command)
-            .help(planning ? "Create editable workflow in Backlog" : "Return to send · Shift-Return for a new line · ⌘Return to send")
+            sendOrStop(runtime, canSend: canSend)
         }
     }
 
-    private var placeholder: String {
-        if isHQ { return "Ask HQ about your projects…" }
-        if provider == .custom { return "Type into \(name)…" }
-        if Persistence.workspaceEnabled {
-            if provider == .shell {
-                return UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? "Start Codex…" : "Start Claude Code…"
-            }
-            return model.blocks.isEmpty ? "Message \(provider.label)…" : "Ask a follow-up…"
+    /// One place for both: it sends what is written, and stops the agent while there is nothing
+    /// to send. ⌘. stops it either way.
+    private func sendOrStop(_ runtime: TabRuntime, canSend: Bool) -> some View {
+        let working = isAgent && runtime.statusState == .working
+        let stops = Self.stops(working: working, empty: empty)
+        return Button { if stops { store.interruptTurn(tabID) } else { submit() } } label: {
+            Image(systemName: stops ? "stop.fill" : "arrow.up")
+                .font(.system(size: stops ? 10 : 12, weight: .bold))
+                .foregroundStyle(stops ? WorkspaceStyle.paper : canSend ? WorkspaceStyle.onAccent : Color.secondary)
+                .frame(width: 30, height: 30)
+                .background(stops ? WorkspaceStyle.ink : canSend ? WorkspaceStyle.accent : Color.primary.opacity(0.08), in: Circle())
+                .opacity(stops && turning ? 0.45 : 1)
+                .contentShape(Circle())
         }
-        return "Message \(name)… (⏎ to send, ⇧⏎ for a new line)"
+        .buttonStyle(.plain)
+        .disabled(stops ? turning : !canSend)
+        .keyboardShortcut(stops ? nil : KeyboardShortcut(.return, modifiers: .command))
+        .help(stops ? "Stop the agent (⌘.)" : "Send (Return) · Shift-Return for a new line" + (working ? " · ⌘. stops the agent" : ""))
+        .accessibilityLabel(stops ? "Stop the agent" : "Send")
+        .contextMenu {
+            if !stops {
+                Button("Send and Go to Next Waiting Session  ⇧⌘↩") { submit(advance: true) }.disabled(!canSend)
+            }
+        }
+        .background {
+            Button("Stop the agent") { store.interruptTurn(tabID) }.keyboardShortcut(".", modifiers: .command)
+                .disabled(!working && !(isAgent && runtime.statusState == .blocked)).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        // The second click of a double click on Send must not stop what the first one started.
+        .task(id: stops) {
+            guard stops else { turning = false; return }
+            turning = true
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled { turning = false }
+        }
+    }
+
+    nonisolated static func stops(working: Bool, empty: Bool) -> Bool { working && empty }
+
+    private func resize() {
+        PromptEditor.resizing { expanded.toggle() }
+        focused = true
+    }
+
+    private var placeholder: String {
+        if aiming { return "All tests pass and the build has no warnings…" }
+        if provider == .custom { return "Type into \(name)…" }
+        if provider == .shell {
+            return UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? "Start Codex…" : "Start Claude Code…"
+        }
+        return model.blocks.isEmpty ? "Message \(provider.label)…" : "Ask a follow-up…"
     }
 
     private func chips(_ runtime: TabRuntime) -> some View {
         HStack(spacing: 6) {
-            if Persistence.workspaceEnabled {
-                contextMenu
-                if isAgent && machine == nil {
-                    Button { agentTools = .skills } label: { Image(systemName: "puzzlepiece.extension") }
-                        .buttonStyle(IconButtonStyle(size: 24)).help("Permissions, skills, plugins, MCP servers, hooks and agents")
-                        .accessibilityLabel("Agent tools")
-                }
-            } else {
-                Button { attach() } label: { Image(systemName: "paperclip") }
-                    .buttonStyle(IconButtonStyle(size: 24))
-                    .foregroundStyle(.secondary)
-                    .help("Attach files: their paths go into the prompt. Pasting an image attaches it too.")
-            }
+            contextMenu
             if provider == .gemini, let session = store.gemini[tabID] {
-                GeminiControls(session: session, canSwitch: !isHQ, modelTextWidth: controls.modelTextWidth) { pick($0, model: "default") }
+                GeminiControls(session: session, modelTextWidth: controls.modelTextWidth) { pick($0, model: "default") }
                     .environment(\.chipCompact, !controls.showDetails)
             } else if provider != .custom { modelChip.environment(\.chipCompact, !controls.showModel) }
             Group {
-                if isAgent && !Persistence.workspaceEnabled { effortChip }
                 if provider == .codex, let settings = codex.settings[tabID] { codexModeChip(settings) }
                 if provider == .claude, let mode {
                     Menu {
-                        ForEach(Self.modes, id: \.self) { name in
-                            Toggle(name, isOn: Binding(get: { mode == name }, set: { if $0 { cycle(to: name) } }))
+                        ForEach(Self.modes + (runtime.skipsPrompts ? ["bypass"] : []), id: \.self) { name in
+                            Toggle(Self.modeName(name), isOn: Binding(get: { mode == name }, set: { if $0 { cycle(to: name) } }))
                         }
                     } label: { ChipLabel(text: Self.modeName(mode), icon: Self.modeIcon(mode)) }
                     .menuStyle(.button)
@@ -482,47 +514,20 @@ struct ComposeBox: View {
                 }
             }
             .environment(\.chipCompact, !controls.showDetails)
-            if notice == nil && controls.showHint {
-                Group {
-                    if provider == .shell {
-                        Text("Sending starts \(UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? "Codex" : "Claude Code")")
-                    } else if isAgent, runtime.exited || (runtime.statusState == nil && !runtime.agentConnected) {
-                        Text("Sending starts \(provider.label)")
-                    } else if isAgent {
-                        Text("/ commands · @ files · ↑ history")
-                    }
-                }
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .layoutPriority(-1)
-            }
         }
     }
 
     private var contextMenu: some View {
         Menu {
-            if isAgent {
-                Section(provider.label) {
-                    ForEach(AgentSection.allCases) { section in
-                        Button(section.label, systemImage: section.icon) {
-                            if machine == nil { agentTools = section }
-                            else if draft.isEmpty { draft = "/" + section.rawValue; focused = true }
-                            else { flash("Keep this draft and use /\(section.rawValue) in the remote terminal.") }
-                        }
-                    }
-                }
-            }
             Button("Attach Files…", systemImage: "paperclip") { attach() }
-            if let project = workflowProject {
-                Menu("Plan as Workflow") {
-                    Button("Auto team") { templateID = nil; planning = true; focused = true }
-                    ForEach(FlowHub.shared.flows.filter { $0.project == project.id && !$0.steps.isEmpty && $0.steps.count <= 100 }) { flow in
-                        Button(flow.name) { templateID = flow.id; planning = true; focused = true }
-                    }
-                }
+            if GoalLimit.available(provider, remote: machine != nil) {
+                Button("Work Towards a Goal", systemImage: "scope") { aiming = true; focused = true }
             }
-            if !isHQ, let group = store.group(containing: tabID) {
+            if canCompare {
+                Button("Try with Claude and Codex", systemImage: "arrow.triangle.branch") { compare() }
+                    .disabled(wordless || comparing)
+            }
+            if let group = store.group(containing: tabID) {
                 Button("Add Project Notes", systemImage: "note.text") {
                     Task { @MainActor in
                         guard let document = await NotesDocument.readyPage(for: group), !document.text.isEmpty else {
@@ -541,15 +546,29 @@ struct ComposeBox: View {
                     }
                 }
             }
-            if !isHQ {
-                Button("Choose a Working Tree Diff…", systemImage: "plusminus") { store.showPanel(.changes) }
-                Button("Browse Project Files…", systemImage: "folder") { store.showPanel(.files) }
+            Button("Choose a Working Tree Diff…", systemImage: "plusminus") { store.showPanel(.changes) }
+            Button("Browse Project Files…", systemImage: "folder") { store.showPanel(.files) }
+            Divider()
+            Button("Send and Go to Next Waiting Session  ⇧⌘↩", systemImage: "arrow.up.forward") { submit(advance: true) }
+                .disabled(empty || waiting)
+            Button(expanded ? "Smaller Message Box" : "Larger Message Box",
+                   systemImage: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") { resize() }
+            if isAgent {
+                Section(provider.label) {
+                    ForEach(AgentSection.allCases) { section in
+                        Button(section.label(for: provider), systemImage: section.icon) {
+                            if machine == nil { agentTools = section }
+                            else if draft.isEmpty { draft = "/" + section.rawValue; focused = true }
+                            else { flash("Keep this draft and use /\(section.rawValue) in the remote terminal.") }
+                        }
+                    }
+                }
             }
         } label: {
             Image(systemName: "plus").font(.system(size: 15)).frame(width: 22, height: 24).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help(isHQ ? "Add files" : "Add files, project notes or a diff")
+        .help("Add files, notes or a diff, set a goal, and open skills, MCP servers and permissions")
     }
 
     private var projectDirectory: String {
@@ -566,20 +585,33 @@ struct ComposeBox: View {
 
     // MARK: Chips
 
-    /// The model in force: chosen here, else the project's, else what the transcript shows, else Claude Code's own default.
+    /// The model in force: what the agent says it runs on, else the one chosen here, else the
+    /// project's, else what the transcript shows, else Claude Code's own default.
     private var modelNow: String? {
         if provider == .codex, let live = codex.settings[tabID]?.model { return live }
-        return store.tab(tabID)?.model ?? store.group(containing: tabID)?.model ?? model.lastModel ?? (provider == .claude ? AgentConfig.claudeDefaults().model : nil)
+        let own = store.tab(tabID)?.model ?? store.group(containing: tabID)?.model
+        guard provider == .claude else { return own ?? model.lastModel }
+        return Self.claudeModel(own: own, running: hooks.model, last: model.lastModel ?? AgentConfig.claudeDefaults().model).map(claudeModels.full)
     }
 
-    /// The effort in force: chosen here, else the project's, else Claude Code's default, which can be per model.
+    /// "opusplan" goes from Opus to Sonnet and back by itself: it stays as it was chosen.
+    static func claudeModel(own: String?, running: String?, last: String?) -> String? {
+        own == "opusplan" ? own : running ?? chosen(own) ?? last
+    }
+
+    /// The effort in force, in the same order.
     private var effortNow: String {
         if provider == .codex { return codexEffortNow }
-        if let own = store.tab(tabID)?.effort ?? store.group(containing: tabID)?.effort { return own }
-        let defaults = AgentConfig.claudeDefaults()
-        if let saved = defaults.effort { return saved }
-        if let model = modelNow, let perModel = defaults.effortByModel[model] { return perModel }
-        return "auto"
+        let model = modelNow, defaults = AgentConfig.claudeDefaults()
+        let own = defaults.forcedEffort ?? store.tab(tabID)?.effort ?? store.group(containing: tabID)?.effort ?? defaults.savedEffort(for: model)
+        return Self.claudeEffort(own: own, running: hooks.effort, model: model)
+    }
+
+    /// "auto" is the model's own default, which nobody chose.
+    static func claudeEffort(own: String?, running: String?, model: String?) -> String {
+        let own = chosen(own)
+        guard let running else { return own ?? "auto" }
+        return own == nil && running == AgentConfig.defaultEffort(of: model) ? "auto" : running
     }
 
     /// Codex's effort: what the running thread says, else what was chosen here or for the project.
@@ -590,9 +622,9 @@ struct ComposeBox: View {
         return own == nil && live == codexModel?.defaultEffort ? "auto" : live
     }
 
-    /// A saved effort that names a level; nil for the ones that leave it to the agent.
-    private static func chosen(_ effort: String?) -> String? {
-        effort.flatMap { ["", "default", "auto"].contains($0) ? nil : $0 }
+    /// A saved model or effort that names one; nil for the words that leave it to the agent.
+    private static func chosen(_ name: String?) -> String? {
+        name.flatMap { ["", "default", "auto"].contains($0) ? nil : $0 }
     }
 
     /// The Codex model in force, from Codex's own list; its default when none is chosen.
@@ -614,7 +646,7 @@ struct ComposeBox: View {
         let current = modelNow
         let codexModels = CodexModels.list()
         let title = isAgent ? (current.map { provider == .codex ? Self.codexName($0, in: codexModels) : TranscriptPanel.shortModel($0) } ?? (provider == .codex ? (codexModels.first { $0.isDefault }?.name ?? "Model") : "Model")) : "Choose agent"
-        let combined = Persistence.workspaceEnabled && isAgent && provider != .gemini
+        let combined = isAgent && provider != .gemini
         let level = combined ? Self.effortName(effortNow).replacingOccurrences(of: " effort", with: "") : ""
         return Menu {
             if combined {
@@ -625,35 +657,31 @@ struct ComposeBox: View {
                 }
                 Divider()
             }
-            if !isHQ || provider == .claude {
-                Section {
-                    let listed = claudeModels.list + (provider == .claude ? (current.map { claudeModels.list.contains($0) ? [] : [$0] } ?? []) : [])
-                    ForEach(listed, id: \.self) { id in
-                        Toggle(isOn: Binding(get: { provider == .claude && (current == id || (id == "default" && current == nil)) }, set: { if $0 { pick(.claude, model: id) } })) {
-                            Text(id == "default" ? "Default" : id)
+            Section {
+                let listed = claudeModels.list + (provider == .claude ? (current.map { claudeModels.list.contains($0) ? [] : [$0] } ?? []) : [])
+                ForEach(listed, id: \.self) { id in
+                    Toggle(isOn: Binding(get: { provider == .claude && (current == id || (id == "default" && current == nil)) }, set: { if $0 { pick(.claude, model: id) } })) {
+                        Text(id == "default" ? "Default" : id)
+                    }
+                }
+            } header: {
+                Label { Text("Claude Code") } icon: { if let image = ProviderLogo.image(for: .claude) { Image(nsImage: image) } }
+            }
+            Section {
+                if codexModels.isEmpty {
+                    Toggle(isOn: Binding(get: { provider == .codex && current == nil }, set: { if $0 { pick(.codex, model: "default") } })) { Text("Default") }
+                    Text("Loading the model list…")
+                } else {
+                    ForEach(codexModels, id: \.id) { model in
+                        Toggle(isOn: Binding(get: { provider == .codex && (current == model.id || (model.isDefault && current == nil)) }, set: { if $0 { pick(.codex, model: model.id) } })) {
+                            Text(model.name)
                         }
                     }
-                } header: {
-                    Label { Text("Claude Code") } icon: { if let image = ProviderLogo.image(for: .claude) { Image(nsImage: image) } }
                 }
+            } header: {
+                Label { Text("Codex") } icon: { if let image = ProviderLogo.image(for: .codex) { Image(nsImage: image) } }
             }
-            if !isHQ || provider == .codex {
-                Section {
-                    if codexModels.isEmpty {
-                        Toggle(isOn: Binding(get: { provider == .codex && current == nil }, set: { if $0 { pick(.codex, model: "default") } })) { Text("Default") }
-                        Text("Loading the model list…")
-                    } else {
-                        ForEach(codexModels, id: \.id) { model in
-                            Toggle(isOn: Binding(get: { provider == .codex && (current == model.id || (model.isDefault && current == nil)) }, set: { if $0 { pick(.codex, model: model.id) } })) {
-                                Text(model.name)
-                            }
-                        }
-                    }
-                } header: {
-                    Label { Text("Codex") } icon: { if let image = ProviderLogo.image(for: .codex) { Image(nsImage: image) } }
-                }
-            }
-            if Persistence.workspaceEnabled && machine == nil && !isHQ {
+            if machine == nil {
                 Section("Gemini") {
                     Button("Gemini CLI default") { pick(.gemini, model: "default") }
                 }
@@ -668,7 +696,7 @@ struct ComposeBox: View {
         .menuIndicator(.hidden)
         .fixedSize()
         // Named here too: in a narrow session the chip is its mark alone.
-        .help(isHQ ? "Choose a model for HQ" : isAgent ? "\(title): agent and model for this session. A model of the other agent switches the session to it." : "Choose an agent and model for this session.")
+        .help(isAgent ? "\(title): agent and model for this session. A model of the other agent switches the session to it." : "Choose an agent and model for this session.")
     }
 
     private static func codexName(_ id: String, in models: [CodexModels.Model]) -> String {
@@ -678,65 +706,37 @@ struct ComposeBox: View {
     /// A model of the session's own agent is set live (Claude Code's /model; Codex resumes its
     /// thread with the model); a model of the other agent switches the session to that agent.
     private func pick(_ agent: SessionProvider, model id: String) {
-        guard !isHQ || agent == provider else {
-            notice = "To change the HQ agent, revoke project access and reconnect with the new agent."
-            return
-        }
         let model: String? = id == "default" ? nil : id
-        let runtime = store.runtime[tabID]
-        let running = runtime.map { !$0.exited && ($0.statusState != nil || $0.agentConnected) } ?? false
-        if agent == provider, running, agent == .claude { pickModel(id); return }
-        if runtime?.statusState == .working || runtime?.statusState == .blocked {
-            notice = "Stop the agent first (⌘.), then switch."
+        let runtime = store.runtime[tabID], up = runtime.map { !$0.exited } ?? false && !store.agentIsGone(tabID)
+        guard agent == provider else {
+            // The other agent, once this one's turn is over: what it hasn't seen goes along.
+            switching.change(tabID, to: .init(agent: agent, model: model), in: store)
             return
         }
-        if agent == provider {
-            notice = "Restarting with \(model ?? "the default model")…"
-            store.switchProvider(tabID, to: agent, model: model)
+        // Back to the one it has, while the other was waiting for the end of the turn.
+        switching.stay(tabID)
+        if agent == .claude, up { pickModel(id); return }
+        if agent == .codex, up, switching.setCodexModel(model, for: tabID, in: store) { return }
+        if !up, agent != .gemini {
+            store.updateTab(tabID) { $0.model = agent == .claude ? id : model }
+            flash("Used when \(agent.label) starts")
             return
         }
-        // The other agent: what it hasn't seen goes to a file, and the first prompt points at it.
-        // An agent that ran in this session before resumes its own conversation and gets only
-        // the turns since; one that didn't gets the whole conversation.
-        let from = provider.label
-        let resuming = store.hasConversation(tabID, with: agent)
-        let lastRequest = self.model.lastRequest ?? ""
-        var handoff: String?
-        if resuming ? self.model.hasTurnsSinceSwitch : !self.model.blocks.isEmpty {
-            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("omux-handoff", isDirectory: true)
-            let file = dir.appendingPathComponent("\(tabID.uuidString).md")
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if (try? self.model.handoff(from: from, recent: resuming).write(to: file, atomically: true, encoding: .utf8)) != nil { handoff = file.path }
-        }
-        notice = resuming ? "Resuming \(agent.label)…" : "Switching to \(agent.label)…"
-        store.switchProvider(tabID, to: agent, model: model)
-        guard let handoff else { return }
-        var prompt = resuming
-            ? "I continued this work with \(from) in this folder since your last turn. Read \(handoff) first: it has what happened meanwhile and the files touched."
-            : "Continue my work from a conversation with \(from) in this folder. Read \(handoff) first: it has the conversation so far and the files touched."
-        if !lastRequest.isEmpty { prompt += " Then carry on from the last request: " + String(lastRequest.prefix(400)) }
-        if agent == .gemini {
-            // A handoff stays in the draft until CLI sign-in and model selection are complete.
-            ComposeDrafts.text[tabID] = [prompt, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            ComposeDrafts.version += 1
-            ComposeDrafts.save()
-        } else { sendKeepingDraft(prompt) }
+        switching.change(tabID, to: .init(agent: agent, model: model), in: store)
     }
 
-    private var effortChip: some View {
-        let current = effortNow
-        return Menu {
-            ForEach(effortLevels, id: \.self) { level in
-                Toggle(level, isOn: Binding(get: { current == level }, set: { if $0 { pickEffort(level) } }))
-            }
-        } label: {
-            ChipLabel(text: Self.effortName(current), icon: "dial.medium")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(provider == .codex ? "\(Self.effortName(current)): reasoning effort for this session. Auto is the model's own default." : "\(Self.effortName(current)): thinking effort for this session (/effort)")
+    /// How far an agent that is starting has come.
+    enum Start: Equatable { case waiting, ready, asks, failed(String) }
+
+    /// Read off the session's state and the last lines of its screen. `starting` is omux still
+    /// bringing the agent up, before its command is typed.
+    static func start(of rt: TabRuntime, screen: [String], starting: Bool) -> Start {
+        if rt.statusState == .error { return .failed(rt.statusDetail ?? "see the terminal") }
+        if rt.exited { return .waiting }
+        if Store.asksFirst(screen, provider: rt.provider ?? .claude) { return .asks }
+        if TranscriptPanel.takesInput(rt) { return .ready }
+        let prompt = rt.provider == .codex ? Store.showsCodexComposer(screen) : ClaudeScreen.showsPrompt(screen)
+        return !starting && prompt ? .ready : .waiting
     }
 
     /// Codex's permissions and plan mode, set on the running thread.
@@ -788,23 +788,25 @@ struct ComposeBox: View {
         }
     }
 
-    /// A notice that goes away by itself.
-    private func flash(_ text: String) {
-        notice = text
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
-            if notice == text { notice = nil }
-        }
-    }
+    private func flash(_ text: String) { PromptDelivery.shared.flash(text, tabID) }
 
     /// Remembered on the session, so it holds across restarts and is passed when the session starts.
+    /// "default" too: with nothing remembered, it would be the project's.
     private func pickModel(_ id: String) {
-        store.updateTab(tabID) { $0.model = id == "default" ? nil : id }
-        sendKeepingDraft("/model \(id)")
+        let before = store.tab(tabID)?.model
+        store.updateTab(tabID) { $0.model = id }
+        hooks.chose("/model")
+        change("/model", to: id, called: id == "default" ? "the default model" : id) { $0.model = before }
+    }
+
+    private func change(_ command: String, to value: String, called name: String, undo: @escaping (inout TabItem) -> Void) {
+        switching.set(.init(command: command, value: value, name: name, undo: undo), for: tabID, in: store)
     }
 
     private func pickEffort(_ level: String) {
-        store.updateTab(tabID) { $0.effort = level == "auto" ? nil : level }
+        let before = store.tab(tabID)?.effort
+        store.updateTab(tabID) { $0.effort = level == "auto" && provider == .codex ? nil : level }
+        hooks.chose("/effort")
         if provider == .codex {
             // A stopped session takes it when it starts.
             guard codex.settings[tabID] != nil else { flash("Used when Codex starts"); return }
@@ -813,26 +815,11 @@ struct ComposeBox: View {
             if let effort = level == "auto" ? project ?? codexModel?.defaultEffort : level { updateCodex(["effort": effort]) }
             return
         }
-        sendKeepingDraft("/effort \(level)")
-    }
-
-    /// What a chip sends, not the message being written: that stays in the box with its
-    /// attachments, and ↑ doesn't bring the chip's command back.
-    private func sendKeepingDraft(_ text: String) {
-        if isHQ && provider == .claude {
-            // An asynchronous settings command must never clear a user's draft.
-            store.hqDelivery.send(text, id: tabID, store: store, model: model) {}
+        guard store.runtime[tabID].map({ !$0.exited }) ?? false, !store.agentIsGone(tabID) else {
+            flash("Used when \(provider.label) starts")
             return
         }
-        let kept = (draft, attachments, additions)
-        send(text, false)
-        model.forget(text)
-        guard !kept.0.isEmpty || !kept.1.isEmpty || !kept.2.isEmpty else { return }
-        ComposeDrafts.text[tabID] = kept.0
-        ComposeDrafts.attachments[tabID] = kept.1.isEmpty ? nil : kept.1
-        for extra in kept.2 { shelf.add(extra, to: tabID) }
-        ComposeDrafts.version += 1
-        ComposeDrafts.save()
+        change("/effort", to: level, called: Self.effortName(level).lowercased()) { $0.effort = before }
     }
 
     /// "auto" → "Auto effort", "xhigh" → "X-high effort".
@@ -846,6 +833,7 @@ struct ComposeBox: View {
         case "accept edits": "Accept edits"
         case "plan": "Plan"
         case "auto": "Auto mode"
+        case "bypass": "Skip prompts"
         default: mode.prefix(1).uppercased() + mode.dropFirst()
         }
     }
@@ -855,6 +843,7 @@ struct ComposeBox: View {
         case "accept edits": "pencil"
         case "plan": "list.bullet"
         case "auto": "bolt.fill"
+        case "bypass": "shield.slash"
         default: "hand.raised"
         }
     }
@@ -863,41 +852,50 @@ struct ComposeBox: View {
 
     /// Prompts sent while the agent works wait here, on top of the box they were typed in,
     /// until it takes them.
+    ///
+    /// Always here while the agent runs, and never in the conversation: a message that changed
+    /// places with every state of its turn was on both, or on neither for a moment.
+    static func holdsQueue(_ runtime: TabRuntime) -> Bool { !runtime.exited }
+
     @ViewBuilder private func queueShelf(_ runtime: TabRuntime) -> some View {
-        let items = runtime.statusState == .working || runtime.statusState == .blocked ? model.blocks.filter(\.inQueue) : []
+        let items = Self.holdsQueue(runtime) ? model.blocks.filter(\.inQueue) : []
         if !items.isEmpty {
-            // Claude Code's queue can be changed while it works; Codex takes its own at the turn's end.
-            let editable = provider == .claude && runtime.statusState == .working
+            // Claude Code's queue can be changed while it works, and Gemini's is omux's own; Codex
+            // reads what it was sent on its own.
+            let gemini = provider == .gemini ? store.gemini[tabID] : nil
+            let editable = gemini != nil || (provider == .claude && runtime.statusState == .working)
             VStack(spacing: 1) {
                 HStack(spacing: 8) {
                     Text("Queued · \(items.count)")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text(provider == .claude ? "read after the running step, in order" : "sent when the turn ends")
+                    Text(queueNote(runtime))
                         .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if editable, items.contains(where: { $0.pending == .queued }) {
-                        Button("Send now") { onQueue("now", items[0].id) }
-                            .buttonStyle(PromptButtonStyle())
-                            .scaleEffect(0.88, anchor: .trailing)
-                            .help("Interrupt the turn and send the queue now (⌃X ⌃S)")
+                        Button("Send now") { _ = onQueue("now", items[0].id) }
+                            .buttonStyle(PromptButtonStyle(.secondary, .row))
+                            .help(gemini == nil ? "Interrupt the turn and send the queue now (⌃X ⌃S)" : "Interrupt the turn and send the queue now")
                     }
                 }
                 .padding(.leading, 8)
                 .padding(.trailing, 4)
                 .frame(height: 24)
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, block in
-                    QueueRow(number: index + 1, text: block.text, first: index == 0, last: index == items.count - 1,
+                    QueueRow(number: index + 1, text: block.text.isEmpty ? "Image" : block.text, first: index == 0, last: index == items.count - 1,
                              editable: editable && block.pending == .queued) { action in
                         if action == "edit" {
                             // Back into the box to be changed; sending it queues it again.
-                            onQueue("remove", block.id)
-                            draft = draft.isEmpty ? block.text : draft + "\n" + block.text
+                            // Its images come back with it, as paths the box turns into attachments.
+                            let text = gemini?.queued(block.id) ?? model.sentText(block.id) ?? block.text
+                            guard onQueue("remove", block.id) else { return }
+                            let words = SessionTranscript.ownWords(text)
+                            draft = draft.isEmpty ? words : draft + "\n" + words
                             focused = true
                         } else {
-                            onQueue(action, block.id)
+                            _ = onQueue(action, block.id)
                         }
                     }
                 }
@@ -905,6 +903,14 @@ struct ComposeBox: View {
             .padding(4)
             Hairline()
         }
+    }
+
+    /// When what waits is read.
+    private func queueNote(_ runtime: TabRuntime) -> String {
+        if notice == PromptDelivery.holding { return "goes out once you’ve answered" }
+        guard runtime.statusState == .working || runtime.statusState == .blocked else { return "on its way" }
+        let codex = CodexManager.shared
+        return provider == .claude || provider == .codex && codex.canSend(tabID) && !codex.holdsMessages(tabID) ? "read after the running step, in order" : "sent when the turn ends"
     }
 
     // MARK: Suggestions
@@ -916,9 +922,9 @@ struct ComposeBox: View {
         return ZStack {
             if !suggestions.isEmpty {
                 suggestionList
-                    .background(Persistence.workspaceEnabled ? WorkspaceStyle.raised : Color(nsColor: theme.background), in: shape)
+                    .background(WorkspaceStyle.raised, in: shape)
                     .clipShape(shape)
-                    .overlay(shape.strokeBorder(Persistence.workspaceEnabled ? WorkspaceStyle.stroke : Color.primary.opacity(0.15)).allowsHitTesting(false))
+                    .overlay(shape.strokeBorder(WorkspaceStyle.stroke).allowsHitTesting(false))
                     .shadow(color: .black.opacity(0.18), radius: 12, y: 3)
                     .transition(.opacity)
             }
@@ -937,7 +943,7 @@ struct ComposeBox: View {
                 }
                 .padding(.horizontal, 9)
                 .frame(height: 24)
-                .background(index == selected ? Color.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(index == selected ? Color.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle())
                 .onTapGesture { selected = index; _ = accept() }
             }
@@ -955,7 +961,7 @@ struct ComposeBox: View {
 
     /// Whether Return takes the suggestion: not when it is what was typed already, which is sent.
     static func completes(_ item: Suggestion, token: String) -> Bool {
-        item.id.hasPrefix("plan:") || item.insert != token
+        item.insert != token
     }
 
     private func refreshSuggestions() {
@@ -981,23 +987,12 @@ struct ComposeBox: View {
         } else {
             suggestions = []
         }
-        if workflowProject != nil {
-            if token.hasPrefix("@") {
-                let options = FlowAgent.allCases.map { "@" + $0.rawValue }
-                    .filter { $0.lowercased().hasPrefix(token.lowercased()) }
-                    .map { Suggestion(id: "plan:" + $0, title: $0, detail: "Add to workflow team", insert: $0) }
-                suggestions = Array((options + suggestions).prefix(8))
-            } else if draft == token, token.hasPrefix("/"), "/workflow".hasPrefix(token.lowercased()) {
-                suggestions.insert(Suggestion(id: "plan:workflow", title: "/workflow", detail: "Create a plan in Backlog", insert: ""), at: 0)
-            }
-        }
         selected = 0
     }
 
     private func accept() -> Bool {
         guard suggestions.indices.contains(selected) else { return false }
         let item = suggestions[selected]
-        if item.id.hasPrefix("plan:") { planning = true; templateID = nil }
         draft = String(draft.dropLast(token.count)) + item.insert + " "
         suggestions = []
         return true
@@ -1009,6 +1004,7 @@ struct ComposeBox: View {
         let index = (historyIndex ?? model.history.count) - 1
         guard index >= 0 else { return .handled }
         draft = model.history[index]
+        PastedText.remember(draft)
         DispatchQueue.main.async { historyIndex = index }
         return .handled
     }
@@ -1025,12 +1021,78 @@ struct ComposeBox: View {
     /// Escape closes the suggestions if any; otherwise it interrupts the agent, like the stop button.
     private func dismiss() -> KeyPress.Result {
         if !suggestions.isEmpty { suggestions = []; return .handled }
+        if GoBackDesk.shared.cancel(tabID) { return .handled }
         guard isAgent, store.runtime[tabID]?.statusState == .working else { return .ignored }
         store.interruptTurn(tabID)
         return .handled
     }
 
     private func submit() { submit(advance: false) }
+
+    /// The message as it is sent. Attached files go after the text as paths, the way a drop onto
+    /// the terminal lands.
+    static func message(_ draft: String, files: [String], context: [PromptContext]) -> String {
+        let quoted = files.map { $0.contains(" ") ? "\"\($0)\"" : $0 }
+        let text = quoted.isEmpty ? draft : (draft.trimmingCharacters(in: .whitespacesAndNewlines) + " " + quoted.joined(separator: " ")).trimmingCharacters(in: .whitespaces)
+        return PromptContext.message(text, with: context)
+    }
+
+    /// Has the agent work until the draft is true.
+    private func aim() {
+        let original = draft
+        let text = Self.message(original, files: attachments.map(\.path), context: additions).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let command = GoalLimit.command(text) else {
+            notice = text.isEmpty ? nil : "Keep the goal under \(GoalLimit.mostCharacters) characters and say what should be true at the end."
+            return
+        }
+        notice = nil
+        func taken() {
+            aiming = false
+            if draft == original { draft = "" }
+            ComposeDrafts.attachments[tabID] = nil
+            attachments = []
+            shelf.clear(tabID)
+        }
+        if provider == .claude {
+            guard send(command, false, true) else { return }
+            ClaudeHooks.shared.link(tabID).goal = .init(limit: goalRounds)
+            taken()
+            return
+        }
+        let budget = goalTokens > 0 ? goalTokens : nil
+        Task {
+            if !codex.canSend(tabID) {
+                notice = "Starting Codex…"
+                store.start(tabID)
+                for _ in 0..<120 where !codex.canSend(tabID) { try? await Task.sleep(for: .milliseconds(500)) }
+            }
+            do {
+                try await codex.setGoal(text, budget: budget, tabID: tabID)
+                notice = nil
+                taken()
+            } catch { notice = error.localizedDescription }
+        }
+    }
+
+    /// Gives the draft to Claude Code and Codex at once, each in a worktree of its own. The draft
+    /// stays until both have been started.
+    private func compare() {
+        let text = draft
+        let message = Self.message(text, files: attachments.map(\.path), context: additions)
+        guard !comparing, SessionToolRules.validPrompt(message) else { notice = "Write the task first, in plain words."; return }
+        comparing = true
+        notice = nil
+        Task {
+            let result = await store.compareAgents(message, from: tabID)
+            comparing = false
+            if let problem = result.problem { notice = problem }
+            guard result.started else { return }
+            if draft == text { draft = "" }
+            ComposeDrafts.attachments[tabID] = nil
+            attachments = []
+            shelf.clear(tabID)
+        }
+    }
 
     /// A Return shortcut can arrive before the editor finishes changing tabs.
     /// Space on a keyboard-focused Send button has no text view as responder.
@@ -1045,16 +1107,17 @@ struct ComposeBox: View {
     }
 
     private func submit(advance: Bool) {
-        guard !sendingHQ else { return }
-        guard Self.canSubmit(tabID: tabID, foreground: store.foregroundSessionID,
+        guard Self.canSubmit(tabID: tabID, foreground: store.selectedTabID,
                              editor: NSApp.keyWindow?.firstResponder as? PromptTextView,
                              event: NSApp.currentEvent) else { return }
         if waiting {
             if !empty { notice = Self.answerFirst }
             return
         }
+        // One behind the other: the files of the last message are still being copied.
+        guard !ComposeDrafts.copying.contains(tabID) else { return }
         // Handle settings before building a prompt from attachments or the selected context.
-        if Persistence.workspaceEnabled, isAgent, machine == nil, let section = AgentSection.command(draft) {
+        if isAgent, machine == nil, let section = AgentSection.command(draft) {
             draft = ""
             suggestions = []
             agentTools = section
@@ -1062,47 +1125,17 @@ struct ComposeBox: View {
         }
         if suggestions.indices.contains(selected), Self.completes(suggestions[selected], token: token), accept() { return }
         suggestions = []
-        if planning {
-            guard let group = workflowProject, templateID == nil || planTemplate != nil,
-                  var flow = WorkspacePlan.make(draft, in: group, template: planTemplate) else {
-                notice = "Check the project, workflow and task description."
-                return
-            }
-            let context = (additions.map(\.body) + attachments.map(\.path)).joined(separator: "\n\n")
-            if !context.isEmpty, !flow.steps.isEmpty {
-                flow.steps[0].attachment = context
-            }
-            // The original session draft stays intact. Planning neither sends nor queues a message.
-            store.presentPlan(flow)
-            return
-        }
+        if aiming { aim(); return }
         let draft = draft
         let context = additions
-        if !context.isEmpty, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-        func message(_ paths: [String]) -> String {
-            // Attached files go after the message as paths, the way a drop onto the terminal lands.
-            let quoted = paths.map { $0.contains(" ") ? "\"\($0)\"" : $0 }
-            let text = quoted.isEmpty ? draft : (draft.trimmingCharacters(in: .whitespacesAndNewlines) + " " + quoted.joined(separator: " ")).trimmingCharacters(in: .whitespaces)
-            return PromptContext.message(text, with: context)
-        }
+        if !context.isEmpty, wordless { return }
+        func message(_ paths: [String]) -> String { Self.message(draft, files: paths, context: context) }
         // An agent on another machine can't read a file on this one: what is attached is
         // copied there first, and it is the copy's path that goes into the prompt.
         if let machine, !attachments.isEmpty {
-            guard !uploading else { return }
-            uploading = true
-            let files = attachments
-            Task {
-                var paths: [String] = []
-                for file in files {
-                    guard let path = await RemoteMachines.upload(file, to: machine) else {
-                        uploading = false
-                        Notices.shared.post("Couldn't send \(file.lastPathComponent) to \(machine)", detail: "The message wasn't sent. Check the connection and try again.", isError: true)
-                        return
-                    }
-                    paths.append(path)
-                }
-                uploading = false
-                send(message(paths), advance)
+            copy(attachments, to: machine) { paths in send(message(paths), advance, true) } failed: {
+                ComposeDrafts.giveBack(draft, to: tabID)
+                for item in context { shelf.add(item, to: tabID) }
             }
             return
         }
@@ -1110,7 +1143,39 @@ struct ComposeBox: View {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // The panel clears the draft, attachments included, once the message went out; that
         // may be now, or once the agent is up or a dialog answered.
-        send(text, advance)
+        _ = send(text, advance, false)
+    }
+
+    /// The message leaves the box at once, as every other does, and comes back when a file
+    /// couldn't be copied or `send` turns it away.
+    private func copy(_ files: [URL], to machine: String, send: @escaping ([String]) -> Bool, failed: @escaping () -> Void) {
+        let id = tabID, delivery = PromptDelivery.shared
+        let copying = "Copying \(files.count == 1 ? files[0].lastPathComponent : "\(files.count) files") to \(machine)…"
+        func back() {
+            ComposeDrafts.attachments[id] = files + (ComposeDrafts.attachments[id] ?? []).filter { !files.contains($0) }
+            failed()
+        }
+        ComposeDrafts.copying.insert(id)
+        ComposeDrafts.text[id] = ""
+        ComposeDrafts.attachments[id] = nil
+        shelf.clear(id)
+        ComposeDrafts.version += 1
+        delivery.say(copying, id, lasts: true)
+        Task {
+            var paths: [String] = []
+            for file in files {
+                guard let path = await RemoteMachines.upload(file, to: machine) else { break }
+                paths.append(path)
+            }
+            ComposeDrafts.copying.remove(id)
+            if delivery.notice(id) == copying { delivery.say(nil, id) }
+            if paths.count == files.count {
+                if !send(paths) { back() }
+                return
+            }
+            back()
+            Notices.shared.post("Couldn't send \(files[paths.count].lastPathComponent) to \(machine)", detail: "The message is back in the box. Check the connection and try again.", isError: true)
+        }
     }
 
     private func saveSoon() {
@@ -1143,7 +1208,7 @@ struct ComposeBox: View {
                     }
                     .font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 8).frame(height: 24)
-                    .background(Palette.done.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                    .background(Palette.done.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
                     .help(String(item.body.prefix(400)))
                 }
                 ForEach(attachments, id: \.self) { url in
@@ -1167,7 +1232,7 @@ struct ComposeBox: View {
 
     /// ⌘V: files copied in Finder attach by path; an image with no text alongside attaches as
     /// a PNG. Text is left to the field. True when the paste was taken here.
-    private func pasteFromClipboard() -> Bool {
+    static func pasteFiles(_ add: @escaping @MainActor ([URL]) -> Void) -> Bool {
         let pasteboard = NSPasteboard.general
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             add(urls)
@@ -1180,14 +1245,14 @@ struct ComposeBox: View {
               let data = pasteboard.data(forType: type) else { return false }
         let kind = UTType(type.rawValue) ?? .image
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let url = try? Self.savePNG(data, type: kind) else { return }
+            guard let url = try? savePNG(data, type: kind) else { return }
             Task { @MainActor in add([url]) }
         }
         return true
     }
 
     /// Pasted or dropped items: files by their path, images saved as PNG off the main thread.
-    private func take(_ providers: [NSItemProvider]) {
+    static func take(_ providers: [NSItemProvider], add: @escaping @MainActor ([URL]) -> Void) {
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
@@ -1197,7 +1262,7 @@ struct ComposeBox: View {
                 }
             } else if let type = [UTType.png, UTType.tiff, UTType.image].first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
                 provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    guard let data, let url = try? Self.savePNG(data, type: type) else { return }
+                    guard let data, let url = try? savePNG(data, type: type) else { return }
                     Task { @MainActor in add([url]) }
                 }
             }
@@ -1240,7 +1305,7 @@ struct ComposeBox: View {
     private static let imagePath = try! NSRegularExpression(pattern: #"(?:"((?:/|~/)[^"\n]+\.(?:png|jpe?g|gif|webp|heic|tiff?))"|((?:/|~/)\S+\.(?:png|jpe?g|gif|webp|heic|tiff?)))"#, options: .caseInsensitive)
 
     /// Absolute paths to image files that exist, pulled out of the text: the rest, and the files.
-    private static func imagePaths(in text: String) -> (String, [URL])? {
+    static func imagePaths(in text: String) -> (String, [URL])? {
         guard mayNameImage(text) else { return nil }
         var out = text
         var urls: [URL] = []
@@ -1260,12 +1325,14 @@ struct ComposeBox: View {
     private func add(_ urls: [URL]) {
         PromptEditor.resizing { for url in urls where !attachments.contains(url) { attachments.append(url) } }
         ComposeDrafts.attachments[tabID] = attachments
+        saveSoon()
         focused = true
     }
 
     private func remove(_ url: URL) {
         PromptEditor.resizing { attachments.removeAll { $0 == url } }
         ComposeDrafts.attachments[tabID] = attachments.isEmpty ? nil : attachments
+        saveSoon()
     }
 
     // MARK: Mode
@@ -1307,6 +1374,7 @@ struct ComposeBox: View {
         modeRead.key = output
         guard let found = ClaudeScreen.permissionMode(store.screenLines(tabID, count: 10)) else { return nil }
         if mode != found { mode = found }
+        if found == "bypass" { store.update(tabID) { $0.skipsPrompts = true } }
         return found
     }
 }
@@ -1328,17 +1396,20 @@ struct CommandIndex {
         .init(name: "help", detail: "Commands and shortcuts"), .init(name: "init", detail: "Write a CLAUDE.md for the project"),
         .init(name: "memory", detail: "Edit memory files"), .init(name: "model", detail: "Choose the model"), .init(name: "effort", detail: "Thinking effort"),
         .init(name: "plan", detail: "Plan before editing"), .init(name: "review", detail: "Review a pull request"),
-        .init(name: "resume", detail: "Resume a conversation"), .init(name: "rewind", detail: "Go back to an earlier turn"),
+        .init(name: "resume", detail: "Resume a conversation"), .init(name: "rewind", detail: "Go back to an earlier message"),
         .init(name: "context", detail: "What's in the context window"), .init(name: "usage", detail: "Plan limits"),
         .init(name: "remote-control", detail: "Continue this session from claude.ai or your phone"),
         .init(name: "add-dir", detail: "Let the agent work in another folder too"), .init(name: "fast", detail: "Faster output, on or off"),
         .init(name: "code-review", detail: "Review the current changes for bugs"), .init(name: "security-review", detail: "Security review of the pending changes"),
-        .init(name: "simplify", detail: "Clean up the changed code"), .init(name: "pr-comments", detail: "Read a pull request's comments"),
+        .init(name: "simplify", detail: "Clean up the changed code"), .init(name: "diff", detail: "Changes in the working tree · opens in the terminal"),
+        .init(name: "goal", detail: "Keep working until a condition is met"), .init(name: "btw", detail: "Ask a side question · answered in the terminal"),
+        .init(name: "branch", detail: "Go on in a copy of the conversation"), .init(name: "rename", detail: "Rename the conversation"),
+        .init(name: "recap", detail: "One-line summary of the conversation"),
         .init(name: "loop", detail: "Repeat a prompt or command on an interval"), .init(name: "schedule", detail: "Scheduled cloud agents"),
         .init(name: "output-style", detail: "How replies are written · opens in the terminal"), .init(name: "export", detail: "Save the conversation · opens in the terminal"),
-        .init(name: "tasks", detail: "Background tasks · opens in the terminal"), .init(name: "todos", detail: "The agent's to-do list · opens in the terminal"),
+        .init(name: "tasks", detail: "Background tasks · opens in the terminal"),
         .init(name: "ide", detail: "Connect an editor · opens in the terminal"), .init(name: "statusline", detail: "Set up the status line"),
-        .init(name: "terminal-setup", detail: "Key bindings for the terminal"), .init(name: "vim", detail: "Vim keys in the prompt"),
+        .init(name: "terminal-setup", detail: "Key bindings for the terminal"),
         .init(name: "release-notes", detail: "What's new in Claude Code"), .init(name: "feedback", detail: "Send feedback to Anthropic"),
         .init(name: "upgrade", detail: "Change plan"), .init(name: "login", detail: "Sign in · opens in the terminal"), .init(name: "logout", detail: "Sign out"),
     ] + machines
@@ -1346,9 +1417,9 @@ struct CommandIndex {
         .init(name: "plugins", detail: "Installed plugins · overview here"), .init(name: "agents", detail: "Custom agents · overview here"),
         .init(name: "mcp", detail: "MCP servers · overview here"), .init(name: "skills", detail: "Skills · overview here"),
         .init(name: "hooks", detail: "Hooks · overview here"), .init(name: "permissions", detail: "Approvals and sandbox · overview here"),
-        .init(name: "model", detail: "Choose the model and reasoning"), .init(name: "approvals", detail: "Approval mode"), .init(name: "review", detail: "Review changes"),
+        .init(name: "model", detail: "Choose the model and reasoning"), .init(name: "review", detail: "Review changes"),
         .init(name: "new", detail: "Start a new thread"), .init(name: "init", detail: "Write an AGENTS.md"), .init(name: "compact", detail: "Summarize the thread"),
-        .init(name: "diff", detail: "Show the diff"), .init(name: "mention", detail: "Mention a file"), .init(name: "status", detail: "Session status"),
+        .init(name: "diff", detail: "Show the diff"), .init(name: "status", detail: "Session status"),
         .init(name: "quit", detail: "Exit Codex"),
     ] + machines
     /// omux's own, about the machines projects run on; they never reach the agent.
@@ -1364,9 +1435,6 @@ struct CommandIndex {
         if provider == .gemini {
             items = AgentSection.allCases.map { Command(name: $0 == .plugins ? "extensions" : $0.rawValue, detail: $0.label + " · Gemini") } + Self.machines
             return
-        }
-        if provider == .codex, let prompts = AgentConfig.codexOverview(for: "commands", project: project) {
-            list += prompts.rows.map { Command(name: String($0.name.dropFirst()), detail: $0.detail) }
         }
         guard provider == .claude else { items = list; return }
         let home = NSHomeDirectory()
@@ -1450,7 +1518,7 @@ final class FileIndex: @unchecked Sendable {
             // A folder on another machine is listed there, in one go.
             Task.detached { [self] in
                 let found = await RemoteMachines.files(on: host, in: root)
-                take(found, keepingWhatIsThereIfEmpty: true)
+                take(found)
             }
             return
         }
@@ -1476,9 +1544,9 @@ final class FileIndex: @unchecked Sendable {
 
     /// What a listing found. A listing from another machine that came back empty, as when it
     /// couldn't be reached, leaves what was known in place.
-    private func take(_ found: [String], keepingWhatIsThereIfEmpty keep: Bool) {
+    private func take(_ found: [String]) {
         lock.lock()
-        if !found.isEmpty || !keep || paths.isEmpty { paths = found }
+        if !found.isEmpty { paths = found }
         loadedAt = Date()
         loading = false
         lock.unlock()
@@ -1517,7 +1585,7 @@ final class FileIndex: @unchecked Sendable {
 }
 
 /// One attached file: a thumbnail or icon, its name, and an ✕ that shows on hover.
-private struct AttachmentChip: View {
+struct AttachmentChip: View {
     let url: URL
     let remove: () -> Void
     @State private var thumbnail: NSImage?
@@ -1532,20 +1600,20 @@ private struct AttachmentChip: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 28, height: 28)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
             } else {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                     .resizable()
                     .frame(width: 20, height: 20)
             }
             Text(url.lastPathComponent)
-                .font(.system(size: 11.5))
+                .font(.system(size: 12))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 160)
             Button(action: remove) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 9, weight: .bold))
                     .frame(width: 16, height: 16)
                     .background(.primary.opacity(0.1), in: Circle())
             }
@@ -1588,7 +1656,7 @@ private struct QueueRow: View {
         HStack(spacing: 8) {
             Text("\(number)")
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .frame(width: 14, alignment: .trailing)
             Text(text.replacingOccurrences(of: "\n", with: " "))
                 .font(.system(size: 12))
@@ -1597,22 +1665,29 @@ private struct QueueRow: View {
                 .truncationMode(.tail)
             Spacer(minLength: 4)
             if editable, hovering {
-                HStack(spacing: 0) {
-                    Button { act("up") } label: { Image(systemName: "arrow.up") }.disabled(first).help("Earlier")
-                    Button { act("down") } label: { Image(systemName: "arrow.down") }.disabled(last).help("Later")
-                    Button { act("edit") } label: { Image(systemName: "pencil") }.help("Take it back into the box to change it")
-                    Button { act("remove") } label: { Image(systemName: "xmark") }.help("Remove from the queue")
-                }
-                .buttonStyle(IconButtonStyle(size: 20))
-                .foregroundStyle(.secondary)
+                HStack(spacing: 0) { actions(icons: true) }
+                    .buttonStyle(IconButtonStyle(size: 20))
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.leading, 6)
         .padding(.trailing, 4)
         .frame(height: 26)
-        .background(.primary.opacity(hovering ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(.primary.opacity(hovering ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .help(text)
+        .contextMenu { if editable { actions(icons: false) } }
+        .accessibilityElement(children: .combine)
+        .accessibilityActions { if editable { actions(icons: false) } }
+    }
+
+    /// In the row under the pointer, in its menu and for VoiceOver.
+    private func actions(icons: Bool) -> some View {
+        ForEach([("up", "Earlier", "arrow.up"), ("down", "Later", "arrow.down"), ("edit", "Edit", "pencil"), ("remove", "Remove", "xmark")], id: \.0) { action, name, icon in
+            Button { act(action) } label: { if icons { Image(systemName: icon) } else { Text(name) } }
+                .disabled(action == "up" && first || action == "down" && last)
+                .help(name)
+        }
     }
 }

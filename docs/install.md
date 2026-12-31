@@ -18,7 +18,7 @@ You can also [download the signed disk image](https://github.com/onurozcan/omux/
 
 The package contains a shell installer with no npm dependencies or install hooks. Running it downloads the corresponding release ZIP from [GitHub](https://github.com/onurozcan/omux/releases), checks the SHA-256 digest, verifies the signed app and asks Gatekeeper to assess it. It installs into `/Applications` without requesting administrator privileges. Open omux from Applications when the command finishes.
 
-An existing copy stays in place. To update it, use **Help → Check for Updates** in omux. If you prefer another location, choose an existing writable folder with `npx @oozn/omux --destination "$HOME/Applications"`.
+An existing copy stays in place. To update it, use **omux → Check for Updates…** in the menu bar. If you prefer another location, choose an existing writable folder with `npx @oozn/omux --destination "$HOME/Applications"`.
 
 Run `npx @oozn/omux --help` to see the options. The app supplies its own `omux` command inside sessions. Install and sign in to your preferred agent CLIs separately.
 

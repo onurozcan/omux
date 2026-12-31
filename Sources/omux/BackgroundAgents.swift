@@ -66,6 +66,15 @@ enum BackgroundAgent: Identifiable, Equatable {
         switch self { case .claude: false; case .codex(let a): a.state == "errored"; case .gemini(let a): a.state == .failed }
     }
     var elapsed: String { if case .claude(let a) = self { return a.elapsedText }; return "" }
+    /// The workflow of Claude Code's that it works for.
+    var run: SubAgent.Run? { if case .claude(let a) = self { return a.run }; return nil }
+    /// The tooltip: all of what a row may cut short.
+    var about: String {
+        if case .claude(let a) = self { return "\(a.description)\n\(a.type) · \(a.activity ?? "starting")" }
+        return name + " · " + label
+    }
+    /// Steps to the right for one that another agent started.
+    var indent: Int { if case .claude(let a) = self { return min(a.depth, 3) - 1 }; return 0 }
 }
 
 /// Subscribe to child lists only. Token, quota and model updates shouldn't
@@ -119,14 +128,14 @@ struct GeminiAgentDetail: View {
         let agent = agents.gemini[model.tabID]?.first { $0.id == id }
         let row = model.blocks.reversed().lazy.flatMap(\.tools).first { $0.id == id }
         VStack(spacing: 0) {
-            HStack {
-                Text(agent?.name ?? "Gemini agent").lineLimit(1)
-                Text(agent?.state.rawValue ?? "Stopped").foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text(agent?.name ?? "Gemini agent").font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                Text(agent?.state.rawValue ?? "Stopped").font(.caption2).lineLimit(1)
                 Spacer()
                 Button { store.openGeminiAgent = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("Back to agents")
-            }.font(.caption).padding(10)
-            Divider()
+                    .named("Back to the agents")
+            }
+            .panelHeader()
             ScrollView {
                 Text(row?.output ?? row?.result ?? (agent?.finished == false
                      ? "Waiting for Gemini to return the result…" : "Gemini returned no separate result."))

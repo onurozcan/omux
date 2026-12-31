@@ -24,12 +24,18 @@ final class CodexApprovalDecisionTests: XCTestCase {
         XCTAssertFalse(request.needsTerminalOptions)
         let options = request.additional
         XCTAssertEqual(Set(options.map(\.id)).count, rules.count)
-        XCTAssertTrue(options.first?.title.contains("--format=%aN %s") == true)
-        XCTAssertTrue(options.last?.title.contains("example.org") == true)
+        XCTAssertEqual(options.map(\.title), ["Always allow commands starting with git log \"--format=%aN %s\"",
+                                              "Always allow connections to example.org", "Always block connections to example.org"])
         for (option, rule) in zip(options, rules) {
             let response = try XCTUnwrap(request.result(.other(option.id)))
             XCTAssertEqual(response as NSDictionary, ["decision": rule] as NSDictionary)
         }
+    }
+
+    /// One whole script for a login shell is not the start of anything.
+    func testARuleForAWholeScriptSaysSo() throws {
+        let request = try approval(["availableDecisions": [["acceptWithExecpolicyAmendment": ["execpolicy_amendment": ["/bin/zsh", "-lc", "npm test"]]]]])
+        XCTAssertEqual(request.additional.map(\.title), ["Always allow \"npm test\""])
     }
 
     func testCancelIsIndependentOfDeclineAndCannotGrant() throws {

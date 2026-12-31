@@ -35,7 +35,7 @@ final class OpenLinkTests: XCTestCase {
 
         let view = TermView(tabID: UUID())
         var previews: [String] = []
-        view.onEvent = { if case .openPath(let path) = $0 { previews.append(path) } }
+        view.onEvent = { if case .openPath(let path, let line) = $0 { previews.append(line > 0 ? "\(path) at \(line)" : path) } }
         for link in [script.path + ":3", script.path + ":3:1", app.path, "file://" + app.path,
                      // Other spellings of a file address, and what only the system could open.
                      "FILE://" + script.path, "file:" + script.path, "File:" + app.path,
@@ -44,7 +44,7 @@ final class OpenLinkTests: XCTestCase {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         XCTAssertEqual(opened, [])
-        XCTAssertEqual(previews, [script.path, script.path, script.path, script.path])
+        XCTAssertEqual(previews, [script.path + " at 3", script.path + " at 3", script.path, script.path])
         XCTAssertEqual(revealed.count, 3)
         view.requestOpenLink(source: view, link: "mailto:someone@example.com", params: [:])
         XCTAssertEqual(opened.map(\.absoluteString), ["mailto:someone@example.com"])

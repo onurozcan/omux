@@ -30,7 +30,7 @@ public enum Git {
             let answer = RemotePath.run(script, on: remote.host, deadline: timeout)
             return Result(status: answer.status, out: answer.text, err: answer.error)
         }
-        return exec("/usr/bin/git", args, in: dir, env: ["GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "PATH": loginPath], timeout: timeout)
+        return exec("/usr/bin/git", args, in: dir, env: ["GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "PATH": ShellPath.absolute], timeout: timeout)
     }
 
     /// Settings a repository could use to start a command at any git call: a file monitor, a
@@ -52,7 +52,7 @@ public enum Git {
             let answer = RemotePath.run(script, on: remote.host, deadline: timeout)
             return Result(status: answer.status, out: answer.text, err: answer.error)
         }
-        var env = ["GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "PATH": loginPath]
+        var env = ["GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "PATH": ShellPath.absolute]
         if contents {
             let listed = exec("/usr/bin/git", ["config", "--show-scope", "-z", "--get-regexp", filterKeys], in: dir, env: env, timeout: timeout)
             // 1 is "none set". Anything else leaves the filters unknown, so nothing is read.
@@ -107,15 +107,6 @@ public enum Git {
     /// repository's, and no look inside submodules, whose own filters would run.
     public static let plainDiff = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]
 
-    /// The login shell's PATH, looked up once. Opened from Finder, omux only has
-    /// /usr/bin:/bin, where hooks, signing and LFS filters can't find npx, gpg or git-lfs.
-    public static let loginPath: String = {
-        // A lookup that timed out may have stopped partway through a line; don't trust it.
-        let r = login(#"printf '\n%s' "$PATH""#, in: NSHomeDirectory(), timeout: lookupLimit)
-        let path = r.ok ? r.out.components(separatedBy: "\n").last ?? "" : ""
-        return path.contains("/") ? path : "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    }()
-
     /// Runs a command through the user's login shell, so PATH and credential helpers
     /// match their terminal (needed for push and anything that may call gh).
     @discardableResult
@@ -125,9 +116,6 @@ public enum Git {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         return exec(shell, ["-lc", command], in: dir, env: ["GIT_TERMINAL_PROMPT": "0"], timeout: timeout)
     }
-
-    /// For looking up where things are through the login shell: as long as ShellPath waits for it.
-    private static let lookupLimit: TimeInterval = 8
 
     /// For what the Changes panel and the sidebar read in the background: a stuck git leaves
     /// the numbers stale for a while instead of stopping their refreshes for good.
@@ -150,21 +138,25 @@ public enum Git {
 
     public static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
-    /// Where the login shell finds gh, looked up once so polling doesn't start a shell
-    /// each time. nil when gh isn't installed.
-    public static let ghPath: String? = {
-        let r = login("command -v gh", in: NSHomeDirectory(), timeout: lookupLimit)
-        let path = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return r.ok && path.hasPrefix("/") ? path : nil
-    }()
-
     /// Runs the GitHub CLI, or returns nil when it isn't installed.
     public static func gh(_ args: [String], in dir: String, timeout: TimeInterval? = nil) -> Result? {
-        guard let ghPath else { return nil }
-        return exec(ghPath, args, in: dir, env: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"], timeout: timeout)
+        guard let gh = ShellPath.find("gh") else { return nil }
+        return exec(gh, args, in: dir, env: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"], timeout: timeout)
     }
 
     // MARK: Repository facts
+
+    /// Whether a folder can be inside a checkout: a `.git` in it or above it. Asked every few
+    /// seconds of a folder that isn't, so it costs a look at a few paths and no git process.
+    public static func mayBeInRepository(_ dir: String) -> Bool {
+        if RemotePath.isRemote(dir) { return true }
+        var folder = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardizedFileURL
+        while true {
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) { return true }
+            guard folder.path != "/", folder.path != "" else { return false }
+            folder.deleteLastPathComponent()
+        }
+    }
 
     public static func topLevel(_ dir: String) -> String? {
         let r = read(["rev-parse", "--show-toplevel"], in: dir)
@@ -186,10 +178,6 @@ public enum Git {
     public static func branches(_ dir: String) -> [String] {
         read(["for-each-ref", "--format=%(refname:short)", "refs/heads"], in: dir).out
             .split(separator: "\n").map(String.init)
-    }
-
-    public static func hasUncommittedChanges(_ dir: String) -> Bool {
-        uncommittedFileCount(dir) > 0
     }
 
     /// Changed and new files, a new folder counting once. New files are listed even when

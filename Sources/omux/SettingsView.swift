@@ -6,7 +6,7 @@ struct SettingsView: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .general: "Workspace"
+            case .general: "General"
             case .appearance: "Appearance"
             case .text: "Chat & terminal"
             case .notifications: "Notifications"
@@ -46,9 +46,9 @@ struct SettingsView: View {
         func matches(_ query: String) -> Bool {
             let terms: String
             switch self {
-            case .general: terms = "general home preview wrap browser quit usage limits density compact rail session spacing folder path"
+            case .general: terms = "workspace preview wrap browser quit usage limits density compact rail session spacing folder path"
             case .appearance: terms = "dark light macos system colour color blind contrast palette"
-            case .text: terms = "transcript typography terminal editor mono plain code bubbles density width timestamps time"
+            case .text: terms = "transcript typography terminal editor mono plain chat cards layout code bubbles density width timestamps time"
             case .notifications: terms = "sound banner alerts done needs permission"
             case .sessions: terms = "auto resume launch history permissions bypass claude codex terminal play transcript cli integration start shell"
             case .mcp: terms = "server agent model context protocol transport stdio http bearer tools"
@@ -69,7 +69,7 @@ struct SettingsView: View {
 
     private var sections: [(String, [Pane])] {
         [("Preferences", [.general, .appearance, .text, .notifications]),
-         ("Agents", Persistence.workspaceEnabled ? [.sessions, .mcp, .machines] : [.sessions, .machines]),
+         ("Agents", [.sessions, .mcp, .machines]),
          ("Application", [.migration, .updates])]
     }
 
@@ -115,7 +115,7 @@ struct SettingsView: View {
                                             Text(item.title).lineLimit(1)
                                             Spacer()
                                         }
-                                        .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                                        .font(.system(size: 13, weight: active ? .semibold : .medium))
                                         .foregroundStyle(active ? WorkspaceStyle.accent : WorkspaceStyle.text)
                                         .padding(.horizontal, 9).frame(height: 32)
                                         .background(active ? WorkspaceStyle.accent.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -150,7 +150,7 @@ struct SettingsView: View {
                                         }
                                         Spacer()
                                         Image(systemName: "chevron.right").foregroundStyle(WorkspaceStyle.faint)
-                                    }.padding(14).workspacePanel(radius: 10).contentShape(Rectangle())
+                                    }.padding(14).workspacePanel(radius: 8).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             }
                         }.padding(20)
@@ -178,7 +178,7 @@ struct SettingsView: View {
 
     private func heading(_ title: String, _ subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.system(size: 21, weight: .semibold)).tracking(-0.4)
+            Text(title).font(.system(size: 22, weight: .semibold)).tracking(-0.4)
             Text(subtitle).font(.callout).foregroundStyle(WorkspaceStyle.muted)
         }
         .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 15)
@@ -192,7 +192,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettings()
         case .text: TextSettings()
         case .sessions: SessionSettings()
-        case .mcp: if Persistence.workspaceEnabled { SharedMCPSettings() } else { GeneralSettings() }
+        case .mcp: SharedMCPSettings()
         case .machines: MachinesSettings()
         case .notifications: NotificationSettings()
         case .migration: MigrationSettings()

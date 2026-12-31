@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The composer's message field: the system's text view, as tall as its text between `lines`
@@ -13,7 +14,6 @@ struct PromptEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     let placeholder: String
-    let fontSize: CGFloat
     let lines: ClosedRange<Int>
     /// A key the composer may take: true when it did, and the text view leaves it alone.
     let onKey: (Key) -> Bool
@@ -96,18 +96,35 @@ struct PromptEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PromptEditor
         weak var view: PromptTextView?
-        private var styled: CGFloat = 0
+        private var styled = false
         private let undo = UndoManager()
         private var syncedText = ""
-        /// The height the text takes, and the width it was worked out for.
-        private var measured: (width: CGFloat, height: CGFloat)?
+        /// The height the text takes, for each width it was worked out for. SwiftUI asks about a few
+        /// widths in every pass, the same ones again in the next: remembering only the last one laid
+        /// the text out from scratch each time the conversation moved on.
+        private var measured: [CGFloat: CGFloat] = [:]
         /// The height the field was last given.
         private var placed: CGFloat = 0
+        private var placedWidth: CGFloat = 0
         private var fitting = false
         private var reportingFocus = false
         private var applyingFocus = false
+        private var letters: AnyCancellable?
 
-        init(_ parent: PromptEditor) { self.parent = parent }
+        init(_ parent: PromptEditor) {
+            self.parent = parent
+            super.init()
+            letters = PromptShelf.shared.typed.sink { [weak self] id, letter in self?.type(letter, in: id) }
+        }
+
+        /// Goes on with a letter typed elsewhere, at the caret; more than one was never typed. The
+        /// keyboard comes along at once, for the next letter to follow it here; what was selected
+        /// stays, it was out of the user's mind.
+        private func type(_ letter: String, in id: UUID) {
+            guard letter.count == 1, let view, view.ownerID == id, view.window?.makeFirstResponder(view) == true else { return }
+            view.setSelectedRange(NSRange(location: NSMaxRange(view.selectedRange()), length: 0))
+            view.insertText(letter, replacementRange: view.selectedRange())
+        }
 
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
@@ -120,8 +137,8 @@ struct PromptEditor: NSViewRepresentable {
         }
 
         func update(_ editor: PromptEditor) {
-            let resize = parent.lines != editor.lines || styled != editor.fontSize
-            if resize { measured = nil }
+            let resize = parent.lines != editor.lines || !styled
+            if resize { measured = [:]; line = nil }
             guard let view else { return }
             let changedTab = view.ownerID != editor.tabID
             if changedTab {
@@ -145,7 +162,7 @@ struct PromptEditor: NSViewRepresentable {
                 syncedText = editor.text
                 view.breakUndoCoalescing()
                 view.string = syncedText
-                measured = nil
+                measured = [:]
                 undo.removeAllActions()
                 let caret = NSRange(location: view.textStorage?.length ?? 0, length: 0)
                 view.setSelectedRange(caret)
@@ -155,14 +172,19 @@ struct PromptEditor: NSViewRepresentable {
             } else if resize { fit() }
         }
 
-        var font: NSFont { .systemFont(ofSize: parent.fontSize) }
+        let font = NSFont.systemFont(ofSize: 14)
         var lineHeight: CGFloat {
-            (view?.layoutManager?.defaultLineHeight(for: font) ?? ceil(font.ascender - font.descender + font.leading)) + PromptEditor.lineSpacing
+            if let line { return line }
+            guard let layout = view?.layoutManager else { return ceil(font.ascender - font.descender + font.leading) + PromptEditor.lineSpacing }
+            let height = layout.defaultLineHeight(for: font) + PromptEditor.lineSpacing
+            line = height
+            return height
         }
+        private var line: CGFloat?
 
         func style() {
-            guard let view, styled != parent.fontSize else { return }
-            styled = parent.fontSize
+            guard let view, !styled else { return }
+            styled = true
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = PromptEditor.lineSpacing
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
@@ -180,8 +202,9 @@ struct PromptEditor: NSViewRepresentable {
         func height(at width: CGFloat) -> CGFloat {
             let line = lineHeight
             let low = line * CGFloat(parent.lines.lowerBound), cap = line * CGFloat(parent.lines.upperBound)
-            guard width.isFinite, width > 1 else { return measured?.height ?? low }
-            if let measured, abs(measured.width - width) < 0.5 { return measured.height }
+            guard width.isFinite, width > 1 else { return measured[placedWidth] ?? low }
+            let key = (width * 2).rounded() / 2
+            if let height = measured[key] { return height }
             var used: CGFloat = 0
             if let view, let layout = view.layoutManager, let container = view.textContainer {
                 if abs(container.size.width - width) < 0.5 {
@@ -194,13 +217,16 @@ struct PromptEditor: NSViewRepresentable {
                 }
             }
             let height = min(max(ceil(used), low), cap)
-            measured = (width, height)
+            // A window being resized asks for a new width at every step.
+            if measured.count > 16 { measured = [:] }
+            measured[key] = height
             return height
         }
 
         /// The height SwiftUI gives the field.
         func place(at width: CGFloat) -> CGFloat {
             placed = height(at: width)
+            if width.isFinite, width > 1 { placedWidth = (width * 2).rounded() / 2 }
             return placed
         }
 
@@ -270,7 +296,7 @@ struct PromptEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let view, (notification.object as? NSTextView) === view else { return }
-            measured = nil
+            measured = [:]
             guard let height = fitted, abs(height - placed) > 0.5 else { publishText(); return }
             PromptEditor.resizing {
                 publishText()
@@ -380,9 +406,18 @@ final class PromptTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        // The Escape that closed the search or the suggestions, held a little longer, must not go
+        // on to stop the agent.
+        if event.keyCode == 53, event.isARepeat { return }
         composing = hasMarkedText()
         defer { composing = false }
         if !handleReturn(event) { super.keyDown(with: event) }
+    }
+
+    /// Pasted or dropped.
+    override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if let text = board.string(forType: .string) { PastedText.remember(text) }
+        return super.readSelection(from: board, type: type)
     }
 
     override func unmarkText() {
@@ -423,7 +458,7 @@ final class PromptTextView: NSTextView {
         paragraph.lineSpacing = PromptEditor.lineSpacing
         paragraph.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? .systemFont(ofSize: 13), .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: paragraph,
+            .font: font ?? .systemFont(ofSize: 13), .foregroundColor: NSColor(WorkspaceStyle.faint), .paragraphStyle: paragraph,
         ]
         NSAttributedString(string: placeholder, attributes: attributes)
             .draw(with: NSRect(origin: textContainerOrigin, size: NSSize(width: bounds.width, height: bounds.height)),

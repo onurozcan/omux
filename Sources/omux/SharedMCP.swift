@@ -1,4 +1,5 @@
 import Foundation
+import OmuxCLIProtocol
 import OmuxCore
 import Combine
 
@@ -17,7 +18,7 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
     var agents: Set<SessionProvider> = []
     var projects: Set<UUID> = []
     var allProjects = false
-    // Only the bundled per-session coordinator gets these, never saved or
+    // Only omux's own bundled tool server gets these, never saved or
     // imported via SharedMCP.json, command arguments or Claude's launch file.
     var sessionEnvironment: [String: String]?
     private enum CodingKeys: String, CodingKey {
@@ -25,7 +26,12 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
     }
 
     static let providers: [SessionProvider] = [.claude, .codex, .gemini]
+    /// How the bundled command is started as the server of omux's own tools.
+    static let toolArguments = ["mcp", "session"]
+    var offersSessionTools: Bool { sessionEnvironment != nil && arguments == Self.toolArguments }
     var identifier: String { "omux-" + name }
+    /// All a session's list says about where it is.
+    var kind: String { transport == .http ? "HTTP" : "stdio" }
 
     private static func validTokenVariable(_ key: String) -> Bool {
         !key.hasPrefix("OMUX_") && key.range(of: #"^[A-Za-z_][A-Za-z0-9_]*\z"#, options: .regularExpression) != nil
@@ -71,7 +77,7 @@ struct SharedMCPServer: Codable, Identifiable, Equatable {
         if transport == .stdio {
             var value: [String: Any] = ["type": "stdio", "command": target, "args": arguments]
             // Claude inherits the tab environment into stdio children. Only our
-            // bundled coordinator should inherit the values for the CLI socket.
+            // bundled tool server should inherit the values for the CLI socket.
             if sessionEnvironment == nil {
                 value["env"] = ["OMUX_TOKEN": "", "OMUX_SOCKET": "", "OMUX_TAB_ID": ""]
             }
@@ -172,6 +178,8 @@ final class SharedMCP: ObservableObject {
     private(set) var drafts: [SharedMCPServer]?
     @Published private(set) var servers: [SharedMCPServer] = []
     @Published private(set) var issue: String?
+    /// What each session of Claude Code got when it started, by name.
+    private(set) var given: [UUID: Set<String>] = [:]
 
     init(directory: URL, legacyDirectory: URL? = nil, key: SettingsSigningKey = .keychain) {
         self.directory = directory
@@ -240,7 +248,11 @@ final class SharedMCP: ObservableObject {
         try persist(updated.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
     }
 
-    func remove(_ id: UUID) throws { try persist(servers.filter { $0.id != id }) }
+    func remove(_ id: UUID) throws {
+        let gone = servers.first { $0.id == id }
+        try persist(servers.filter { $0.id != id })
+        gone.map(AgentDesk.unregister)
+    }
 
     private func persist(_ updated: [SharedMCPServer]) throws {
         if let issue { throw SharedMCPError(issue) }
@@ -273,11 +285,22 @@ final class SharedMCP: ObservableObject {
     /// scrollback. Never edit the provider's own settings or project files.
     func claudeArgument(tab: UUID, group: TabGroup, servers: [SharedMCPServer]? = nil) throws -> String? {
         let entries = servers ?? granted(to: .claude, in: group)
+        given[tab] = Set(entries.map(\.identifier))
         guard !entries.isEmpty else { clearLaunchFile(tab); return nil }
         let servers = Dictionary(uniqueKeysWithValues: entries.map { ($0.identifier, $0.claude) })
         let url = path(tab)
         try PrivateSettingsFile(url: url).write { try JSONSerialization.data(withJSONObject: ["mcpServers": servers]) }
-        return "--mcp-config " + Git.quote(url.path)
+        // The tools that only look, or only change what omux shows, run without a question. The
+        // form with "=" takes one value, so nothing after it is read as another tool.
+        let free = entries.filter(\.offersSessionTools).flatMap { server in
+            SessionTool.allCases.filter(\.runsFreely).map { "mcp__\(server.identifier)__\($0.rawValue)" }
+        }
+        return "--mcp-config " + Git.quote(url.path) + (free.isEmpty ? "" : " --allowedTools=" + Git.quote(free.joined(separator: ",")))
+    }
+
+    /// Shared after the session had started: it gets the server when it starts again.
+    func isLate(_ server: String, in tab: UUID) -> Bool {
+        servers.contains { $0.identifier == server } && given[tab]?.contains(server) == false
     }
 
     func clearLaunchFile(_ tab: UUID) { try? PrivateSettingsFile(url: path(tab)).remove() }

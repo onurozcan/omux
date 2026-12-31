@@ -40,6 +40,8 @@ struct TabItem: Identifiable, Codable, Hashable {
     var color: TabColor = .none
     /// Stable Claude Code session id so the conversation resumes across relaunches.
     var claudeSessionID = UUID()
+    /// Where the session's Claude Code keeps its files, when that isn't ~/.claude (see `ClaudePaths`).
+    var claudeConfig: String?
     /// Assigned by Codex, never guessed from the working directory or latest chat.
     var codexThreadID: String?
     /// The CLI assigns this ID when a Gemini conversation begins.
@@ -51,6 +53,8 @@ struct TabItem: Identifiable, Codable, Hashable {
     /// Model and effort chosen for this session from the compose box; applied when it starts.
     var model: String?
     var effort: String?
+    /// Shared by the sessions that were given the same task to compare what they make of it.
+    var comparison: UUID?
 
     init(name: String, directory: String? = nil, command: String? = nil, worktree: Worktree? = nil) {
         self.name = name
@@ -71,18 +75,20 @@ struct TabItem: Identifiable, Codable, Hashable {
         provider = try? c.decodeIfPresent(SessionProvider.self, forKey: .provider)
         color = (try? c.decodeIfPresent(TabColor.self, forKey: .color)) ?? .none
         claudeSessionID = try c.decodeIfPresent(UUID.self, forKey: .claudeSessionID) ?? UUID()
+        claudeConfig = try c.decodeIfPresent(String.self, forKey: .claudeConfig)
         codexThreadID = try c.decodeIfPresent(String.self, forKey: .codexThreadID)
         geminiSessionID = try? c.decodeIfPresent(UUID.self, forKey: .geminiSessionID)
         worktree = try c.decodeIfPresent(Worktree.self, forKey: .worktree)
         autoName = try c.decodeIfPresent(Bool.self, forKey: .autoName) ?? Self.isDefaultName(name)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
+        comparison = try? c.decodeIfPresent(UUID.self, forKey: .comparison)
     }
 
-    /// A name omux made up, such as "Session 3", as opposed to one the user chose.
+    /// A name omux made up, such as "Session 3" or "Shell", as opposed to one the user chose.
     static func isDefaultName(_ name: String) -> Bool {
-        guard name.hasPrefix("Session") else { return false }
-        let number = name.dropFirst("Session".count)
+        guard let base = ["Session", "Shell"].first(where: name.hasPrefix) else { return false }
+        let number = name.dropFirst(base.count)
         return number.isEmpty || (number.first == " " && number.count > 1
             && number.dropFirst().allSatisfy { $0.isASCII && $0.isNumber })
     }
@@ -108,6 +114,12 @@ struct TabItem: Identifiable, Codable, Hashable {
         let raw = command ?? group.command ?? ""
         return !raw.contains("--dangerously-skip-permissions") && !raw.contains("--permission-mode")
     }
+
+    /// The session's own model and effort, else the project's; nil where the agent's default applies.
+    func modelAndEffort(in group: TabGroup) -> (model: String?, effort: String?) {
+        let model = (model ?? group.model)?.trimmingCharacters(in: .whitespaces), effort = effort ?? group.effort
+        return (["", "default"].contains(model) ? nil : model, ["", "default", "auto"].contains(effort) ? nil : effort)
+    }
 }
 
 struct TabGroup: Identifiable, Codable, Hashable {
@@ -129,6 +141,8 @@ struct TabGroup: Identifiable, Codable, Hashable {
     var effort: String?
     /// Claude Code starts with --dangerously-skip-permissions: it never asks before a command or an edit.
     var skipPermissions = false
+    /// The project's agents get omux's own tools: its browser, notes, notifications and sessions.
+    var agentTools = false
     /// When something last happened in the project; projects quiet for days fold into the idle stack.
     var lastActive: Date?
     /// Put in the idle stack by hand; cleared when an agent works in the project again.
@@ -164,6 +178,7 @@ struct TabGroup: Identifiable, Codable, Hashable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         skipPermissions = try c.decodeIfPresent(Bool.self, forKey: .skipPermissions) ?? false
+        agentTools = (try? c.decodeIfPresent(Bool.self, forKey: .agentTools)) ?? false
         lastActive = try c.decodeIfPresent(Date.self, forKey: .lastActive)
         forcedIdle = try c.decodeIfPresent(Bool.self, forKey: .forcedIdle) ?? false
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
@@ -209,25 +224,32 @@ struct LenientList<Element: Decodable>: Decodable {
 
 struct Workspace: Codable {
     var groups: [TabGroup] = []
-    var headquarters: Headquarters?
     var selectedTabID: UUID?
+    /// The project on show with no session selected, as after its last one was closed.
+    var shownGroupID: UUID?
     /// Each project's panes, by project id, when it showed more than one session.
     var layouts: [String: PaneLayout] = [:]
 
-    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, layouts: [String: PaneLayout] = [:], headquarters: Headquarters? = nil) {
-        self.groups = groups; self.selectedTabID = selectedTabID; self.layouts = layouts
-        self.headquarters = headquarters
+    init(groups: [TabGroup] = [], selectedTabID: UUID? = nil, shownGroupID: UUID? = nil, layouts: [String: PaneLayout] = [:]) {
+        self.groups = groups; self.selectedTabID = selectedTabID; self.shownGroupID = shownGroupID; self.layouts = layouts
     }
 
-    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, layouts, layout, headquarters }
+    /// What a launch opens with: the session last selected, else the project that was on show
+    /// without one, else the first session there is.
+    var opening: (session: UUID?, project: UUID?) {
+        let sessions = groups.flatMap { $0.tabs.map(\.id) }
+        if let selectedTabID, sessions.contains(selectedTabID) { return (selectedTabID, nil) }
+        if let shownGroupID, groups.contains(where: { $0.id == shownGroupID }) { return (nil, shownGroupID) }
+        return (sessions.first, nil)
+    }
+
+    private enum CodingKeys: String, CodingKey { case groups, selectedTabID, shownGroupID, layouts, layout }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         groups = try c.decodeIfPresent(LenientList<TabGroup>.self, forKey: .groups)?.elements ?? []
-        if let hq = try? c.decode(Headquarters.self, forKey: .headquarters), hq.valid(in: groups) {
-            headquarters = hq
-        }
         selectedTabID = try? c.decodeIfPresent(UUID.self, forKey: .selectedTabID)
+        shownGroupID = try? c.decodeIfPresent(UUID.self, forKey: .shownGroupID)
         // Layouts a newer version wrote that can't be read are dropped, not the whole workspace.
         layouts = (try? c.decodeIfPresent([String: PaneLayout].self, forKey: .layouts)) ?? [:]
         // Before layouts were per project there was one; it belongs to its first session's project.
@@ -240,15 +262,15 @@ struct Workspace: Codable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(groups, forKey: .groups)
-        try c.encodeIfPresent(headquarters, forKey: .headquarters)
         try c.encodeIfPresent(selectedTabID, forKey: .selectedTabID)
+        try c.encodeIfPresent(shownGroupID, forKey: .shownGroupID)
         try c.encode(layouts, forKey: .layouts)
     }
 }
 
 extension TabRuntime {
     var statusColor: Color? {
-        switch statusState {
+        switch shownState {
         case .blocked: return Palette.needs
         case .working: return Palette.working
         case .done: return Palette.done
@@ -261,8 +283,15 @@ extension TabRuntime {
 enum Persistence {
     static let directory: URL = {
         // Development smoke tests can use disposable state without opening or
-        // replacing the user's real workspace.
-        if let path = ProcessInfo.processInfo.environment["OMUX_WORKSPACE_DIRECTORY"], !path.isEmpty {
+        // replacing the user's real workspace. Unit tests always do: a timer some of them
+        // start opens the shared store.
+        var path = ProcessInfo.processInfo.environment["OMUX_WORKSPACE_DIRECTORY"] ?? ""
+        #if DEBUG
+        if path.isEmpty, NSClassFromString("XCTestCase") != nil {
+            path = FileManager.default.temporaryDirectory.appendingPathComponent("omux-tests-\(getpid())").path
+        }
+        #endif
+        if !path.isEmpty {
             let dir = URL(fileURLWithPath: path, isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir
@@ -276,9 +305,6 @@ enum Persistence {
     /// Only the side-by-side app has a separate workspace and preferences.
     static let usesBetaProfile = Bundle.main.bundleIdentifier?.hasSuffix(".beta") == true
     static let profileDirectoryName = usesBetaProfile ? "omux-beta" : "omux"
-
-    /// Both app profiles use the workspace. Keep the previous layout available to diagnostic builds.
-    static let workspaceEnabled = Bundle.main.object(forInfoDictionaryKey: "OmuxWorkspaceEnabled") as? Bool ?? true
 
     static func workspaceURL(in dir: URL) -> URL { dir.appendingPathComponent("workspace.json") }
     static func backupURL(in dir: URL) -> URL { dir.appendingPathComponent("workspace.json.bak") }
@@ -305,7 +331,8 @@ enum Persistence {
             if workspace == nil || skipped.count > 0, let copy = keep(data, as: name, in: dir) {
                 loaded.kept.append(copy)
             }
-            if let workspace, !workspace.groups.isEmpty {
+            // Without projects when the last one was deleted, not when none of them could be read.
+            if let workspace, !workspace.groups.isEmpty || skipped.count == 0 {
                 loaded.workspace = workspace
                 return loaded
             }

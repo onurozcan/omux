@@ -3,7 +3,6 @@ import OmuxCore
 
 struct GeminiControls: View {
     @ObservedObject var session: GeminiSession
-    var canSwitch = true
     var modelTextWidth: CGFloat?
     let switchAgent: (SessionProvider) -> Void
     @State private var confirmFull = false
@@ -18,18 +17,16 @@ struct GeminiControls: View {
                     })).disabled(session.working || !session.ready || session.changing)
                 }
             }
-            if canSwitch {
-                Section("Switch agent") {
-                    Button("Claude Code") { switchAgent(.claude) }
-                    Button("Codex") { switchAgent(.codex) }
-                }.disabled(session.working)
-            }
+            Section("Switch agent") {
+                Button("Claude Code") { switchAgent(.claude) }
+                Button("Codex") { switchAgent(.codex) }
+            }.disabled(session.working)
         } label: {
             ChipLabel(text: "Gemini · " + (session.models.first { $0.id == session.model }?.name ?? session.model)
                 .replacingOccurrences(of: "gemini-", with: ""), icon: "sparkle", maxTextWidth: modelTextWidth)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help(canSwitch ? "Choose a Gemini model or switch agents" : "Choose a Gemini model")
+        .help("Choose a Gemini model or switch agents")
 
         if session.ready {
             Menu {
@@ -67,14 +64,15 @@ struct GeminiStatusCard: View {
             PermissionButtons(tabID: tabID, presentation: .expanded, pending: pending)
                 .id(approval.id)
         } else if let error = session.error {
-            Card(color: Palette.needs, title: "Gemini CLI", icon: "sparkle", subtitle: session.ready ? "Request failed" : "Connection needed") {
-                Text(error).textSelection(.enabled).font(.callout).lineLimit(4).help(error)
-                HStack {
-                    if !session.ready {
-                        Button("Retry") { Task { await session.connect() } }.buttonStyle(PromptButtonStyle(.primary))
-                    }
-                    Button("Open Gemini CLI") { store.openGeminiCLI(for: tabID) }.buttonStyle(PromptButtonStyle())
-                    Text("Sign in there, then return here.").font(.caption).foregroundStyle(.secondary)
+            Card(color: Palette.needs, title: session.ready ? "Gemini’s request failed" : "Gemini isn’t connected", icon: "sparkle") {
+                Text(error).font(.system(size: 12)).foregroundStyle(WorkspaceStyle.text).textSelection(.enabled).lineLimit(4).help(error)
+                if !session.ready {
+                    Text("If you are signed out, sign in with the Gemini CLI, then return here.").font(.system(size: 12)).foregroundStyle(WorkspaceStyle.muted)
+                }
+            } actions: {
+                Button("Open Gemini CLI") { store.openGeminiCLI(for: tabID) }.buttonStyle(PromptButtonStyle(.secondary, .card))
+                if !session.ready {
+                    Button("Retry") { Task { await session.connect() } }.buttonStyle(PromptButtonStyle(.primary, .card))
                 }
             }
         } else if session.connecting {

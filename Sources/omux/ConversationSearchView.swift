@@ -4,9 +4,12 @@ import OmuxCore
 struct ConversationJump: Identifiable {
     let id = UUID()
     let tab: UUID
-    let hit: ConversationMatch
+    var hit: ConversationMatch?
+    /// One of the user's messages, by its place in the conversation.
+    var message: Int?
 
     func block(in blocks: [ChatBlock]) -> Int? {
+        guard let hit else { return message.flatMap { blocks.indices.contains($0) ? $0 : nil } }
         let snippet = hit.before + hit.term + hit.after
         return blocks.last {
             $0.pending == nil && $0.kind == (hit.user ? .user : .assistant) && $0.text.contains(snippet)
@@ -59,7 +62,6 @@ extension Store {
             }
         }
         guard let id = selectedTabID else { return }
-        showStats = false
         composerSessions.insert(id)
         TerminalPeek.shared.hide(id)
         conversationJump = ConversationJump(tab: id, hit: hit)
@@ -112,7 +114,7 @@ struct ConversationSearchView: View {
             Divider()
             if progress.results.isEmpty {
                 VStack(spacing: 10) {
-                    Image(systemName: "text.bubble").font(.system(size: 27)).foregroundStyle(WorkspaceStyle.muted)
+                    Image(systemName: "text.bubble").font(.system(size: 22)).foregroundStyle(WorkspaceStyle.muted)
                     Text(term.isEmpty ? "Find a prompt or reply" : busy ? "Searching…" : "No matching conversations")
                         .font(.headline)
                     Text("Claude Code, Codex and Gemini · Local history and loaded sessions")
@@ -153,8 +155,8 @@ struct ConversationSearchView: View {
             }.font(.callout).foregroundStyle(WorkspaceStyle.muted).controlSize(.small)
                 .padding(.horizontal, 16).frame(height: 44)
         }
-        .frame(width: 640, height: 470).background(WorkspaceStyle.background)
-        .onAppear { focused = true }
+        .frame(width: 640, height: 470)
+        .takesKeyboard($focused)
         .task(id: term) { await search(term) }
     }
 
@@ -179,7 +181,7 @@ struct ConversationSearchView: View {
             (Text(before) + Text(hit.term).bold().foregroundColor(WorkspaceStyle.accent) + Text(after))
                 .foregroundStyle(WorkspaceStyle.text).lineLimit(selected ? 6 : 2)
         }.padding(11).background(selected ? WorkspaceStyle.accent.opacity(0.10) : .clear,
-                                in: RoundedRectangle(cornerRadius: 9))
+                                in: RoundedRectangle(cornerRadius: 8))
     }
 
     @MainActor private func search(_ query: String) async {

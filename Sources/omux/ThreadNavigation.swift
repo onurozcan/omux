@@ -6,85 +6,41 @@ enum ThreadOrder {
         if let current, sessions.contains(current) { available.insert(current) }
         return ([current].compactMap { $0 } + recent + sessions).filter { available.remove($0) != nil }
     }
-}
 
-enum InboxTarget: Hashable {
-    case task(flow: UUID, step: UUID)
-    case session(UUID)
+    /// The next session waiting for the user, round from `current`. nil when no other one waits.
+    static func waiting(after current: UUID?, sessions: [UUID], waits: (UUID) -> Bool) -> UUID? {
+        let start = current.flatMap(sessions.firstIndex).map { $0 + 1 } ?? 0
+        return (sessions[start...] + sessions[..<start]).first { $0 != current && waits($0) }
+    }
 
-    /// Match the Inbox's task-first order. Keep a resolved item as the cursor
-    /// so approving or dismissing it doesn't send navigation back to the top.
-    static func next(after current: Self?, flows: [Flow], sessions: [UUID], waiting: (UUID) -> Bool) -> Self? {
-        var order = [Self]()
-        for flow in flows {
-            for step in flow.steps {
-                let target = Self.task(flow: flow.id, step: step.id)
-                if step.phase.needsDecision || current == target { order.append(target) }
-            }
-        }
-        for id in sessions where current == .session(id) || waiting(id) { order.append(.session(id)) }
-        guard let current, let index = order.firstIndex(of: current) else { return order.first }
-        return order.count > 1 ? order[(index + 1) % order.count] : nil
+    /// The place one step on, round the end. With no session on show, as after closing a
+    /// project's last one, the first step goes to the first or the last place.
+    static func step(_ step: Int, from index: Int?, of count: Int) -> Int {
+        guard let index else { return step > 0 ? 0 : count - 1 }
+        return (index + step + count) % count
     }
 }
 
 extension Store {
-    var inboxTabs: [(tab: TabItem, group: TabGroup)] {
-        guard let hq = headquarters else { return allTabs }
-        return allTabs + [(hq.tab, hq.group)]
-    }
-
     var recentThreads: [UUID] {
         let layout = WorkspaceSettings.shared.layout
         return ThreadOrder.recent(current: selectedTabID, recent: layout.recent, sessions: allTabs.map(\.tab.id), archived: layout.archived)
     }
 
-    func openInboxTarget(_ target: InboxTarget) {
-        let hub = FlowHub.shared
-        switch target {
-        case .session(let id):
-            guard tab(id) != nil else { return }
-            showConversation(id)
-            showStats = false
-        case let .task(flow, step):
-            guard let item = hub.flows.first(where: { $0.id == flow }), item.step(step) != nil else { return }
-            guard let group = groups.first(where: { $0.id == item.project }) else {
-                hub.selected = flow
-                hub.selectedStep = step
-                hub.show()
-                return
-            }
-            browse(.board, in: group, flow: flow, step: step)
+    /// Whoever asks something comes first, then what has finished or failed and wasn't seen.
+    func nextWaitingSession(after id: UUID? = nil) {
+        let sessions = allTabs.map(\.tab.id), start = id ?? selectedTabID
+        guard let next = ThreadOrder.waiting(after: start, sessions: sessions, waits: { runtime[$0]?.needsDecision == true })
+                ?? ThreadOrder.waiting(after: start, sessions: sessions, waits: { runtime[$0]?.needsAttention == true }) else {
+            Notices.shared.post("No other session is waiting", detail: "You're caught up.", isError: false)
+            return
         }
-        if hub.isKeyWindow { AppDelegate.showMainWindow() }
-    }
-
-    func nextInboxItem(after origin: InboxTarget? = nil) {
-        let home = HomeState.shared, hub = FlowHub.shared
-        var current = origin
-        if current == nil {
-            if viewingHQ, let id = headquarters?.tab.id {
-                current = .session(id)
-            } else if hub.isKeyWindow, let flow = hub.selected, let step = hub.selectedStep {
-                current = .task(flow: flow, step: step)
-            } else if home.shown, let step = home.step, let group = workspaceGroup,
-                      let flow = hub.flows.first(where: { $0.project == group.id && $0.step(step) != nil }) {
-                current = .task(flow: flow.id, step: step)
-            } else if !home.shown, !showStats {
-                current = selectedTabID.map(InboxTarget.session)
-            }
-        }
-        if let next = InboxTarget.next(after: current, flows: hub.flows, sessions: inboxTabs.map(\.tab.id),
-                                        waiting: { runtime[$0]?.needsDecision == true }) {
-            openInboxTarget(next)
-        } else {
-            Notices.shared.post("No other Inbox items", detail: "You're caught up.", isError: false)
-        }
+        selectedTabID = next
     }
 
     func advanceAfterSending(from id: UUID) {
-        guard Persistence.workspaceEnabled, foregroundSessionID == id, !HomeState.shared.shown || viewingHQ else { return }
-        nextInboxItem(after: .session(id))
+        guard selectedTabID == id else { return }
+        nextWaitingSession(after: id)
     }
 }
 
@@ -113,11 +69,10 @@ final class ThreadNavigator: ObservableObject {
         guard event.keyCode == 48, flags == [.control] || flags == [.control, .shift] else { return false }
         if index == nil {
             order = store.recentThreads
-            guard order.count > 1 else { cancel(); return true }
             origin = store.selectedTabID
+            guard order.contains(where: { $0 != origin }) else { cancel(); return true }
         }
-        let step = flags.contains(.shift) ? -1 : 1
-        index = ((index ?? 0) + step + order.count) % order.count
+        index = ThreadOrder.step(flags.contains(.shift) ? -1 : 1, from: index ?? (origin == nil ? nil : 0), of: order.count)
         return true
     }
 
@@ -163,7 +118,7 @@ struct ThreadSwitcher: View {
                                 Image(systemName: "return").foregroundStyle(WorkspaceStyle.accent).opacity(i == index ? 1 : 0)
                             }
                             .padding(.horizontal, 10).frame(height: 37)
-                            .background(i == index ? WorkspaceStyle.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                            .background(i == index ? WorkspaceStyle.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                     Text("Tab to cycle  ·  Release Control to open  ·  Esc to cancel")

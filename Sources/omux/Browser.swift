@@ -4,7 +4,7 @@ import WebKit
 
 /// One session's embedded browser. The web view outlives tab switches, like terminals.
 @MainActor
-final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
+final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     let tabID: UUID
     let webView: WKWebView
     @Published var address = ""
@@ -24,10 +24,13 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         self.tabID = tabID
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        // A page opens another only on a click: it takes this one's place.
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         config.userContentController.add(WeakMessageHandler(self), name: "omuxPick")
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.isInspectable = true
         observations = [
@@ -51,6 +54,7 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         if !raw.contains("://") { raw = "http://" + raw }
         guard let url = URL(string: raw) else { error = "That isn't a valid address."; return }
         error = nil
+        silenced = nil
         address = raw
         webView.load(URLRequest(url: url))
     }
@@ -58,20 +62,115 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     /// Shows a local page; `folder` (the page's own, or the project's) is what it may read.
     func load(file url: URL, within folder: URL) {
         error = nil
+        silenced = nil
         address = url.absoluteString
         webView.loadFileURL(url, allowingReadAccessTo: folder)
     }
 
-    func reload() {
+    func reload(pastCache: Bool = false) {
+        silenced = nil
         if error != nil, let failedURL {
             load(failedURL.absoluteString)
-        } else if currentURL == nil { load(address) } else { webView.reload() }
+        } else if webView.url == nil {
+            // Nothing has come yet, as when the first page was stopped: WebKit has nothing to reload.
+            load(address)
+        } else if pastCache { webView.reloadFromOrigin() } else { webView.reload() }
+    }
+
+    /// Takes ⌘R, and ⇧⌘R past the cache, for the page that has the keyboard. The menu has the
+    /// same keys for the session, so this is called before it, from the app's key monitor.
+    static func handle(_ event: NSEvent, in sessions: some Sequence<BrowserSession>) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard event.charactersIgnoringModifiers?.lowercased() == "r", flags == .command || flags == [.command, .shift],
+              let focused = event.window?.firstResponder as? NSView,
+              let session = sessions.first(where: { focused.isDescendant(of: $0.webView) }) else { return false }
+        session.reload(pastCache: flags != .command)
+        return true
     }
 
     func close() {
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "omuxPick")
     }
+
+    // MARK: For the session's agent
+
+    private var collectsErrors = false
+    /// How many calls of the agent are reading the page: it waits for them, and nobody looks. A
+    /// dialog of the page that is still open would hold them up, so it is closed.
+    private var reading = 0 { didSet { if reading > 0 { closeDialog?() } } }
+
+    /// From the next load on, local pages keep the errors their scripts run into, for the agent
+    /// that works on them. Pages of the web are left as they are.
+    func collectErrors() {
+        guard !collectsErrors else { return }
+        collectsErrors = true
+        webView.configuration.userContentController.addUserScript(
+            WKUserScript(source: Self.errorScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    /// Waits for the page to load, at most 15 seconds, and a moment for its scripts to draw it.
+    func settle() async throws {
+        reading += 1
+        defer { reading -= 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        for _ in 0..<74 where webView.isLoading && error == nil { try await Task.sleep(for: .milliseconds(200)) }
+        try await Task.sleep(for: .milliseconds(600))
+    }
+
+    /// The page's title, visible text and script errors.
+    func contents(limit: Int) async -> [String: Any] {
+        reading += 1
+        defer { reading -= 1 }
+        let script = """
+        const text = document.body ? document.body.innerText : '';
+        const errors = Array.isArray(window.__omuxErrors) ? window.__omuxErrors : [];
+        return { title: String(document.title).slice(0, 300), text: text.slice(0, limit), truncated: text.length > limit,
+                 errors: errors.slice(-20).map((e) => String(e).slice(0, 500)) };
+        """
+        let value = try? await webView.callAsyncJavaScript(script, arguments: ["limit": limit], contentWorld: .page)
+        guard let page = value as? [String: Any] else { return ["title": webView.title ?? "", "text": "", "truncated": false] }
+        // The page wrote this: only what was asked for, and only as the kinds it should be.
+        return ["title": page["title"] as? String ?? "", "text": String((page["text"] as? String ?? "").prefix(limit)),
+                "truncated": page["truncated"] as? Bool ?? false,
+                "errors": (page["errors"] as? [Any] ?? []).prefix(20).compactMap { ($0 as? String).map { String($0.prefix(500)) } }]
+    }
+
+    /// The visible part of the page as a JPEG.
+    func picture() async -> Data? {
+        reading += 1
+        defer { reading -= 1 }
+        // A browser that was never on screen has no size yet.
+        if webView.bounds.width < 50 || webView.bounds.height < 50 {
+            webView.frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = NSNumber(value: min(1280, Double(webView.bounds.width)))
+        guard let image = try? await webView.takeSnapshot(configuration: config),
+              let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.75])
+    }
+
+    private static let errorScript = #"""
+    (function () {
+      const host = location.hostname;
+      if (location.protocol !== 'file:' && !['localhost', '127.0.0.1', '[::1]'].includes(host) && !host.endsWith('.localhost')) return;
+      const errors = [];
+      Object.defineProperty(window, '__omuxErrors', { value: errors });
+      const add = (text) => { errors.push(String(text).slice(0, 500)); if (errors.length > 50) errors.shift(); };
+      window.addEventListener('error', (e) => {
+        const from = e.target;
+        if (from && from !== window && (from.src || from.href)) add('Could not load ' + (from.src || from.href));
+        // WebKit keeps the details of a script in a file to itself.
+        else if (location.protocol === 'file:' && !e.filename) add('A script on this page failed. Serve the page from localhost to see why.');
+        else add((e.message || 'Error') + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : ''));
+      }, true);
+      window.addEventListener('unhandledrejection', (e) => add('Unhandled rejection: ' + (e.reason && e.reason.message || e.reason)));
+      const print = console.error;
+      console.error = function (...args) { add(args.map((a) => a && a.message || String(a)).join(' ')); return print.apply(this, args); };
+    })();
+    """#
 
     // MARK: Element picker
 
@@ -123,8 +222,8 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             guard let self else { return }
             var text = "The \(selector) element on \(page): HTML and computed styles in \(htmlURL.path)"
             if let imageURL { text += ", screenshot at \(imageURL.path)" }
-            Store.shared.sendText(text + ". ", to: self.tabID, submit: false)
-            self.notice = "Added \(selector) to the prompt"
+            let added = Store.shared.draft(text + ". ", to: self.tabID)
+            self.notice = added ? "Added \(selector) to the message" : "Start the session’s agent to add \(selector) to a message"
         }
         guard rect.width >= 1, rect.height >= 1 else { finish(nil); return }
         let config = WKSnapshotConfiguration()
@@ -146,14 +245,101 @@ final class BrowserSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        let message = error.localizedDescription
-        let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
-        DispatchQueue.main.async { self.error = message; self.failedURL = failed }
+        DispatchQueue.main.async {
+            self.failedURL = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
+            self.failed(error as NSError)
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        let message = error.localizedDescription
-        DispatchQueue.main.async { self.error = message }
+        DispatchQueue.main.async { self.failed(error as NSError) }
+    }
+
+    /// Opens an address outside omux.
+    var openOutside: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    private func failed(_ error: NSError) {
+        // Stopped, or another page asked for meanwhile: the page stays as far as it was loaded.
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return }
+        // A download, or a kind of file that isn't shown here.
+        if error.domain == "WebKitErrorDomain", error.code == 102, handOver(failedURL) { return }
+        self.error = error.localizedDescription
+    }
+
+    /// A link marked as a download is one before anything is asked for: no page fails to load.
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.cancel { _ in }
+        _ = handOver(navigationAction.request.url)
+    }
+
+    /// The default browser takes what can't be shown here, unless an agent came upon it.
+    private func handOver(_ url: URL?) -> Bool {
+        guard reading == 0, let url, ["http", "https"].contains(url.scheme) else { return false }
+        openOutside(url)
+        return true
+    }
+
+    // MARK: What a page asks for
+
+    /// The host whose dialogs the user has had enough of, until they load a page again.
+    private var silenced: String?
+    /// Closes the dialog that is open.
+    private var closeDialog: (() -> Void)?
+
+    /// There are no tabs here: a link for a new one opens in this one's place.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if ["http", "https", "file"].contains(action.request.url?.scheme) { webView.load(action.request) }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
+        guard let window = webView.window else { return completionHandler(nil) }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable () -> Void) {
+        ask(message, from: frame, buttons: ["OK"]) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
+        ask(message, from: frame, buttons: ["OK", "Cancel"], done: completionHandler)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
+        let field = NSTextField(string: defaultText ?? "")
+        field.frame.size = NSSize(width: 230, height: 22)
+        ask(prompt, from: frame, buttons: ["OK", "Cancel"], field: field) { completionHandler($0 ? field.stringValue : nil) }
+    }
+
+    /// Shows a page's dialog over the window. Without a window nobody would see it, and an agent
+    /// that reads the page would wait for it: both get the answer of a closed dialog.
+    private func ask(_ text: String, from frame: WKFrameInfo, buttons: [String], field: NSTextField? = nil,
+                     done: @escaping @MainActor (Bool) -> Void) {
+        let host = frame.securityOrigin.host
+        guard let window = webView.window, reading == 0, silenced != host else { return done(false) }
+        let alert = NSAlert()
+        alert.messageText = host.isEmpty ? "This page says" : "\(host) says"
+        alert.informativeText = String(text.prefix(2000))
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        // A page can ask without end, and the window waits for every answer.
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Don't show more from this page"
+        closeDialog = { window.endSheet(alert.window, returnCode: .cancel) }
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            self?.closeDialog = nil
+            if alert.suppressionButton?.state == .on { self?.silenced = host }
+            done(answer == .alertFirstButtonReturn)
+        }
     }
 
     /// Highlights the element under the pointer; a click posts its selector, HTML, the
@@ -256,16 +442,16 @@ struct BrowserPanel: View {
             HStack(spacing: 2) {
                 Button { session.webView.goBack() } label: { Image(systemName: "chevron.left") }
                     .disabled(!session.canGoBack)
-                    .help("Back")
+                    .named("Back")
                 Button { session.webView.goForward() } label: { Image(systemName: "chevron.right") }
                     .disabled(!session.canGoForward)
-                    .help("Forward")
+                    .named("Forward")
                 // The address, with what kind of page it is on the left and reload on the right.
                 HStack(spacing: 6) {
                     Image(systemName: addressIcon)
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
-                    TextField("Search or enter an address", text: $session.address)
+                    TextField("Enter an address", text: $session.address)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11))
                         .foregroundStyle(.primary)
@@ -276,7 +462,7 @@ struct BrowserPanel: View {
                     } label: { Image(systemName: session.isLoading ? "xmark" : "arrow.clockwise").font(.system(size: 10, weight: .medium)) }
                         .buttonStyle(.plain)
                         .disabled(session.currentURL == nil && !session.isLoading)
-                        .help(session.isLoading ? "Stop" : "Reload")
+                        .named(session.isLoading ? "Stop" : "Reload")
                 }
                 .fieldBox()
                 .padding(.horizontal, 4)
@@ -285,12 +471,12 @@ struct BrowserPanel: View {
                         .foregroundStyle(session.picking ? Color.accent : Color.secondary)
                 }
                 .disabled(session.currentURL == nil)
-                .help("Pick an element to send to this session")
+                .named("Pick an element to send to this session")
                 Button { if let url = session.currentURL { NSWorkspace.shared.open(url) } } label: {
                     Image(systemName: "arrow.up.forward.square")
                 }
                 .disabled(session.currentURL == nil)
-                .help("Open in default browser")
+                .named("Open in default browser")
             }
             .buttonStyle(IconButtonStyle(size: 24))
             .foregroundStyle(.secondary)
@@ -310,6 +496,7 @@ struct BrowserPanel: View {
 
             ZStack {
                 WebViewHost(webView: session.webView)
+                    .padding(.leading, RightPanel.gutter)
                     .opacity(session.currentURL == nil ? 0 : 1)
                 if let error = session.error {
                     message(title: "Couldn't load the page", detail: error, retry: true)
@@ -319,7 +506,7 @@ struct BrowserPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if Persistence.workspaceEnabled, let target = store.promptTarget, let url = session.currentURL,
+            if let target = store.promptTarget, let url = session.currentURL,
                ["http", "https"].contains(url.scheme ?? "") {
                 AddContextButton(target: target, title: "Add page link to prompt",
                                  context: PromptContext(id: url.absoluteString, label: url.host ?? "Page", body: url.absoluteString))
@@ -332,21 +519,26 @@ struct BrowserPanel: View {
                     Button { session.notice = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
+                        .accessibilityLabel("Dismiss")
                 }
                 .font(.caption)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                .background(Color(nsColor: theme.background))
+                .background(theme.surface)
             }
         }
-        .background(Color(nsColor: theme.background))
-        .onAppear { openMentionedServer() }
+        .background(theme.surface)
+        .onAppear { store.scanMentionedServers(); openMentionedServer() }
+        // Only while there is no page yet: afterwards nothing here asks for them.
+        .onReceive(Timer.publish(every: 4, on: .main, in: .common).autoconnect()) { _ in
+            if session.currentURL == nil { store.scanMentionedServers() }
+        }
         .onChange(of: store.mentionedURLs) { _, _ in openMentionedServer() }
     }
 
     /// A house for this Mac's own servers, a lock for https, a page for a file, a globe otherwise.
     private var addressIcon: String {
-        guard let url = session.currentURL else { return "magnifyingglass" }
+        guard let url = session.currentURL else { return "globe" }
         if url.isFileURL { return "doc" }
         if let host = url.host, host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".localhost") { return "house" }
         return url.scheme == "https" ? "lock.fill" : "globe"
@@ -373,7 +565,7 @@ struct BrowserPanel: View {
         EmptyState(icon: "exclamationmark.triangle", title: title, detail: detail) {
             if retry { Button("Try Again") { session.reload() }.controlSize(.small).padding(.top, 4) }
         }
-        .background(Color(nsColor: theme.background))
+        .background(theme.surface)
     }
 }
 

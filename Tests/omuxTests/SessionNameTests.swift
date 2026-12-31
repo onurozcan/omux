@@ -23,6 +23,20 @@ final class SessionNameTests: XCTestCase {
         XCTAssertTrue(TabItem(name: "Session").autoName)
         XCTAssertFalse(TabItem(name: "API work").autoName)
         XCTAssertFalse(TabItem(name: "Session 3 notes").autoName)
+        XCTAssertTrue(TabItem(name: "Shell").autoName)
+        XCTAssertTrue(TabItem(name: "Shell 2").autoName)
+        XCTAssertFalse(TabItem(name: "Shell scripts").autoName)
+    }
+
+    func testNewSessionsGetANameOfTheirOwn() {
+        var group = TabGroup(name: "Studio", tabs: [])
+        XCTAssertEqual(group.nextName(), "Session 1")
+        XCTAssertEqual(group.nextName(shell: true), "Shell")
+        group.tabs = [TabItem(name: "Fix login"), TabItem(name: "Session 3"), TabItem(name: "Shell")]
+        XCTAssertEqual(group.nextName(), "Session 4")
+        XCTAssertEqual(group.nextName(shell: true), "Shell 2")
+        group.tabs.remove(at: 0)
+        XCTAssertEqual(group.nextName(), "Session 4", "Session 3 is still there")
     }
 
     func testSavedWorkspacesDecodeAutoName() throws {

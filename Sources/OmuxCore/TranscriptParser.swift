@@ -35,8 +35,14 @@ public enum TranscriptParser {
         case thinking(String, Date?)
         case tool(ToolRow, Date?)
         case result(id: String, text: String, error: Bool, images: [String], Date?)
+        /// The agent a call started, or continued with a message.
+        case agent(call: String, id: String)
+        /// What changed in a file that a call wrote anew: the call itself holds all of it.
+        case rewrote(call: String, patch: String)
         case todos([Todo], Date?)
         case note(String)
+        /// What the agent had left running reported after its turn: it goes on by itself.
+        case woken(Date?)
         /// A slash command the user ran, and what it printed.
         case command(name: String, args: String)
         case commandOutput(String)
@@ -53,6 +59,22 @@ public enum TranscriptParser {
         case summary(String)
         /// Claude Code's remote-control status, with the link to continue elsewhere.
         case bridge(String)
+        /// Claude Code's goal was set, checked, paused or cleared.
+        case goal(SessionGoal.Mark)
+        /// The conversation was compacted, to this many tokens when the record says so.
+        case compacted(Int?)
+        /// Where the record of the events after this one stands: behind which other one ("" for none,
+        /// nil when it doesn't say), and which conversation it was copied from, as /branch does.
+        case record(id: String, parent: String?, copiedFrom: String?)
+    }
+
+    /// A record's events behind its place. Every record has one, also those that say nothing:
+    /// Claude Code's own notices are links in the chain too.
+    public static func placedEvents(of object: [String: Any]) -> [Event] {
+        guard let id = object["uuid"] as? String else { return events(of: object) }
+        // A subagent's records within the file are a chain of their own.
+        let parent = object["isSidechain"] as? Bool == true ? nil : object["parentUuid"].flatMap { $0 is NSNull ? "" : $0 as? String }
+        return [.record(id: id, parent: parent, copiedFrom: (object["forkedFrom"] as? [String: Any])?["sessionId"] as? String)] + events(of: object)
     }
 
     public static func date(of object: [String: Any]) -> Date? {
@@ -114,6 +136,15 @@ public enum TranscriptParser {
             }
             let time = date(of: object)
             if let items = message?["content"] as? [[String: Any]] {
+                let results = items.filter { $0["type"] as? String == "tool_result" }
+                if results.count == 1, let call = results[0]["tool_use_id"] as? String, let about = object["toolUseResult"] as? [String: Any] {
+                    if let id = (about["agentId"] ?? about["resumedAgentId"] ?? about["runId"] ?? (about["pin"] as? [String: Any])?["id"]) as? String {
+                        events.append(.agent(call: call, id: id))
+                    }
+                    if about["type"] as? String == "update", let patch = unified(about["structuredPatch"]) {
+                        events.append(.rewrote(call: call, patch: patch))
+                    }
+                }
                 var texts: [String] = []
                 var images: [String] = []
                 for item in items {
@@ -132,7 +163,7 @@ public enum TranscriptParser {
                 }
                 events.append(contentsOf: userEvents(texts.joined(separator: "\n"), images: images, time: time))
             } else if let text = message?["content"] as? String {
-                events.append(contentsOf: userEvents(text, images: [], time: time))
+                events.append(contentsOf: shellEvents(text, of: object) ?? userEvents(text, images: [], time: time))
             }
         case "assistant":
             let time = date(of: object)
@@ -153,7 +184,7 @@ public enum TranscriptParser {
                 case "text":
                     let text = cap((item["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
                     guard !text.isEmpty else { continue }
-                    if synthetic { if text.count <= 160 { events.append(.note(text)) } } else { events.append(.assistant(text, time, meta)) }
+                    events.append(synthetic ? .note(notice(text)) : .assistant(text, time, meta))
                 case "thinking":
                     let text = cap((item["thinking"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
                     if !text.isEmpty { events.append(.thinking(text, time)) }
@@ -165,29 +196,22 @@ public enum TranscriptParser {
                         events.append(.todos(todos.map { Todo(text: $0["content"] as? String ?? "", status: $0["status"] as? String ?? "pending") }, time))
                         continue
                     }
-                    let summary = Transcript.summary(name: name, input: input)
-                    let detail = summary.hasPrefix(name + " ") ? String(summary.dropFirst(name.count + 1)) : ""
-                    var row = ToolRow(id: id, name: name, detail: detail)
-                    (row.old, row.new) = edit(of: name, input: input)
-                    row.path = (input["file_path"] ?? input["notebook_path"] ?? input["path"]) as? String
-                    if name == "AskUserQuestion", let questions = input["questions"] as? [[String: Any]] {
-                        row.questions = questions.map { q in
-                            let options = (q["options"] as? [[String: Any]] ?? []).filter { $0["label"] is String }
-                            return Question(text: q["question"] as? String ?? "",
-                                            header: q["header"] as? String,
-                                            options: options.map { $0["label"] as? String ?? "" },
-                                            descriptions: options.map { $0["description"] as? String ?? "" },
-                                            multi: q["multiSelect"] as? Bool ?? false)
-                        }
-                    }
+                    let row = tool(id: id, name: name, input: input)
                     events.append(.tool(row, time))
                 default:
                     break
                 }
             }
+        case "attachment":
+            if let mark = (object["attachment"] as? [String: Any]).flatMap(SessionGoal.Mark.init(attachment:)) { events.append(.goal(mark)) }
         case "system":
             switch object["subtype"] as? String {
-            case "compact_boundary": events.append(.note("Context compacted"))
+            case "informational":
+                guard let text = object["content"] as? String else { break }
+                if text.hasPrefix("Goal paused") { events.append(.goal(.paused)) }
+                // After an error that won't go away by itself: the notice says which, and how to go on.
+                if text.hasPrefix("Goal cleared") { events += [.goal(.cleared), .note(notice(text))] }
+            case "compact_boundary": events.append(.compacted((object["compactMetadata"] as? [String: Any])?["postTokens"] as? Int))
             case "bridge_status": if let text = object["content"] as? String, !text.isEmpty { events.append(.bridge(text)) }
             // What a slash command printed, the way Claude Code 2.1 records it.
             case "local_command": if let text = object["content"] as? String, let out = element("local-command-stdout", in: text) { events.append(.commandOutput(out)) }
@@ -199,21 +223,39 @@ public enum TranscriptParser {
         return events
     }
 
+    /// A Claude Code tool call as a row: what it is about, the edit it makes, the questions it asks.
+    public static func tool(id: String, name: String, input: [String: Any]) -> ToolRow {
+        let summary = Transcript.summary(name: name, input: input)
+        var row = ToolRow(id: id, name: name, detail: summary.hasPrefix(name + " ") ? String(summary.dropFirst(name.count + 1)) : "")
+        (row.old, row.new) = edit(of: name, input: input)
+        if let command = input["command"] as? String, !command.isEmpty {
+            row.command = ToolWords.command(command)
+            row.title = ToolWords.title(input["description"] as? String)
+        }
+        row.path = (input["file_path"] ?? input["notebook_path"] ?? input["path"]) as? String
+        if name == "AskUserQuestion", let questions = input["questions"] as? [[String: Any]] {
+            row.questions = questions.map { q in
+                let options = (q["options"] as? [[String: Any]] ?? []).filter { $0["label"] is String }
+                return Question(text: q["question"] as? String ?? "",
+                                header: q["header"] as? String,
+                                options: options.map { $0["label"] as? String ?? "" },
+                                descriptions: options.map { $0["description"] as? String ?? "" },
+                                multi: q["multiSelect"] as? Bool ?? false)
+            }
+        }
+        return row
+    }
+
     /// A text block longer than this is cut; the terminal keeps the rest.
     /// Paths of images on this Mac in a prompt, as a pasted or attached image lands there: the
     /// text without them, and each as a small data URL for the bubble. Only absolute paths to
     /// files that exist count, so a file name in prose is left alone.
     public static func inlineImages(in text: String, thumbnails: Bool = true) -> (text: String, images: [String]) {
-        guard text.contains("/") else { return (text, []) }
-        let pattern = try! NSRegularExpression(pattern: #"(?:"((?:/|~/)[^"\n]+\.(?:png|jpe?g|gif|webp|heic|tiff?))"|((?:/|~/)\S+\.(?:png|jpe?g|gif|webp|heic|tiff?)))"#, options: .caseInsensitive)
         var out = text
         var images: [String] = []
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-            let quoted = Range(match.range(at: 1), in: text).map { String(text[$0]) }
-            guard let path = quoted ?? Range(match.range(at: 2), in: text).map({ String(text[$0]) }) else { continue }
-            let full = (path as NSString).expandingTildeInPath
-            guard FileManager.default.fileExists(atPath: full), let whole = Range(match.range, in: out) else { continue }
-            if thumbnails, let url = thumbnail(of: full) { images.insert(url, at: 0) }
+        for (path, range) in imagePaths(in: text).reversed() {
+            guard let whole = Range(range, in: out) else { continue }
+            if thumbnails, let url = thumbnail(of: path) { images.insert(url, at: 0) }
             out.removeSubrange(whole)
         }
         guard !images.isEmpty || out != text else { return (text, []) }
@@ -221,10 +263,35 @@ public enum TranscriptParser {
         return (cleaned, images)
     }
 
+    /// The image files a prompt names, in order and each once.
+    public static func imageFiles(in text: String) -> [String] {
+        var seen: Set<String> = []
+        return imagePaths(in: text).map(\.path).filter { seen.insert($0).inserted }
+    }
+
+    private static let imagePattern = try! NSRegularExpression(pattern: #"(?:"((?:/|~/)[^"\n]+\.(?:png|jpe?g|gif|webp|heic|tiff?))"|((?:/|~/)\S+\.(?:png|jpe?g|gif|webp|heic|tiff?)))"#, options: .caseInsensitive)
+
+    /// Where a prompt names an image file, quotes included, and the file. Unchecked for one on
+    /// another machine.
+    public static func imagePaths(in text: String, checked: Bool = true) -> [(path: String, range: NSRange)] {
+        guard text.contains("/") else { return [] }
+        return imagePattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            let quoted = Range(match.range(at: 1), in: text).map { String(text[$0]) }
+            guard let path = quoted ?? Range(match.range(at: 2), in: text).map({ String(text[$0]) }) else { return nil }
+            guard checked else { return (path, match.range) }
+            let full = (path as NSString).expandingTildeInPath
+            return FileManager.default.fileExists(atPath: full) ? (full, match.range) : nil
+        }
+    }
+
     /// A JPEG at most 900 px on its long side, as a data URL; nil for anything that isn't an image.
     public static func thumbnail(of path: String) -> String? {
+        (try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)).flatMap { thumbnail(of: $0) }
+    }
+
+    static func thumbnail(of picture: Data) -> String? {
         #if canImport(AppKit) && canImport(ImageIO)
-        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithData(picture as CFData, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 900,
                                         kCGImageSourceCreateThumbnailWithTransform: true]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
@@ -240,6 +307,21 @@ public enum TranscriptParser {
 
     public static func cap(_ text: String) -> String {
         text.count > 100_000 ? String(text.prefix(100_000)) + "\n…" : text
+    }
+
+    /// The passages Claude Code recorded of a change, as one diff.
+    static func unified(_ passages: Any?) -> String? {
+        let text = (passages as? [[String: Any]] ?? []).map { passage in
+            func at(_ start: String, _ count: String) -> String { "\(passage[start] as? Int ?? 0),\(passage[count] as? Int ?? 0)" }
+            let lines = (passage["lines"] as? [String] ?? []).filter { !$0.hasPrefix("\\") }
+            return (["@@ -\(at("oldStart", "oldLines")) +\(at("newStart", "newLines")) @@"] + lines).joined(separator: "\n")
+        }.joined(separator: "\n")
+        return text.isEmpty ? nil : cap(text)
+    }
+
+    /// Claude Code's own words, an error for the most part: whole, unless they run on and on.
+    private static func notice(_ text: String) -> String {
+        text.count > 600 ? String(text.prefix(600)) + "…" : text
     }
 
     /// What an edit replaced and wrote, capped so a huge file doesn't flood the page.
@@ -283,16 +365,38 @@ public enum TranscriptParser {
 
     /// What two forms of one prompt share, for telling that a record is a prompt's echo: the
     /// start of the text with its whitespace evened out. A record's text may be cut where it is
-    /// long, and spaced differently where an image path was taken out of it.
+    /// long, and spaced differently where an image path was taken out of it or a number stands for it.
+    /// Claude Code's queue names a "!command" without its "!".
     public static func matchKey(_ text: String) -> String {
-        String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(2000))
+        String(withoutImageMarks(text).drop { $0 == "!" || $0.isWhitespace }.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(2000))
+    }
+
+    /// Claude Code writes "[Image #2]" where a picture was put into a prompt.
+    private static func withoutImageMarks(_ text: String) -> String {
+        guard text.contains("[Image #") else { return text }
+        return text.replacingOccurrences(of: #" ?\[Image #\d+\]"#, with: "", options: .regularExpression)
+    }
+
+    /// A slash command, as "/compact", "/plugin:review" and "/apps/web:deploy" are, and not a
+    /// file's path at the start.
+    public static func isCommand(_ text: String) -> Bool {
+        guard text.hasPrefix("/") else { return false }
+        let word = text.dropFirst().prefix { !$0.isWhitespace }
+        guard word.contains("/") else { return true }
+        // A skill of one folder names it. A line's number after a file is no name.
+        guard let colon = word.lastIndex(of: ":") else { return false }
+        let name = word[word.index(after: colon)...]
+        return name.first?.isLetter == true && !name.contains("/") && !word[..<colon].contains(".")
     }
 
     public static func userEvents(_ raw: String, images: [String], time: Date?) -> [Event] {
         let text = typed(raw)
         guard !text.isEmpty || !images.isEmpty else { return [] }
         if let name = element("command-name", in: text) {
-            return [.command(name: name.hasPrefix("/") ? String(name.dropFirst()) : name, args: element("command-args", in: text) ?? "")]
+            let command = name.hasPrefix("/") ? String(name.dropFirst()) : name, args = element("command-args", in: text) ?? ""
+            // A goal starts a turn like a message does; the other commands only leave a note.
+            if command == "goal", SessionGoal.sets(args) { return [.user(cap("/goal " + args), images: [], time)] }
+            return [.command(name: command, args: args)]
         }
         if text.hasPrefix("[Request interrupted") { return [.note("Interrupted")] }
         // A record that is one XML element start to end was injected, not typed.
@@ -300,9 +404,7 @@ public enum TranscriptParser {
            case let tag = String(text[tagRange].dropFirst().dropLast()), text.hasSuffix("</\(tag)>") {
             switch tag {
             case "task-notification":
-                return [.note(element("summary", in: text) ?? "Background agent finished")]
-            case "bash-input":
-                return [.note("! " + (element("bash-input", in: text) ?? ""))]
+                return [.woken(time), .note(element("summary", in: text) ?? "Background agent finished")]
             case "local-command-stdout":
                 return [.commandOutput(element("local-command-stdout", in: text) ?? "")]
             default:
@@ -310,8 +412,22 @@ public enum TranscriptParser {
             }
         }
         if text.hasPrefix("<local-command") { return [] }
-        let inline = inlineImages(in: text)
+        let inline = inlineImages(in: images.isEmpty ? text : withoutImageMarks(text).trimmingCharacters(in: .whitespacesAndNewlines))
         return [.user(cap(inline.text), images: images + inline.images, time)]
+    }
+
+    /// A command the user ran with "!": one record says which, the next one what it printed. As a
+    /// message, that output stood in the user's own bubble, tags and all.
+    private static func shellEvents(_ text: String, of object: [String: Any]) -> [Event]? {
+        let time = date(of: object)
+        if text.hasPrefix("<bash-input>"), let command = element("bash-input", in: text) {
+            let row = tool(id: object["uuid"] as? String ?? "", name: "Bash", input: ["command": command])
+            return [.user(cap("!" + command), images: [], time), .tool(row, time)]
+        }
+        guard text.hasPrefix("<bash-stdout>") || text.hasPrefix("<bash-stderr>") else { return nil }
+        let printed = ["bash-stdout", "bash-stderr"].compactMap { element($0, in: text) }.filter { !$0.isEmpty }.joined(separator: "\n")
+            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&amp;", with: "&")
+        return [.result(id: object["parentUuid"] as? String ?? "", text: printed, error: false, images: [], time)]
     }
 
     public static func element(_ tag: String, in text: String) -> String? {

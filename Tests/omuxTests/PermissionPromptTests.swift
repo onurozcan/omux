@@ -19,6 +19,9 @@ final class PermissionPromptTests: XCTestCase {
         XCTAssertTrue(runtime("approve Write: /tmp/x.txt").awaitsPermission)
         XCTAssertTrue(runtime("approve Bash: ls -la").awaitsPermission)
         XCTAssertTrue(runtime("approve mcp__github__create_issue: x").awaitsPermission)
+        XCTAssertTrue(runtime("approve omux-tools - start_session (MCP)").awaitsPermission)
+        XCTAssertTrue(runtime("approve claude.ai Google Drive - search_files (MCP): report").awaitsPermission)
+        XCTAssertFalse(runtime("approve message from a - b (MCP)").awaitsPermission)
         XCTAssertTrue(runtime(nil).awaitsPermission)
         // Claude Code's generic label, used when it has no description for the call.
         XCTAssertTrue(runtime("permission prompt").awaitsPermission)

@@ -34,6 +34,15 @@ enum ProcessTree {
 
     static func hasChild(_ pid: pid_t) -> Bool { !children(of: pid).isEmpty }
 
+    /// The folder a process works in.
+    static func folder(of pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.stride)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.isEmpty ? nil : path
+    }
+
     /// Every process under `pid`: the shell's children, theirs, and so on.
     static func descendants(of pid: pid_t) -> [pid_t] {
         var found = children(of: pid)
@@ -128,14 +137,16 @@ struct ClaudeLook: Sendable {
     /// The session's shell, while it runs.
     let shell: pid_t?
     let project: URL?
+    /// Where it keeps its files, when that isn't ~/.claude.
+    let config: String?
 
     private var live: [String] { shell.map(ClaudeProcesses.shared.sessions(under:)) ?? [] }
 
     func transcript() -> URL? {
-        Store.claudeTranscriptURL(pinned: pinned, live: live, lookup: Store.claudeTranscriptURL)
+        Store.claudeTranscriptURL(pinned: pinned, live: live) { Store.claudeTranscriptURL($0, config: config) }
     }
 
     func conversation() -> (session: String, project: URL?) {
-        Store.claudeConversation(pinned: pinned, live: live, project: project, lookup: Store.claudeTranscriptURL)
+        Store.claudeConversation(pinned: pinned, live: live, project: project) { Store.claudeTranscriptURL($0, config: config) }
     }
 }

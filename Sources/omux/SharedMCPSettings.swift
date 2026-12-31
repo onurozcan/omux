@@ -19,7 +19,7 @@ struct SharedMCPSettings: View {
                         if let group = store.selectedGroup, !group.isRemote { server.projects = [group.id] }
                         edit = server
                     } label: { Label("Add server", systemImage: "plus") }
-                    .buttonStyle(WorkspaceButton(primary: true)).disabled(catalog.issue != nil)
+                    .buttonStyle(PromptButtonStyle(.primary, .card)).disabled(catalog.issue != nil)
                 }
                 if let error = error ?? catalog.issue { Text(error).foregroundStyle(WorkspaceStyle.red) }
                 if let drafts = catalog.drafts {
@@ -30,11 +30,11 @@ struct SharedMCPSettings: View {
                         }
                         Button(drafts.isEmpty ? "Start with an empty list" : "Restore disabled servers (\(drafts.count))") {
                             do { try catalog.recoverDisabled(); error = nil } catch { self.error = error.localizedDescription }
-                        }.buttonStyle(WorkspaceButton(primary: true))
+                        }.buttonStyle(PromptButtonStyle(.primary, .card))
                     }.padding(14).frame(maxWidth: .infinity, alignment: .leading).workspacePanel()
                 } else if catalog.servers.isEmpty && catalog.issue == nil {
                     VStack(spacing: 10) {
-                        Image(systemName: "server.rack").font(.system(size: 26)).foregroundStyle(WorkspaceStyle.accent)
+                        Image(systemName: "server.rack").font(.system(size: 22)).foregroundStyle(WorkspaceStyle.accent)
                         Text("One server, multiple agents").font(.headline)
                         Text("Connect an MCP server once. Choose which local projects and agents can use its tools.")
                             .foregroundStyle(WorkspaceStyle.muted).multilineTextAlignment(.center).frame(maxWidth: 315)
@@ -50,20 +50,20 @@ struct SharedMCPSettings: View {
                             let agents = SharedMCPServer.providers.filter(entry.agents.contains).map(\.label)
                             Text(agents.joined(separator: " · ")).lineLimit(1)
                             let projects = store.groups.filter { !$0.isRemote && entry.projects.contains($0.id) }.map(\.name)
-                            Text(entry.allProjects ? "All local projects except HQ" : projects.isEmpty ? "No matching projects" : projects.joined(separator: ", "))
+                            Text(entry.allProjects ? "All local projects" : projects.isEmpty ? "No matching projects" : projects.joined(separator: ", "))
                                 .lineLimit(2)
                         }.font(.callout)
                         Spacer()
                         if entry.needsReview == true {
                             Text("Disabled").foregroundStyle(.secondary)
-                            Button("Review") { edit = entry }.buttonStyle(WorkspaceButton())
+                            Button("Review") { edit = entry }.buttonStyle(PromptButtonStyle(.secondary, .card))
                         } else {
                             Toggle("Enabled", isOn: Binding(get: { entry.enabled }, set: { enabled in
                                 var updated = entry
                                 updated.enabled = enabled
                                 do { try catalog.save(updated); error = nil } catch { self.error = error.localizedDescription }
                             })).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                            Button("Edit") { edit = entry }.buttonStyle(WorkspaceButton())
+                            Button("Edit") { edit = entry }.buttonStyle(PromptButtonStyle(.secondary, .card))
                         }
                         Button { removing = entry } label: { Image(systemName: "trash") }
                             .buttonStyle(IconButtonStyle(size: 24)).help("Remove server")
@@ -143,7 +143,7 @@ private struct SharedMCPEditor: View {
                     }.toggleStyle(.checkbox)
                 }
                 Section("Local projects") {
-                    Toggle("All current and future local projects except HQ", isOn: $entry.allProjects)
+                    Toggle("All current and future local projects", isOn: $entry.allProjects)
                     if !entry.allProjects {
                         if projects.isEmpty { Text("Create a local project to grant individual access.").foregroundStyle(.secondary) }
                         ForEach(projects) { project in
@@ -174,7 +174,7 @@ private struct SharedMCPEditor: View {
                     do { try catalog.save(updated); dismiss() } catch { failure = error.localizedDescription }
                 }.disabled(issue != nil)
             }.padding(16)
-        }.frame(width: 535, height: 576).background(WorkspaceStyle.background)
+        }.frame(width: 535, height: 576).sheetSurface()
     }
 
     private func member<T: Hashable>(_ value: T, in set: Binding<Set<T>>) -> Binding<Bool> {

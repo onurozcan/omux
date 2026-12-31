@@ -2,25 +2,16 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
-/// Where the login shell finds a command, or nil. Looked up off the main thread.
-enum Tools {
-    static func path(of command: String) async -> String? {
-        await Task.detached {
-            let out = Git.login("command -v \(command)", in: NSHomeDirectory()).out.trimmingCharacters(in: .whitespacesAndNewlines)
-            return out.hasPrefix("/") ? out : nil
-        }.value
-    }
-}
-
 /// First-launch checks: the agents, notifications, usage limits, and a first project.
 /// Also under Help › Welcome to omux.
 struct WelcomeSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var usage = UsageMonitor()
+    @ObservedObject private var usage = UsageMonitor.shared
     @ObservedObject private var codex = CodexManager.shared
     @State private var claudePath: String??
     @State private var codexPath: String??
+    @State private var geminiPath: String??
     @State private var notifications: UNAuthorizationStatus?
     @State private var checkedUsage = false
 
@@ -28,7 +19,7 @@ struct WelcomeSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Welcome to omux").font(.title2.bold())
-                Text("A terminal for running many Claude Code and Codex sessions side by side. A few checks before you start.")
+                Text("Run many Claude Code, Codex and Gemini sessions side by side. A few checks before you start.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -51,13 +42,13 @@ struct WelcomeSheet: View {
             }
             .padding(14)
         }
-        .frame(width: 520, height: 600)
+        .frame(width: 520, height: 650)
         .task {
             UserDefaults.standard.set(true, forKey: Prefs.welcomed)
-            async let claude = Tools.path(of: "claude")
-            async let codex = Tools.path(of: "codex")
-            claudePath = .some(await claude)
-            codexPath = .some(await codex)
+            let found = await Task.detached { (claude: ShellPath.find("claude"), codex: ShellPath.find("codex"), gemini: ShellPath.find("gemini")) }.value
+            claudePath = .some(found.claude)
+            codexPath = .some(found.codex)
+            geminiPath = .some(found.gemini)
             notifications = await Notifier.shared.authorizationStatus()
         }
     }
@@ -73,14 +64,16 @@ struct WelcomeSheet: View {
 
     private var agents: some View {
         section("Agents", "terminal") {
-            toolRow("Claude Code", command: "claude", path: claudePath,
+            toolRow("Claude Code", path: claudePath,
                     missing: "Not found. Install it with `npm install -g @anthropic-ai/claude-code`, or see claude.com/claude-code. Plain shell sessions work without it.")
-            toolRow("Codex", command: "codex", path: codexPath,
+            toolRow("Codex", path: codexPath,
                     missing: "Not found. Optional: `npm install -g @openai/codex` to run Codex sessions too.")
+            toolRow("Gemini CLI", path: geminiPath,
+                    missing: "Not found. Optional: `npm install -g @google/gemini-cli` to run Gemini sessions too.")
         }
     }
 
-    private func toolRow(_ name: String, command: String, path: String??, missing: String) -> some View {
+    private func toolRow(_ name: String, path: String??, missing: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             switch path {
             case .none: ProgressView().controlSize(.small).frame(width: 16)
@@ -126,15 +119,16 @@ struct WelcomeSheet: View {
 
     private var usageSection: some View {
         section("Usage limits", "gauge") {
-            Text("The sidebar shows the selected agent's plan limits. Claude's need a Claude.ai plan login in Claude Code (run claude, then /login), and macOS asks once to allow reading that login from the Keychain: click Allow. Codex's come from its own login (codex login).")
+            Text("The sidebar shows the selected agent's plan limits. Claude's need a Claude.ai plan login in Claude Code (run claude, then /login). If macOS asks to allow reading that login from the Keychain, click Allow. Codex's come from its own login (codex login).")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button(checkedUsage ? "Check again" : "Check now") {
+            let known = checkedUsage || !usage.limits.isEmpty
+            Button(known ? "Check again" : "Check now") {
                 checkedUsage = true
                 usage.refresh()
                 if case .some(.some) = codexPath { Task { await codex.refreshUsage() } }
             }
             .controlSize(.small)
-            if checkedUsage {
+            if known {
                 usageRow("Claude", limits: usage.limits, error: usage.detail ?? usage.error)
                 if case .some(.some) = codexPath {
                     usageRow("Codex", limits: codex.limits, error: codex.usageError)
@@ -161,16 +155,17 @@ struct WelcomeSheet: View {
 
     private var projects: some View {
         section("First project", "folder") {
-            Text("A project is a folder with sessions under it. Open one now, or pick up a conversation Claude Code already has.")
+            Text("A project is a folder with sessions under it. Open one now, or go on with a conversation you had with an agent before.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button("Open a folder…") {
                     dismiss()
-                    DispatchQueue.main.async { store.openFolderPanel() }
+                    // Not on the main queue, which the open panel would hold up; see `NSAlert.answer`.
+                    RunLoop.main.perform { MainActor.assumeIsolated { store.openFolderPanel() } }
                 }
                 Button("Recent conversations…") {
                     dismiss()
-                    DispatchQueue.main.async { store.showRecentSessions = true }
+                    DispatchQueue.main.async { Sheets.shared.recentSessions = true }
                 }
             }
             .controlSize(.small)

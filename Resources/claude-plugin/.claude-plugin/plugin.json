@@ -1,0 +1,5 @@
+{
+  "name": "omux",
+  "version": "1.0.0",
+  "description": "Lets omux show and answer what Claude Code asks. Loaded only by sessions omux starts."
+}

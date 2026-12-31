@@ -248,9 +248,9 @@ final class PullRequestMonitor: ObservableObject {
 // MARK: - Failing checks
 
 extension Store {
-    /// Fetches the failed steps' logs of the pull request's failing checks and pastes them
-    /// into the session's prompt, so the agent can fix them without the user copying logs
-    /// from GitHub. Logs are untrusted, so the user reads them and submits the message.
+    /// Fetches the failed steps' logs of the pull request's failing checks and puts them where
+    /// the session's next message is written, so the agent can fix them without the user copying
+    /// logs from GitHub. Logs are untrusted, so the user reads them and submits the message.
     func sendFailingChecks(_ id: UUID) {
         guard let pr = PullRequestMonitor.shared.requests[id], let tab = tab(id), let dir = directory(of: tab),
               gitActivity[id] == nil else { return }
@@ -270,27 +270,21 @@ extension Store {
                 + sections.joined(separator: "\n\n")
             await MainActor.run {
                 self.gitActivity[id] = nil
-                self.paste(message, to: id, failure: "Couldn't send failing checks")
+                self.propose(message, to: id, failure: "Couldn't send failing checks")
             }
         }
     }
 
-    /// Pastes a request to resolve the pull request's conflicts with its base into the
-    /// session's prompt, for the user to send.
+    /// Writes a request to resolve the pull request's conflicts with its base, for the user to send.
     func sendConflicts(_ id: UUID) {
         guard let pr = PullRequestMonitor.shared.requests[id], pr.conflicts == true,
               let base = pr.base ?? tab(id)?.worktree?.base else { return }
-        paste(pr.conflictsPrompt(base: base), to: id, failure: "Couldn't ask to resolve conflicts")
+        propose(pr.conflictsPrompt(base: base), to: id, failure: "Couldn't ask to resolve conflicts")
     }
 
-    /// Pastes into the session's prompt without submitting it. Without bracketed paste,
-    /// a shell would run the message's lines as commands.
-    private func paste(_ message: String, to id: UUID, failure: String) {
-        guard acceptsBracketedPaste(id) else {
-            Self.showError(failure, "The session isn't at a prompt that can take a paste. Start its agent and try again.")
-            return
-        }
-        sendText(message, to: id, submit: false)
+    private func propose(_ message: String, to id: UUID, failure: String) {
+        if draft(message, to: id) { return }
+        Self.showError(failure, "The session isn't at a prompt that can take a paste. Start its agent and try again.")
     }
 }
 
@@ -510,9 +504,9 @@ struct PullRequestDetails: View {
 
     private func color(_ result: PullRequest.Result) -> Color {
         switch result {
-        case .passed: return .green
-        case .failed: return .red
-        case .pending: return .blue
+        case .passed: return Palette.done
+        case .failed: return Palette.error
+        case .pending: return Palette.working
         case .skipped: return .secondary
         }
     }

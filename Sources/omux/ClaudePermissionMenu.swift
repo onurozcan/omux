@@ -11,6 +11,8 @@ enum ClaudePermissionMenu {
         choices(in: lines).first { $0.id == id }?.key
     }
 
+    /// Never a highlighted rule such as "Always allow" for a one-time approval: an unfamiliar prompt is
+    /// left in the terminal for the user to review.
     static func once(_ lines: [String]) -> String? {
         if numbered(lines) != nil { return "1" }
         // Two unnumbered rows with the cursor on one of them. In auto mode "No" comes first and
@@ -26,11 +28,14 @@ enum ClaudePermissionMenu {
     }
 
     /// The keys listed under the choices, in whichever order: "Esc to cancel · Tab to amend"
-    /// became "tab to amend · esc to cancel" in Claude Code 2.1.358. Lowercased text.
+    /// became "tab to amend · esc to cancel" in Claude Code 2.1.358. A request too long for the
+    /// screen has "↑ 19 more lines" above them. "↓" would mean hidden choices. Under a background
+    /// agent's there is "ctrl+x ctrl+k twice to stop background agents" too. Lowercased text.
     private static func isFooter(_ text: String) -> Bool {
+        text.wholeMatch(of: #/↑ \d+ more lines?/#) != nil ||
         text.hasPrefix("esc to cancel") || text.hasPrefix("enter to select") || text.hasPrefix("╰─") ||
             text.split(separator: "·").allSatisfy {
-                $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/(?:esc|enter|tab|(?:shift|ctrl)\+[a-z]+) to [a-z ]+/#) != nil
+                $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/(?:esc|enter|tab|(?:shift|ctrl)\+[a-z]+)(?: ctrl\+[a-z]+)?(?: twice)? to [a-z ]+/#) != nil
             }
     }
 
@@ -74,6 +79,56 @@ enum ClaudePermissionMenu {
         return (titles, lines[start...].joined(separator: "\n"))
     }
 
+    /// The open request as text, to tell whether it is still the same one. Leaves out what redraws
+    /// by itself: the time left before Claude Code refuses it, and the conversation above it.
+    static func prompt(_ lines: [String]) -> String? {
+        words(lines)?.replacing(#/(automatically block this request in) [\d:]+/#) { $0.1 }
+    }
+
+    /// The time left until Claude Code refuses the request by itself: "1:52".
+    static func timeLeft(_ lines: [String]) -> String? {
+        words(lines)?.firstMatch(of: #/automatically block this request in ([\d:]+)/#).map { String($0.1) }
+    }
+
+    private static func words(_ lines: [String]) -> String? {
+        guard numbered(lines) != nil || once(lines) != nil else { return nil }
+        let top = lines.lastIndex { isRule($0, "─") }.map { $0 + 1 } ?? 0
+        return lines[top...].joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Why Claude Code asks, then the command, as far as they are on the screen. For requests
+    /// it reports as just "permission prompt". The pending tool could be another agent's.
+    static func request(_ lines: [String]) -> String? {
+        guard let (reason, command) = parts(lines), reason != nil || command != ["…"] else { return nil }
+        return ((reason.map { [$0] } ?? []) + command).joined(separator: "\n")
+    }
+
+    /// Why Claude Code asks before it runs a command.
+    static func reason(_ lines: [String]) -> String? { parts(lines)?.reason }
+
+    /// The command, as far as it is on the screen.
+    static func command(_ lines: [String]) -> [String]? { parts(lines)?.command }
+
+    private static func parts(_ lines: [String]) -> (reason: String?, command: [String])? {
+        guard prompt(lines) != nil, let end = lines.lastIndex(where: { isRule($0, "╌") }),
+              let question = lines[end...].firstIndex(where: { $0.hasPrefix(" Do you want to ") }) else { return nil }
+        func text(_ rows: ArraySlice<String>) -> [String] {
+            rows.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " │\t")) }.filter { !$0.isEmpty }
+        }
+        // Under a rule's or a hook's words stands where to change it: "/permissions to update rules".
+        let reason = text(lines[(end + 1) ..< question].prefix { !$0.hasPrefix(" ⚠ Claude Code will") })
+            .filter { $0.wholeMatch(of: #/\S+ to update (?:rules|hooks)/#) == nil }
+        let start = lines[..<end].lastIndex { isRule($0, "╌") }
+        // Without its first rule on the screen, the command began further up.
+        let command = (start == nil ? ["…"] : []) + text(lines[(start.map { $0 + 1 } ?? 0) ..< end])
+        return (reason.isEmpty ? nil : reason.joined(separator: " "), command)
+    }
+
+    /// A line across the dialog. Text inside it is always indented.
+    private static func isRule(_ line: String, _ character: Character) -> Bool {
+        line.count >= 20 && line.allSatisfy { $0 == character }
+    }
+
     private static func choices(in lines: [String]) -> [(id: String, title: String, key: String)] {
         guard let (titles, menu) = numbered(lines) else { return [] }
         return titles.enumerated().dropFirst().compactMap { index, title in
@@ -83,22 +138,5 @@ enum ClaudePermissionMenu {
             let key = String(index + 1)
             return (key + "\n" + menu, title, key)
         }
-    }
-}
-
-/// Claude Code's /mcp dialog as it reads on the screen, before and since 2.1.358.
-/// Matched closely: Escape is sent on it, and would stop an agent or refuse a request.
-enum ClaudeMCPDialog {
-    /// The list of servers.
-    static func listsServers(_ lines: [String]) -> Bool {
-        lines.contains {
-            let text = $0.trimmingCharacters(in: CharacterSet(charactersIn: " │\t"))
-            return text == "MCP servers" || text.hasPrefix("Manage MCP servers")
-        }
-    }
-
-    /// One server, with its options.
-    static func showsServer(_ lines: [String]) -> Bool {
-        lines.suffix(4).contains { $0.lowercased().firstMatch(of: #/\besc to (?:go )?back\b/#) != nil }
     }
 }

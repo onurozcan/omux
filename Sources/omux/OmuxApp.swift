@@ -20,7 +20,7 @@ struct OmuxApp: App {
                       systemIsDark: systemAppearance.isDark)
     }
 
-    init() { Prefs.importReleaseSettingsIfBeta() }
+    init() { Prefs.importReleaseSettingsIfBeta(); Prefs.moveToComfortableWidth() }
 
     var body: some Scene {
         Window(Persistence.usesBetaProfile ? "omux Beta" : "omux", id: "main") {
@@ -45,18 +45,19 @@ enum Prefs {
     static let showFolderPath = "showFolderPath"
     static let sidebarDensity = "sidebarDensity"
     static let sidebarLayout = "sidebarLayout"
+    /// omux in the menu bar, with what waits for you. On by default.
+    static let menuBar = "menuBar"
     static let usageInterval = "usageInterval"
     static let theme = "theme"
     static let followSystemAppearance = "followSystemAppearance"
     static let darkTheme = "darkTheme"
     static let lightTheme = "lightTheme"
     static let autoResume = "autoResume"
-    static let showFiles = "showFiles"
+    static let showFiles = "showFiles"  // saved by versions up to 0.13.3
     static let showSidebar = "showSidebar"
     static let filesByDate = "filesByDate"
     static let filesBrowserCollapsed = "filesBrowserCollapsed"
     static let previewWrapLines = "previewWrapLines"
-    static let panelTab = "panelTab"
     static let fontFamily = "fontFamily"
     static let fontSize = "fontSize"
     static let notifyNeedsYou = "notifyNeedsYou"
@@ -69,10 +70,10 @@ enum Prefs {
     static let welcomed = "welcomed"
     /// Sessions get the `omux` command line tool. On by default.
     static let cliEnabled = "cliEnabled"
+    /// The Claude Code last found installed, such as "2.1.358".
+    static let claudeVersion = "claudeVersion"
     /// Where a link clicked in a session opens: "omux" (its Browser panel, the default) or "system" (the default browser).
     static let openLinksIn = "openLinksIn"
-    /// The rail starts with Home: to-dos, sessions that need you, the week's figures. On by default.
-    static let homeEnabled = "homeEnabled"
     /// Which agent ▶ starts in a plain shell session: "claude" or "codex".
     static let playAgent = "playAgent"
     /// What ▶ does for an agent with no saved conversation: "fresh" or "continue" (the folder's latest).
@@ -92,10 +93,19 @@ enum Prefs {
     static let transcriptTimestamps = "transcriptTimestamps"
 
     static let all = [confirmQuit, showFolderPath, usageInterval, theme, followSystemAppearance, darkTheme, lightTheme,
-                      autoResume, showFiles, showSidebar, filesByDate,
-                      filesBrowserCollapsed, previewWrapLines, panelTab, fontFamily, fontSize,
-                      notifyNeedsYou, notifyDone, notifyPrograms, cliEnabled, openLinksIn, homeEnabled, playAgent, startWithoutHistory, bypassPermissions,
+                      menuBar, autoResume, showFiles, showSidebar, filesByDate,
+                      filesBrowserCollapsed, previewWrapLines, fontFamily, fontSize,
+                      notifyNeedsYou, notifyDone, notifyPrograms, cliEnabled, openLinksIn, playAgent, startWithoutHistory, bypassPermissions,
                       sessionView, accent, transcriptFont, transcriptSize, transcriptWidth, transcriptDensity, transcriptBubbles, transcriptTimestamps]
+
+    /// The chat used to fill the panel by default. Once, a width left at that moves to the
+    /// column that is the default now; chosen again in Settings, it stays.
+    static func moveToComfortableWidth(_ defaults: UserDefaults = .standard) {
+        let flag = "comfortableTranscriptWidth"
+        guard !defaults.bool(forKey: flag) else { return }
+        if defaults.string(forKey: transcriptWidth) == "full" { defaults.removeObject(forKey: transcriptWidth) }
+        defaults.set(true, forKey: flag)
+    }
 
     /// A beta build (./build.sh --beta) starts out with the release app's settings, such as
     /// the theme and font, instead of the defaults. Only on its first launch.
@@ -134,21 +144,31 @@ private struct WindowChrome: NSViewRepresentable {
 
     final class ChromeView: NSView {
         private var observers: [NSObjectProtocol] = []
+        /// The bar with the window's buttons, watched so they are back in place at once.
+        private weak var titleBar: NSView?
+        private static var placing = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
+            titleBar = nil
             guard let window else { return }
-            DispatchQueue.main.async { Self.configure(window) }
+            DispatchQueue.main.async { [weak self] in
+                Self.configure(window)
+                self?.holdTitleBar()
+            }
             // SwiftUI hides the buttons again whenever it updates the window, which happens at no
             // fixed moment (switching sessions, opening panels, resizing). didUpdate comes after every
             // event the window handles, and configure only writes what has changed, so it stays cheap.
             let refresh: [Notification.Name] = [NSWindow.didUpdateNotification, NSWindow.didBecomeKeyNotification,
                                                 NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification]
             for name in refresh {
-                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak window] _ in
-                    MainActor.assumeIsolated { Self.configure(window) }
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        Self.configure(window)
+                        self?.holdTitleBar()
+                    }
                 })
             }
             observers.append(NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak window] _ in
@@ -157,6 +177,47 @@ private struct WindowChrome: NSViewRepresentable {
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+        /// AppKit lays the title bar out again whenever the window's content changes. Corrected only
+        /// with the next event, the buttons jumped at every switch of a session.
+        private func holdTitleBar() {
+            guard let bar = window?.standardWindowButton(.closeButton)?.superview?.superview, bar !== titleBar else { return }
+            titleBar = bar
+            bar.postsFrameChangedNotifications = true
+            observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: bar, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard !Self.placing else { return }
+                    Self.placeButtons(self?.window)
+                    // The buttons follow the bar without a word of it. This view is laid out after
+                    // them, before anything is drawn.
+                    self?.needsLayout = true
+                }
+            })
+        }
+
+        override func layout() {
+            super.layout()
+            Self.placeButtons(window)
+        }
+
+        /// AppKit's own window buttons, with their menus, in the middle of the taller header. The bar
+        /// they sit in is made as tall as the header: a button outside its bar is drawn, but no click
+        /// reaches it.
+        private static func placeButtons(_ window: NSWindow?) {
+            guard !placing, let window, !window.styleMask.contains(.fullScreen), let frameView = window.contentView?.superview,
+                  let bar = window.standardWindowButton(.closeButton)?.superview?.superview, bar.superview === frameView else { return }
+            placing = true
+            defer { placing = false }
+            let height = WorkspaceStyle.headerHeight
+            let place = CGRect(x: 0, y: frameView.isFlipped ? 0 : frameView.bounds.height - height, width: frameView.bounds.width, height: height)
+            if bar.frame != place { bar.frame = place }
+            for button in Self.buttons.compactMap(window.standardWindowButton) {
+                let y = ((height - button.frame.height) / 2).rounded(.down)
+                if button.frame.minY != y { button.setFrameOrigin(CGPoint(x: button.frame.minX, y: y)) }
+            }
+        }
+
+        private static let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 
         static func configure(_ window: NSWindow?) {
             guard let window else { return }
@@ -168,17 +229,8 @@ private struct WindowChrome: NSViewRepresentable {
             // would pin it over the sessions.
             let fullScreen = window.styleMask.contains(.fullScreen)
             let frameView = window.contentView?.superview
-            // Keep AppKit's actual window buttons, including their menus and hit areas, centered in the taller header.
-            if Persistence.workspaceEnabled, !fullScreen, let frameView,
-               let close = window.standardWindowButton(.closeButton), let bar = close.superview?.superview,
-               bar.superview === frameView, bar.frame.height <= WorkspaceStyle.headerHeight {
-                let center = close.convert(close.bounds, to: frameView).midY
-                let top = frameView.isFlipped ? frameView.bounds.minY : frameView.bounds.maxY
-                let delta = top + (frameView.isFlipped ? 1 : -1) * (WorkspaceStyle.headerHeight / 2).rounded() - center
-                if abs(delta) >= 1 { bar.setFrameOrigin(CGPoint(x: bar.frame.minX, y: bar.frame.minY + delta)) }
-            }
-            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                guard let button = window.standardWindowButton(type) else { continue }
+            placeButtons(window)
+            for button in buttons.compactMap(window.standardWindowButton) {
                 if button.isHidden { button.isHidden = false }
                 if button.alphaValue < 1 { button.alphaValue = 1 }
                 guard !fullScreen else { continue }
@@ -210,40 +262,30 @@ struct ContentView: View {
     @AppStorage(Prefs.sidebarLayout) private var sidebarLayout = "rail"
     @AppStorage(Prefs.accent) private var accentChoice = "neutral"
     @AppStorage(Prefs.colorBlindPalette) private var colorBlindPalette = false
-    @AppStorage("panelWidth") private var legacyWidth = 250.0
     @AppStorage("railShowNames") private var projectNames = false
-    private var namedRail: Bool { Persistence.workspaceEnabled && sidebarLayout == "rail" && projectNames }
+    private var namedRail: Bool { sidebarLayout == "rail" && projectNames }
     @AppStorage(Prefs.sessionView) private var defaultSessionView = "terminal"
     @ObservedObject private var inspector = SessionInspector.shared
+    /// Without a session, it decides which project is `store.selectedGroup`.
     @ObservedObject private var rail = RailState.shared
-
-    private var inspectorProject: UUID? {
-        guard Persistence.workspaceEnabled else { return nil }
-        if let visible = store.visibleSelection { return visible.project }
-        return sidebarLayout == "rail" ? rail.shownGroup(in: store.groups, selected: store.selectedGroup)?.id : store.selectedGroup?.id
-    }
 
     /// Keep the preview local. Publishing each step to the inspector would redraw the
     /// conversation and save settings many times a second.
     @State private var panelDrag: PanelDrag?
 
     private var panelOwner: PanelDrag.Owner? {
-        // HQ has its own activity panel and never owns the session inspector.
-        guard panelShown else { return nil }
-        guard Persistence.workspaceEnabled else { return .legacy(store.selectedGroup?.id) }
         // Selection and the inspector's saved layout can change on different updates.
-        guard inspector.project == inspectorProject else { return nil }
-        return .project(inspector.project, expanded: inspector.expanded)
+        guard panelShown, inspector.project == store.selectedGroup?.id else { return nil }
+        return .init(project: inspector.project, expanded: inspector.expanded)
     }
 
     private var panelWidth: Double {
         if let panelDrag, panelDrag.owner == panelOwner { return panelDrag.width }
-        guard Persistence.workspaceEnabled else { return legacyWidth }
         return inspector.expanded ? PanelHandle.maxWidth : inspector.layout.width
     }
 
     private func endPanelDrag(_ drag: PanelDrag) {
-        drag.commit(ifCurrent: panelOwner, inspector: inspector) { legacyWidth = $0 }
+        drag.commit(ifCurrent: panelOwner, inspector: inspector)
     }
 
     /// Room for the right panel beside the session, and no more than the panel's own width.
@@ -253,11 +295,8 @@ struct ContentView: View {
     /// The same room without the cap, for the handle: read while dragging, so a resize of the
     /// window redraws nothing on its account.
     @State private var panelLimit = PanelLimit()
-    @ObservedObject private var home = HomeState.shared
-    /// The session list is closed and the projects are on a rail: the rail stays, by itself.
-    private var railAlone: Bool { !showSidebar && (Persistence.workspaceEnabled || sidebarLayout == "rail") }
-    private var railWidth: CGFloat { Persistence.workspaceEnabled ? WorkspaceStyle.railWidth : ProjectRail.width }
-    private var shellGap: CGFloat { Persistence.workspaceEnabled ? 0 : Glass.gap }
+    /// With the session list closed, the strip of projects stays at the window's edge by itself.
+    private var stripWidth: CGFloat { showSidebar ? 0 : WorkspaceStyle.railWidth }
 
     /// The sidebar closes like the right panel does, and stays closed across launches.
     private var columns: Binding<NavigationSplitViewVisibility> {
@@ -274,7 +313,7 @@ struct ContentView: View {
 
     // Leave space for all visible columns before allocating the inspector.
     private var splitAllowance: CGFloat {
-        guard Persistence.workspaceEnabled, let layout = store.shownLayout, !home.shown else { return 0 }
+        guard let layout = store.shownLayout else { return 0 }
         return max(0, CGFloat(layout.tracks(.horizontal)) * 285 + 16 - Self.sessionMinWidth)
     }
 
@@ -282,17 +321,14 @@ struct ContentView: View {
 
     /// The right panel is on screen: asked for, and the window has the room for it.
     private var panelShown: Bool {
-        guard panelFits, !home.shown, !store.showStats else { return false }
-        guard Persistence.workspaceEnabled else { return showFiles }
-        let own = store.selectedGroup?.sessionView
-        let candidates = store.shownLayout?.ids ?? [store.selectedTabID].compactMap { $0 }
-        let transcript = candidates.contains { store.composerSessions.contains($0) || store.usesGemini($0) || (own?.isEmpty == false ? own : defaultSessionView) == "transcript" }
+        guard panelFits else { return false }
+        let transcript = store.shownIDs.contains { SessionViewMode.showsTranscript($0, store: store, setting: defaultSessionView) }
         return inspector.layout.shown(transcript: transcript, terminalDefault: showFiles)
     }
 
     /// The detail column was laid out this wide: what that leaves the right panel.
     private func measure(_ width: CGFloat) {
-        let room = width - Self.sessionMinWidth - Glass.gap * 2
+        let room = width - Self.sessionMinWidth - PanelHandle.gap * 2
         panelLimit.width = room
         panelRoom = min(room, panelWidth)
     }
@@ -301,14 +337,6 @@ struct ContentView: View {
     private var changesKey: String {
         let tab = store.selectedTab
         return "\(tab?.id.uuidString ?? "")|\(tab.flatMap(store.gitLocation(of:)) ?? "")|\(tab?.worktree?.branch ?? "")"
-    }
-
-    private var filesProject: TabGroup? { store.filesProject(shown: inspectorProject) }
-
-    /// Folder the file panel shows: the selected session's folder, else its project's.
-    private var projectRoot: URL {
-        let path = store.selectedTab?.directory ?? filesProject?.directory ?? NSHomeDirectory()
-        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
     }
 
     var body: some View {
@@ -321,115 +349,83 @@ struct ContentView: View {
                 // never reach the split view past the tint and toolbar modifiers on it: the
                 // column came up as wide as its content, 144 points with a letter of each
                 // session's name, and could be dragged past either limit.
-                .navigationSplitViewColumnWidth(min: namedRail ? 354 : Persistence.workspaceEnabled ? 245 : sidebarLayout == "rail" ? 228 : 200,
-                                                ideal: namedRail ? 405 : Persistence.workspaceEnabled ? WorkspaceStyle.columnWidth : sidebarLayout == "rail" ? 268 : 250, max: Persistence.workspaceEnabled ? 430 : 420)
+                .navigationSplitViewColumnWidth(min: namedRail ? 354 : 245, ideal: namedRail ? 405 : WorkspaceStyle.columnWidth, max: 430)
         } detail: {
             HStack(spacing: 0) {
-                // Room for the rail, which lies over this edge so it can open across the session.
-                if railAlone { Color.clear.frame(width: railWidth) }
-                if store.showStats {
-                    StatsView(theme: theme, showSidebar: $showSidebar)
-                        .frame(minWidth: 360)
-                        .ignoresSafeArea(.container, edges: .top)
-                } else {
+                // Room for the strip, which lies over this edge so it can open across the session.
+                if !showSidebar { Color.clear.frame(width: stripWidth) }
                 VStack(spacing: 0) {
-                    Group {
-                        if Persistence.workspaceEnabled && home.shown {
-                            WorkspaceHeader(showSidebar: $showSidebar)
-                        } else {
-                            SessionHeader(theme: theme, panelShown: panelShown, showSidebar: $showSidebar)
-                        }
-                    }
+                    SessionHeader(panelShown: panelShown, showSidebar: showSidebar)
                         // Above the panes: their layout is measured with GeometryReader, which
                         // otherwise paints over the header.
                         .zIndex(1)
                     // Over the terminal, so a notice doesn't resize the session.
                     ZStack(alignment: .top) {
-                        if home.shown {
-                            if Persistence.workspaceEnabled { WorkspaceContent(theme: theme) }
-                            else { HomeView(theme: theme) }
-                        } else if let shown = store.shownLayout {
+                        if let shown = store.shownLayout {
                             VStack(spacing: 0) {
                                 PaneTree(node: shown, theme: theme)
-                                    .padding(.horizontal, Persistence.workspaceEnabled ? 8 : 0)
-                                    .padding(.top, Persistence.workspaceEnabled ? 6 : 0)
-                                PaneComposeBar(theme: theme)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 6)
+                                PaneComposeBar()
                             }
-                            .background(Persistence.workspaceEnabled ? WorkspaceStyle.background : Color(nsColor: theme.chrome))
+                            .background(WorkspaceStyle.background)
                         } else if let id = store.selectedTabID, let term = store.terminal(for: id) {
                             DropIntoPane(target: id) { hooks in
                                 SessionSurface(tabID: id, theme: theme, hooks: hooks) {
                                     TerminalHost(termView: term, theme: theme, onDragEdge: hooks.edgeChanged, onDropSession: hooks.dropped)
+                                        .terminalMargin(theme)
                                 }
                             }
-                        } else if Persistence.workspaceEnabled {
-                            SessionStartView(tabID: nil)
                         } else {
-                            ContentUnavailableView("No session", systemImage: "terminal", description: Text("Press ⌘T to start one."))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Color(nsColor: theme.background))
+                            SessionStartView(tabID: nil)
                         }
-                        NoticeStack(theme: theme)
+                        NoticeStack()
                     }
-                    .sessionSurface()
-                    .padding(.bottom, shellGap)
-                    .padding(.leading, shellGap)
-                    .padding(.trailing, panelShown ? 0 : shellGap)
                 }
                 .frame(minWidth: Self.sessionMinWidth)
                 .ignoresSafeArea(.container, edges: .top)
-                }
                 if panelShown {
                     // As narrow as the sidebar by default; the gutter on its edge resizes it.
                     // In a window too narrow for that width it takes what the session can spare.
                     PanelHandle(width: panelWidth, limit: panelLimit, owner: panelOwner, drag: $panelDrag, onEnd: endPanelDrag)
                         .id(panelOwner)
-                    RightPanel(root: projectRoot, project: filesProject, theme: theme)
-                        .frame(width: min(panelWidth, panelRoom))
-                        .padding(.bottom, shellGap)
-                        .padding(.trailing, shellGap)
+                        .zIndex(1)
+                    RightPanel(root: store.filesRoot, project: store.selectedGroup, theme: theme)
+                        .frame(width: min(panelWidth, panelRoom) + RightPanel.gutter)
+                        .padding(.leading, -RightPanel.gutter)
                         .ignoresSafeArea(.container, edges: .top)
                 }
             }
             // The column is as wide as the window leaves it, whatever is in it. With the panel
-            // counted in, the window could be narrower than its columns: the rail was cut off on
+            // counted in, the window could be narrower than its columns: the strip was cut off on
             // one side and the panel on the other. The panel is the part that gives way.
-            .frame(minWidth: Self.sessionMinWidth + (railAlone ? railWidth : 0), maxWidth: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width - splitAllowance - (railAlone ? railWidth : 0) } action: { measure($0) }
-            // What the cards float on: the rail's own surface, carried across the window.
-            .background {
-                if Persistence.workspaceEnabled { WorkspaceStyle.background.ignoresSafeArea() }
-                else { Glass.backdrop(theme).ignoresSafeArea() }
-            }
+            .frame(minWidth: Self.sessionMinWidth + stripWidth, maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width - splitAllowance - stripWidth } action: { measure($0) }
+            .background { WorkspaceStyle.background.ignoresSafeArea() }
             // Each pane ignores the title bar inset itself, so the session header and the panel's
             // tabs sit level with the sidebar's buttons. On the split view alone it doesn't reach them.
             .overlay(alignment: .leading) {
-                if railAlone {
-                    StandaloneRail(theme: theme) { withAnimation(.easeInOut(duration: 0.2)) { showSidebar = true } }
-                        .ignoresSafeArea(.container, edges: .top)
-                }
+                if !showSidebar { StandaloneRail(theme: theme).ignoresSafeArea(.container, edges: .top) }
             }
         }
         .toolbar(.hidden, for: .windowToolbar)
-        .overlay { if Persistence.workspaceEnabled { ThreadSwitcher() } }
+        .modifier(HomeLayer(theme: theme))
+        .overlay { ThreadSwitcher() }
         .background(WindowChrome())
         .preferredColorScheme(theme.colorScheme)
         .background(Color(nsColor: theme.chrome))
-        .onChange(of: inspectorProject, initial: true) { _, id in inspector.select(id) }
+        .onChange(of: store.selectedGroup?.id, initial: true) { _, id in inspector.select(id) }
         .onChange(of: panelOwner) { _, owner in
             if let active = panelDrag, active.owner != owner { panelDrag = nil }
         }
         .onChange(of: store.visibleSelection, initial: true) { _, visible in
-            if inspector.turn?.tabID != store.selectedTabID { inspector.turn = nil }
+            if let turn = inspector.turn, turn.tabID != store.selectedTabID { inspector.turn = nil }
             if visible != nil { RailState.shared.noteSelection(in: store) }
         }
         .onChange(of: theme) { _, _ in store.applyAppearance() }
         .onChange(of: fontFamily) { _, _ in store.applyAppearance() }
         .onChange(of: fontSize) { _, _ in store.applyAppearance() }
-        .onChange(of: colorBlindPalette) { _, _ in
-            store.objectWillChange.send()
-            home.objectWillChange.send()
-        }
+        .onChange(of: colorBlindPalette) { _, _ in store.objectWillChange.send() }
         .onChange(of: store.previewRequest) { _, path in if path != nil { store.showPanel(.files) } }
         .onChange(of: panelWidth) { _, width in panelRoom = min(panelLimit.width, width) }
         // Asked for while it has no room, the panel takes the session list's place.
@@ -438,76 +434,31 @@ struct ContentView: View {
             let tab = store.selectedTab
             Changes.shared.track(tabID: tab?.id, dir: tab.flatMap(store.gitLocation(of:)), worktree: tab?.worktree)
         }
-        .sheet(item: $store.newWorktreeGroupID) { WorktreeSheet(groupID: $0).environmentObject(store) }
-        .sheet(isPresented: $store.showQuickSwitcher) {
-            if Persistence.workspaceEnabled { WorkspaceSwitcher().environmentObject(store) }
-            else { QuickSwitcher().environmentObject(store) }
-        }
-        .sheet(isPresented: $store.showConversationSearch) { ConversationSearchView().environmentObject(store) }
-        .sheet(isPresented: $store.showRecentSessions) { RecentSessionsSheet().environmentObject(store) }
-        .sheet(isPresented: $store.showRemoteProject) { RemoteProjectSheet().environmentObject(store) }
-        .sheet(isPresented: $store.showWelcome) { WelcomeSheet().environmentObject(store) }
-        .sheet(item: $store.editingTabID) { TabEditSheet(tabID: $0).environmentObject(store) }
-        .sheet(item: $store.coordinatingID) { id in
-            if let tab = store.tab(id), let group = store.group(containing: id),
-               let access = CoordinatorAccess(tab: tab, group: group) {
-                CoordinatorSheet(tab: tab, group: group, initial: access, activity: store.coordinatorActivityID == id)
-                    .environmentObject(store)
-                    .onDisappear { store.coordinatorActivityID = nil }
-            }
-        }
-        .sheet(item: $store.editingGroupID) { GroupEditSheet(groupID: $0).environmentObject(store) }
+        .sheets(store)
         .onAppear {
             AppDelegate.openWindow = openWindow
-            if Persistence.workspaceEnabled {
-                WorkspaceSettings.shared.layout.prune(groups: store.groups)
-                FlowHub.shared.start()
-                if CommandLine.arguments.contains("--hq") {
-                    store.browse(.hq)
-                } else if CommandLine.arguments.contains("--home") || (store.selectedTabID == nil && UserDefaults.standard.object(forKey: Prefs.homeEnabled) as? Bool != false) {
-                    store.browse(.workspace)
-                }
-                if CommandLine.arguments.contains("--workflows") { FlowHub.shared.show() }
-            }
+            WorkspaceSettings.shared.layout.prune(groups: store.groups)
             // The transcript's page is loaded before the first session asks for it.
             if UserDefaults.standard.string(forKey: Prefs.sessionView) == "transcript" || store.groups.contains(where: { $0.sessionView == "transcript" }) {
-                TranscriptPages.shared.warm("single")
+                TranscriptPages.shared.warm()
             }
         }
     }
 }
 
-/// Slim strip above the terminal: name, live status, folder and stop/start.
+/// The bar over the session: its name or the project's tabs, what waits, and the panel's button.
 struct SessionHeader: View {
     @EnvironmentObject var store: Store
-    let theme: Theme
     /// The right panel is on screen. Asked for, it can still be left out of a narrow window.
     let panelShown: Bool
-    @Binding var showSidebar: Bool
-    @AppStorage(Prefs.sidebarLayout) private var sidebarLayout = "rail"
+    let showSidebar: Bool
 
     var body: some View { WithRuntime(store.selectedTabID) { _ in sessionBody } }
 
     /// Drawn again whenever this session's live state changes; see `WithRuntime`.
     @ViewBuilder private var sessionBody: some View {
         HStack(spacing: 6) {
-            if Persistence.workspaceEnabled {
-                if !showSidebar { SidebarControls() }
-                if showSidebar, let group = store.selectedGroup {
-                    Button { store.browse(.overview, in: group) } label: {
-                        HStack(spacing: 7) {
-                            WorkspaceProjectIcon(group: group, size: 20)
-                            Text(group.name).lineLimit(1).frame(maxWidth: 104, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(WorkspaceStyle.text)
-                        }
-                    }.buttonStyle(.plain).help("Open " + WorkspacePage.overview.title)
-                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(WorkspaceStyle.faint)
-                }
-            } else {
-                Button { withAnimation(.easeInOut(duration: 0.2)) { showSidebar.toggle() } } label: { Image(systemName: "sidebar.leading") }
-                    .foregroundStyle(showSidebar ? .primary : .secondary)
-                .help(sidebarLayout == "rail" ? "Session list (⌃⌘S). Closed, the sessions are tabs up here and the project rail stays." : "Sidebar (⌃⌘S)")
-            }
+            if !showSidebar { SidebarControls() }
             if let shown = store.shownLayout {
                 // Every pane has its own header; this one names the project they belong to.
                 Image(systemName: "folder").foregroundStyle(.tertiary)
@@ -521,152 +472,132 @@ struct SessionHeader: View {
             } else if let tab = store.selectedTab {
                 let rt = store.runtime[tab.id] ?? TabRuntime()
                 // With the session list closed, the project's sessions are tabs here.
-                let tabbed = !showSidebar && sidebarLayout == "rail"
+                let tabbed = !showSidebar
                 if tabbed, let group = store.selectedGroup {
                     SessionTabs(group: group)
                 } else {
-                    StatusDot(color: rt.statusColor ?? tab.color.color ?? Color.secondary.opacity(0.4), pulsing: rt.statusState == .working, size: 8)
+                    StatusDot(color: rt.statusColor ?? tab.color.color ?? Color.secondary.opacity(0.4), pulsing: rt.shownState == .working, size: 8)
                     Text(tab.name)
-                        .font(.system(size: Persistence.workspaceEnabled ? 13 : 11, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         // In a narrow header the name is the last to be cut short.
                         .layoutPriority(1)
-                    if store.provider(of: tab).isAgent {
-                        // Whole, after the name has its room, or not at all: cut short it was a
-                        // lone ellipsis, and before that a second line.
-                        ViewThatFits(in: .horizontal) {
-                            Text(store.provider(of: tab).label).font(.caption2).foregroundStyle(.tertiary).fixedSize()
-                            Color.clear.frame(width: 0, height: 0)
-                        }
-                        .layoutPriority(0.5)
-                    }
-                    if let line = rt.statusLine(showFolder: false) {
+                        .foregroundStyle(WorkspaceStyle.ink)
+                        .help(SessionBarMenu.about(tab, store: store))
+                    // The project, the agent, its model and what it is doing are said by the sidebar,
+                    // the chat and the message box. A terminal says only the first.
+                    if !SessionViewMode.showsTranscript(tab.id, store: store), let line = rt.statusLine(showFolder: false) {
                         Text(line)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
-                if rt.awaitsPermission {
-                    PermissionButtons(tabID: tab.id).controlSize(.mini)
-                }
+                if rt.awaitsPermission { PermissionElsewhere(tabID: tab.id) }
                 if !tabbed { Spacer() }
                 if store.transcriptProvider(of: tab) == .claude { AgentPill(tabID: tab.id) }
                 else { SessionAgents(tabID: tab.id, compact: true, activeOnly: true) }
                 if let worktree = tab.worktree {
                     PullRequestChip(tabID: tab.id)
                     BranchChip(tabID: tab.id, worktree: worktree)
-                } else if let cwd = rt.cwd, !tabbed {
-                    Text((cwd as NSString).abbreviatingWithTildeInPath)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
                 }
-                if rt.busy {
-                    Button { store.stop(tab.id) } label: {
-                        Image(systemName: "stop.fill").font(.system(size: 8)).frame(width: 14, height: 14).contentShape(Rectangle())
-                    }
-                    .help("Interrupt (Ctrl-C)")
-                } else if !rt.agentConnected {
+                if !rt.busy, !rt.agentConnected {
                     Button { store.start(tab.id) } label: {
-                        Image(systemName: "play.fill").font(.system(size: 8)).frame(width: 14, height: 14).contentShape(Rectangle())
+                        Image(systemName: "play.fill").font(.system(size: 9)).frame(width: 14, height: 14).contentShape(Rectangle())
                     }
-                    .help("Start or continue this session")
+                    .named("Start or continue this session")
                 }
             } else {
                 Spacer()
             }
             if store.shownLayout == nil, let id = store.selectedTabID, SessionViewMode.showsTranscript(id, store: store),
                let transcript = TranscriptModels.shared.existing(id) {
-                SessionReadout(tabID: id, model: transcript)
+                SessionReadout(tabID: id, model: transcript, brief: true)
             }
             if store.isMaximized {
                 Button { store.restoreSplit() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
-                    .help("Back to side by side")
+                    .help("Show all panes")
             }
-            // One button for splitting, in plain sight: a shell beside or below this session,
-            // or another session of the project next to it. Each pane has its own once there are panes.
-            if store.shownLayout == nil, let id = store.selectedTabID {
-                if Persistence.workspaceEnabled, !SessionViewMode.showsTranscript(id, store: store) {
-                    Button { store.composerSessions.insert(id) } label: { Image(systemName: "text.bubble") }
-                        .help("Open the composer for this session")
-                }
-                Menu {
-                    Button("New Shell to the Right") { store.splitWithShell(id, axis: .horizontal) }
-                    Button("New Shell Below") { store.splitWithShell(id, axis: .vertical) }
-                    let others = (store.selectedGroup?.tabs ?? []).filter { $0.id != id }
-                    if !others.isEmpty {
-                        Section("Show beside this session") {
-                            ForEach(others) { other in
-                                Button(other.name) { store.splitPane(id, with: other.id, axis: .horizontal) }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Split: a shell or another session beside this one")
-            }
-            if Persistence.workspaceEnabled, store.promptTarget != nil {
+            // Each pane has its own menu once there are panes.
+            if store.shownLayout == nil, let tab = store.selectedTab { SessionBarMenu(tab: tab) }
+            if let id = store.promptTarget {
+                // Panes have this in their own headers.
+                if store.shownLayout == nil { TerminalButton(tabID: id) }
                 ReadingModeButton()
             }
             Button { store.togglePanel() } label: { Image(systemName: "sidebar.trailing") }
                 .foregroundStyle(panelShown ? .primary : .secondary)
-                .help("Toggle inspector (⌥⌘F)")
+                .help(panelShown ? "Hide the right panel (⌥⌘F)" : "Show the right panel (⌥⌘F)")
+                .accessibilityLabel(panelShown ? "Hide the right panel" : "Show the right panel")
         }
         .buttonStyle(IconButtonStyle())
         .foregroundStyle(.secondary)
         .font(.system(size: 11))
-        .padding(.horizontal, Persistence.workspaceEnabled ? 16 : 8)
-        // With the sidebar closed the header reaches the window's corner: room for its buttons.
-        // The rail, when it stays behind, takes the first 46 of those points itself.
-        .padding(.leading, showSidebar ? 0 : Persistence.workspaceEnabled ? 17 : sidebarLayout == "rail" ? 68 - ProjectRail.width : 68)
-        // On the window's own surface, level with its buttons: the card under it is the session.
-        .frame(height: Persistence.workspaceEnabled ? WorkspaceStyle.headerHeight : 28)
-        .overlay(alignment: .bottom) { if Persistence.workspaceEnabled { WorkspaceStyle.hairline.frame(height: 1) } }
+        .padding(.horizontal, 16)
+        // With the sidebar closed the header reaches the window's corner: room for its buttons,
+        // past what the strip of projects covers of them.
+        .padding(.leading, showSidebar ? 0 : 17)
+        .frame(height: WorkspaceStyle.headerHeight)
+        .overlay(alignment: .bottom) { WorkspaceStyle.hairline.frame(height: 1) }
         .actsAsTitleBar()
     }
 }
 
-/// The layout tree as nested splits. There's no divider to see: the gutter between two
-/// cards is the handle, and dragging it resizes them.
-/// The window's parts as cards: the session list, the session and the right panel each stand
-/// on the rail's dark surface with a gutter between them, rounded, with the faint sheen and
-/// the light edge the rail's tiles have.
-enum Glass {
-    static let gap: CGFloat = 6
-    static let radius: CGFloat = 10
+/// What the bar over a session doesn't need to show all the time: splitting, and where and with
+/// what it runs.
+struct SessionBarMenu: View {
+    @EnvironmentObject private var store: Store
+    let tab: TabItem
 
-    @MainActor static func backdrop(_ theme: Theme) -> some View {
-        Color(nsColor: theme.chrome).overlay(Color.black.opacity(0.18))
-    }
-}
-
-extension View {
-    @ViewBuilder func sessionSurface() -> some View {
-        if Persistence.workspaceEnabled { self }
-        else { glassCard() }
+    static func about(_ tab: TabItem, store: Store) -> String {
+        let model = TranscriptModels.shared.existing(tab.id)?.lastModel.map(TranscriptPanel.shortModel)
+        let agent = [store.provider(of: tab).label, model].compactMap { $0 }.joined(separator: " · ")
+        return [tab.name, agent, folder(tab, store: store)].compactMap { $0 }.joined(separator: "\n")
     }
 
-    func glassCard() -> some View {
-        let shape = RoundedRectangle(cornerRadius: Glass.radius, style: .continuous)
-        return clipShape(shape)
-            .overlay(alignment: .top) {
-                LinearGradient(colors: [.white.opacity(0.055), .white.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 90)
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: Glass.radius, topTrailingRadius: Glass.radius, style: .continuous))
-                    .allowsHitTesting(false)
+    private static func folder(_ tab: TabItem, store: Store) -> String? {
+        (store.runtime[tab.id]?.cwd ?? store.directory(of: tab)).map { ($0 as NSString).abbreviatingWithTildeInPath }
+    }
+
+    var body: some View {
+        let id = tab.id, chat = SessionViewMode.showsTranscript(id, store: store)
+        let remote = store.group(containing: id)?.isRemote == true
+        Menu {
+            if !chat {
+                Button("Open the Message Box", systemImage: "text.bubble") { store.composerSessions.insert(id) }
+                Divider()
             }
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.11), lineWidth: 1).allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+            Button("New Shell to the Right", systemImage: "rectangle.split.2x1") { store.splitWithShell(id, axis: .horizontal) }
+            Button("New Shell Below", systemImage: "rectangle.split.1x2") { store.splitWithShell(id, axis: .vertical) }
+            let others = (store.selectedGroup?.tabs ?? []).filter { $0.id != id }
+            if !others.isEmpty {
+                Menu("Show Beside This Session") {
+                    ForEach(others) { other in
+                        Button(other.name) { store.splitPane(id, with: other.id, axis: .horizontal) }
+                    }
+                }
+            }
+            Divider()
+            if let folder = Self.folder(tab, store: store) {
+                Section(folder) {
+                    if !remote {
+                        Button("Show in Finder", systemImage: "folder") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: (folder as NSString).expandingTildeInPath))
+                        }
+                    }
+                    Button("Copy Path", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(remote ? folder : (folder as NSString).expandingTildeInPath, forType: .string)
+                    }
+                }
+            }
+            Button("Edit Session…", systemImage: "pencil") { Sheets.shared.editingTabID = id }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
+                .frame(width: 26, height: 24).contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .named("Session actions")
     }
 }
 
@@ -679,9 +610,10 @@ final class PanelLimit {
 /// this value, so an expanded inspector and the saved width are both unchanged.
 @MainActor
 struct PanelDrag {
-    enum Owner: Hashable {
-        case project(UUID?, expanded: Bool)
-        case legacy(UUID?)
+    /// The project whose layout is dragged, and whether its panel was widened.
+    struct Owner: Hashable {
+        let project: UUID?
+        let expanded: Bool
     }
 
     let owner: Owner
@@ -700,22 +632,19 @@ struct PanelDrag {
         width = min(max(start - Double(translation), Double(PanelHandle.minWidth)), most)
     }
 
-    func commit(ifCurrent current: Owner?, inspector: SessionInspector, setLegacy: (Double) -> Void) {
+    func commit(ifCurrent current: Owner?, inspector: SessionInspector) {
         // A vertical drag or a drag back to the original edge must not replace
         // a larger stored width with the temporary window cap.
-        guard owner == current, width != start else { return }
-        switch owner {
-        case .legacy: setLegacy(width)
-        case .project(let id, let expanded):
-            guard inspector.project == id, inspector.expanded == expanded else { return }
-            if expanded { inspector.expanded = false }
-            inspector.change { $0.width = width }
-        }
+        guard owner == current, width != start,
+              inspector.project == owner.project, inspector.expanded == owner.expanded else { return }
+        if owner.expanded { inspector.expanded = false }
+        inspector.change { $0.width = width }
     }
 }
 
 /// The gutter between the session and the right panel: drag it to resize the panel.
 struct PanelHandle: View {
+    static let gap: CGFloat = 6
     static let minWidth: CGFloat = 220
     static let maxWidth: CGFloat = 900
 
@@ -740,7 +669,7 @@ struct PanelHandle: View {
 
     var body: some View {
         Color.clear
-            .frame(width: Glass.gap)
+            .frame(width: Self.gap)
             .overlay {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
                     .onHover(perform: hover)
@@ -827,6 +756,22 @@ struct DropIntoPane<Content: View>: View {
     }
 }
 
+extension DropInfo {
+    /// What is dragged, while it still is. SwiftUI tells only the kind, and omux drags its sessions
+    /// and projects as text.
+    var text: String? { NSPasteboard(name: .drag).string(forType: .string) }
+
+    /// Hands over the text once it was dropped.
+    func take(_ use: @escaping (String) -> Void) -> Bool {
+        guard let item = itemProviders(for: [.plainText]).first else { return false }
+        item.loadObject(ofClass: NSString.self) { object, _ in
+            guard let text = object as? String else { return }
+            DispatchQueue.main.async { use(text) }
+        }
+        return true
+    }
+}
+
 /// Takes a dragged session and puts it on the edge of this pane nearest to where it was dropped.
 struct PaneDropDelegate: DropDelegate {
     let target: UUID
@@ -834,8 +779,12 @@ struct PaneDropDelegate: DropDelegate {
     let size: CGSize
     let store: Store
 
-    /// A session from the sidebar, not a file or image dragged in from elsewhere.
-    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.plainText]) && !info.hasItemsConforming(to: [.fileURL, .image]) }
+    /// A session from the sidebar or another pane, not a file or image dragged in from elsewhere,
+    /// some other text or a project of the strip.
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.plainText]) && !info.hasItemsConforming(to: [.fileURL, .image])
+            && info.text.map { UUID(uuidString: $0) != nil } ?? true
+    }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         edge = Self.edge(at: info.location, in: size)
@@ -847,12 +796,9 @@ struct PaneDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         let landing = edge ?? Self.edge(at: info.location, in: size)
         edge = nil
-        guard let item = info.itemProviders(for: [.plainText]).first else { return false }
-        item.loadObject(ofClass: NSString.self) { object, _ in
-            guard let text = object as? String, let id = UUID(uuidString: text) else { return }
-            DispatchQueue.main.async { store.dropSession(id, on: target, edge: landing) }
+        return info.take { text in
+            if let id = UUID(uuidString: text) { store.dropSession(id, on: target, edge: landing) }
         }
-        return true
     }
 
     /// The edge of the pane the point is nearest to, each distance taken as a share of that
@@ -877,9 +823,8 @@ extension FocusedValues {
 }
 
 struct AppCommands: Commands {
-    @ObservedObject private var home = HomeState.shared
-    private var hq: Bool { home.shown && home.page == .hq && !store.showStats }
     @ObservedObject var store: Store
+    @ObservedObject private var sheets = Sheets.shared
     @FocusedValue(\.sendAndAdvance) private var sendAndAdvance
 
     var body: some Commands {
@@ -888,64 +833,71 @@ struct AppCommands: Commands {
             Button("New Session") { store.newTab() }.keyboardShortcut("t")
             Button("New Codex Session") { store.newTab(command: "codex") }
             Button("New Claude Code Session") { store.newTab(command: "claude") }
-            if Persistence.workspaceEnabled { Button("New Gemini Session") { store.newTab(command: "gemini") }.disabled(store.selectedGroup?.isRemote == true) }
+            Button("New Gemini Session") { store.newTab(command: "gemini") }.disabled(store.selectedGroup?.isRemote == true)
             Button("New Shell") { store.newTab(command: "") }.keyboardShortcut("t", modifiers: [.command, .shift])
             Button("New Session in Worktree…") {
-                if let id = store.selectedGroup?.id ?? store.groups.first?.id { store.newWorktreeGroupID = id }
+                if let id = store.selectedGroup?.id { Sheets.shared.newWorktreeGroupID = id }
             }
             .keyboardShortcut("t", modifiers: [.command, .option])
-            Button("New Project") { store.newGroup() }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("New Remote Project…") { store.showRemoteProject = true }.keyboardShortcut("n", modifiers: [.command, .control])
+            .disabled(store.selectedGroup?.isRemote != false)
+            Button("New Project…") { store.newGroup() }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("New Remote Project…") { Sheets.shared.remoteProject = true }.keyboardShortcut("n", modifiers: [.command, .control])
             MachinesMenuItem()
             Divider()
             Button("Open Folder…") { store.openFolderPanel() }.keyboardShortcut("o")
-            Button("Open Recent Conversation…") { store.showRecentSessions = true }
+            Button("Open Recent Conversation…") { Sheets.shared.recentSessions = true }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Close Session") { if let id = store.selectedTabID { store.requestClose(id) } }
-                .keyboardShortcut("w").disabled(hq)
+            Button("Close Session") {
+                AppDelegate.closeFront(NSApp.keyWindow ?? AppDelegate.mainWindow) {
+                    if let id = store.selectedTabID { store.requestClose(id) } else { HomeState.shared.close(in: store) }
+                }
+            }
+            .keyboardShortcut("w")
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
         }
         CommandGroup(after: .sidebar) {
+            Button("Home") { HomeState.shared.toggle(in: store) }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
             Button("Sidebar") {
                 let shown = UserDefaults.standard.object(forKey: Prefs.showSidebar) as? Bool ?? true
                 UserDefaults.standard.set(!shown, forKey: Prefs.showSidebar)
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
-            if Persistence.workspaceEnabled {
-                Button("Switch Review and Focus") { store.switchReadingMode() }
-                    .disabled(store.promptTarget == nil)
-            }
-            Button("Files Panel") { store.togglePanel() }
+            Button("Switch Review and Focus") { store.switchReadingMode() }
+                .disabled(store.promptTarget == nil)
+            Button("Right Panel") { store.togglePanel() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
             Button("Files") { store.showPanel(.files) }.keyboardShortcut("1", modifiers: [.command, .option])
             Button("Changes") { store.showPanel(.changes) }.keyboardShortcut("2", modifiers: [.command, .option])
             Button("Browser") { store.showPanel(.browser) }.keyboardShortcut("3", modifiers: [.command, .option])
             Button("Agents") { store.showPanel(.agents) }.keyboardShortcut("4", modifiers: [.command, .option])
-            if PanelTab.offersNotes {
-                Button("Notes") { store.showPanel(.notes) }.keyboardShortcut("5", modifiers: [.command, .option])
-            }
-            Button("Terminal Behind Transcript") {
-                guard let id = store.foregroundSessionID else { return }
-                if TerminalPeek.shared.tabs.contains(id) { TerminalPeek.shared.hide(id) } else { TerminalPeek.shared.show(id, store: store) }
+            Button("Notes") { store.showPanel(.notes) }.keyboardShortcut("5", modifiers: [.command, .option])
+            Button("Messages") { store.showPanel(.messages) }.keyboardShortcut("6", modifiers: [.command, .option])
+            Button("Switch Chat and Terminal") {
+                guard let id = store.selectedTabID else { return }
+                TerminalPeek.shared.toggle(id, store: store)
             }
             .keyboardShortcut("p", modifiers: [.command, .option])
+            .disabled(store.selectedTabID == nil)
             Divider()
-            Button(store.selectedTabID.map { store.splitIDs.contains($0) } == true ? "Remove from Side by Side" : "Show Side by Side") {
+            let inPanes = store.selectedTabID.map(store.splitIDs.contains) == true
+            Button(inPanes ? "Remove from Panes" : "Show in Panes") {
                 if let id = store.selectedTabID { store.toggleSplit(id) }
             }
             .keyboardShortcut("s", modifiers: [.command, .option])
+            .disabled(!inPanes && store.selectedTabID.flatMap(store.lastUsed(beside:)) == nil)
             // A shell is added before it is placed, so with the panes full it would be left over.
             // A session shown alone joins the panes first, which takes one more place.
             let panesFull = store.selectedTabID.map {
                 store.splitIDs.count + (store.splitIDs.contains($0) ? 0 : 1) >= PaneLayout.maxPanes
             } ?? true
-            Button("Split Right") { if let id = store.selectedTabID { store.splitWithShell(id, axis: .horizontal) } }
+            Button("New Shell to the Right") { if let id = store.selectedTabID { store.splitWithShell(id, axis: .horizontal) } }
                 .keyboardShortcut("d")
                 .disabled(panesFull)
-            Button("Split Down") { if let id = store.selectedTabID { store.splitWithShell(id, axis: .vertical) } }
+            Button("New Shell Below") { if let id = store.selectedTabID { store.splitWithShell(id, axis: .vertical) } }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(panesFull)
             // Disabled with one pane on screen, so the keys reach the terminal then.
@@ -962,75 +914,73 @@ struct AppCommands: Commands {
             Button("Focus Pane Down") { store.focusPane(toward: .bottom) }
                 .keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 .disabled(onePane)
-            Button("Tidy Panes") { store.tidyPanes() }
+            Button("Balance Panes") { store.tidyPanes() }
                 .disabled(store.splitIDs.isEmpty)
             Button("Clear Panes") { store.clearSplit() }
                 .keyboardShortcut("s", modifiers: [.command, .option, .shift])
                 .disabled(store.splitIDs.isEmpty)
             Divider()
-            Button("Bigger") { Fonts.adjustSize(by: 1) }.keyboardShortcut("+")
-            Button("Smaller") { Fonts.adjustSize(by: -1) }.keyboardShortcut("-")
-            Button("Default Font Size") { Fonts.adjustSize(by: nil) }.keyboardShortcut("0")
-        }
-        CommandGroup(before: .windowList) {
-            Button("Statistics") { store.showStats.toggle() }.keyboardShortcut("y", modifiers: [.command, .shift])
-            Divider()
+            Button("Bigger") { Fonts.adjustShown(by: 1) }.keyboardShortcut("+")
+            Button("Smaller") { Fonts.adjustShown(by: -1) }.keyboardShortcut("-")
+            Button("Default Font Size") { Fonts.adjustShown(by: nil) }.keyboardShortcut("0")
         }
         CommandMenu("Session") {
-            if Persistence.workspaceEnabled {
-                Button("Workflows…") { FlowHub.shared.show() }
-                    .keyboardShortcut("w", modifiers: [.command, .option, .shift])
-                Button("Coordinate projects…") { store.coordinatingID = store.selectedTabID }
-                    .disabled(hq || store.selectedGroup?.workflowRoot == nil || store.selectedTab.map { store.provider(of: $0) == .custom } != false)
-                Button("Review Session with Another Agent") {
-                    FlowHub.shared.reviewSession(store)
-                    FlowHub.shared.show()
-                }.disabled(hq || store.selectedTab == nil || store.selectedGroup?.isRemote == true)
-            }
-            Button("Rename") { store.renamingID = store.selectedTabID }.keyboardShortcut("r").disabled(hq)
-            Button("Edit Session…") { store.editingTabID = store.selectedTabID }.keyboardShortcut("i").disabled(hq)
-            Button("Restart Session") { if let id = store.foregroundSessionID { store.restart(id) } }
+            Button("Commit Changes…") { if let id = store.selectedTabID { CommitDesk.shared.open(id, in: store) } }
+                .disabled(!CommitDesk.offers(store.selectedTabID, in: store))
+            Button("Go Back to a Message…") { store.showPanel(.messages) }
+                .disabled(!GoBackDesk.offers(store.selectedTabID, in: store))
+            Button("Review Changes with Another Agent") {
+                guard let tab = store.selectedTab else { return }
+                SessionReviews.shared.start(tab, in: store)
+                store.showPanel(.changes)
+            }.disabled(store.selectedTab.map { !SessionReviews.available($0, in: store) } ?? true)
+            let none = store.selectedTabID == nil
+            Button("Rename") { if let id = store.selectedTabID { store.startRenaming(id) } }.keyboardShortcut("r").disabled(none)
+            Button("Edit Session…") { Sheets.shared.editingTabID = store.selectedTabID }.keyboardShortcut("i").disabled(none)
+            Button("Restart Session") { if let id = store.selectedTabID, store.confirmsStop(id, "Restart") { store.restart(id) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-            Button("Interrupt (Ctrl-C)") { if let id = store.foregroundSessionID { store.stop(id) } }
+                .disabled(none)
+            Button("Interrupt (Ctrl-C)") { if let id = store.selectedTabID { store.stop(id) } }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
-            Button("Clear Terminal") { store.foregroundSessionID.flatMap(store.terminal(ifRunning:))?.clearHistory() }
+                .disabled(none)
+            Button("Clear Terminal") { store.selectedTabID.flatMap(store.terminal(ifRunning:))?.clearHistory() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
-                .disabled(store.foregroundSessionID.flatMap(store.terminal(ifRunning:)) == nil)
-            Button("Kill Session") { if let id = store.foregroundSessionID { store.kill(id) } }
+                .disabled(store.selectedTabID.flatMap(store.terminal(ifRunning:)) == nil)
+            Button("Kill Session") { if let id = store.selectedTabID, store.confirmsStop(id, "Kill") { store.kill(id) } }
+                .disabled(none)
             if let sendAndAdvance {
-                Button("Send and Go to Next Inbox Item", action: sendAndAdvance)
+                Button("Send and Go to Next Waiting Session", action: sendAndAdvance)
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
             } else {
-                Button("Start or Continue Session") { if let id = store.foregroundSessionID { store.start(id) } }
+                Button("Start or Continue Session") { if let id = store.selectedTabID { store.start(id) } }
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
+                    .disabled(none)
             }
             Divider()
-            Button(Persistence.workspaceEnabled ? "Quick Switch…" : "Jump to Session…") { store.showQuickSwitcher = true }.keyboardShortcut("k")
-            if Persistence.workspaceEnabled {
-                Button("Search Conversations…") {
-                    AppDelegate.showMainWindow()
-                    store.showConversationSearch = true
-                }.keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(store.showQuickSwitcher)
+            Button("Quick Switch…") { Sheets.shared.quickSwitcher = true }.keyboardShortcut("k")
+            Button("Search Conversations…") {
+                AppDelegate.showMainWindow()
+                Sheets.shared.conversationSearch = true
+            }.keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(sheets.quickSwitcher)
+            Divider()
+            Button("Last Used Session") {
+                if let id = store.recentThreads.first(where: { $0 != store.selectedTabID }) { store.selectedTabID = id }
+            }.keyboardShortcut(.tab, modifiers: .control)
+            Button("Next Waiting Session") { store.nextWaitingSession() }
+                .keyboardShortcut("]", modifiers: [.command, .option, .shift])
+            Button("Next Session") { store.selectRelative(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Session") { store.selectRelative(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+            Menu("Go to Session") {
+                ForEach(1 ..< 10, id: \.self) { n in
+                    Button("Session \(n)") { store.selectIndex(n - 1) }
+                        .keyboardShortcut(KeyEquivalent(Character(String(n))))
+                }
             }
         }
         CommandGroup(replacing: .help) {
-            Button("Welcome to omux…") { store.showWelcome = true }
+            Button("Welcome to omux…") { Sheets.shared.welcome = true }
             Button("omux on GitHub") { NSWorkspace.shared.open(URL(string: "https://github.com/onurozcan/omux")!) }
-            if Persistence.workspaceEnabled {
-                Button("Last Used Session") {
-                    if let id = store.recentThreads.dropFirst().first { store.selectedTabID = id }
-                }.keyboardShortcut(.tab, modifiers: .control)
-                Button("Next Inbox Item") { store.nextInboxItem() }
-                    .keyboardShortcut("]", modifiers: [.command, .option, .shift])
-            }
-            Button("Next Session") { store.selectRelative(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
-            Button("Previous Session") { store.selectRelative(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
-            Divider()
-            ForEach(1 ..< 10, id: \.self) { n in
-                Button("Session \(n)") { store.selectIndex(n - 1) }
-                    .keyboardShortcut(KeyEquivalent(Character(String(n))))
-            }
         }
     }
 }
@@ -1062,23 +1012,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = services
         NSUpdateDynamicServices()
         Notifier.shared.activate()
+        MenuBar.shared.apply()
         _ = Updater.shared
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
-            if Persistence.workspaceEnabled, ThreadNavigator.shared.handle(event, store: Store.shared) { return nil }
+            if ThreadNavigator.shared.handle(event, store: Store.shared) { return nil }
             guard event.type == .keyDown else { return event }
+            if BrowserSession.handle(event, in: Store.shared.browsers.values) { return nil }
             guard Fonts.isBiggerKey(event.charactersIgnoringModifiers, event.modifierFlags) else {
                 return TermView.handle(event) ? nil : event
             }
-            Fonts.adjustSize(by: 1)
+            Fonts.adjustShown(by: 1)
             return nil
         }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// The window with the sessions, while it is up.
+    @MainActor static var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.isVisible && !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix("main") == true }
+    }
+
+    /// ⌘W closes what is in front: the session on show, or another window such as Settings.
+    /// Nothing behind a sheet is closed; macOS beeps.
+    @MainActor static func closeFront(_ window: NSWindow?, session: () -> Void) {
+        guard let window else { return }
+        let hasSessions = window.identifier?.rawValue.hasPrefix("main") == true
+        if hasSessions, window.attachedSheet == nil { session() } else { window.performClose(nil) }
+    }
+
     /// Brings the main window forward, opening it only when none is up.
     @MainActor static func showMainWindow() {
-        if let window = NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix("main") == true })
+        if let window = mainWindow
             ?? NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) && $0.contentView != nil && $0.styleMask.contains(.titled) }) {
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -1092,13 +1057,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// it never shows to route the event and closes it at once; that close must not quit omux.
     @MainActor static func mainWindowWillClose(_ window: NSWindow?) {
         guard let window, window.isVisible else { return }
-        DispatchQueue.main.async {
+        // Not on the main queue, which the question about quitting would hold up; see `NSAlert.answer`.
+        RunLoop.main.perform { MainActor.assumeIsolated {
             // Another window of the app is still up: this wasn't the last one.
             if NSApp.windows.contains(where: { $0 !== window && $0.isVisible && !($0 is NSPanel) && $0.styleMask.contains(.titled) }) { return }
             NSApp.terminate(nil)
             // Still here: the quit was cancelled.
             openWindow?(id: "main")
-        }
+        } }
     }
 
     /// Folders dropped on the Dock icon, opened via Finder's "Open With", or `open -a omux <dir>`,
@@ -1120,37 +1086,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let store = Store.shared
-        let running = store.runningSessionCount
         let confirm = UserDefaults.standard.object(forKey: Prefs.confirmQuit) as? Bool ?? true
-        if confirm, running > 0 {
+        let running = confirm ? store.runningSessionCount : 0
+        let unsaved = FileDocument.unsaved.map { ($0 as NSString).lastPathComponent }
+        if running > 0 || !unsaved.isEmpty {
             let update = Updater.shared.installingVersion
-            if Self.quitAlert(running: running, update: update).runModal() != .alertFirstButtonReturn {
+            if Self.quitAlert(running: running, update: update, unsaved: unsaved).runModal() != .alertFirstButtonReturn {
                 // Sparkle still installs the update when omux quits.
                 Updater.shared.installingVersion = nil
                 return .terminateCancel
             }
         }
-        if Persistence.workspaceEnabled { FlowHub.shared.flush() }
         store.prepareForTermination()
         return .terminateNow
     }
 
-    /// Asks before quitting stops running sessions. When Sparkle is quitting omux to install an
-    /// update, says so, and that the update can wait.
-    static func quitAlert(running: Int, update: String?) -> NSAlert {
+    /// Asks before quitting stops running sessions or drops what was typed into files. When
+    /// Sparkle is quitting omux to install an update, says so, and that the update can wait.
+    static func quitAlert(running: Int, update: String?, unsaved: [String] = []) -> NSAlert {
         let alert = NSAlert()
+        var lines: [String] = []
+        if !unsaved.isEmpty {
+            let more = unsaved.count > 3 ? " and \(unsaved.count - 3) more" : ""
+            lines.append("Unsaved changes will be lost: \(unsaved.prefix(3).joined(separator: ", "))\(more).")
+        }
         let sessions = "\(running) session\(running == 1 ? " is" : "s are") running."
         if let update {
             alert.messageText = "Relaunch to install omux \(update)?"
-            alert.informativeText = "\(sessions) Relaunching stops them; agent conversation IDs are saved so you can continue them after the update. Choose Later to install it the next time you quit omux."
+            if running > 0 { lines.append("\(sessions) Relaunching stops them; agent conversation IDs are saved so you can continue them after the update.") }
+            lines.append("Choose Later to install it the next time you quit omux.")
             alert.addButton(withTitle: "Relaunch")
             alert.addButton(withTitle: "Later")
         } else {
             alert.messageText = "Quit omux?"
-            alert.informativeText = "\(sessions) Agent conversation IDs are saved so you can continue them next launch."
+            if running > 0 { lines.append("\(sessions) Agent conversation IDs are saved so you can continue them next launch.") }
             alert.addButton(withTitle: "Quit")
             alert.addButton(withTitle: "Cancel")
         }
+        alert.informativeText = lines.joined(separator: " ")
         return alert
     }
 }

@@ -6,7 +6,6 @@ import OmuxHostKit
 struct MachineReport: Equatable {
     /// "Linux x86_64", as `uname -sm` says it.
     var system = ""
-    var home = ""
     /// Whether `claude` is on the path of a login shell there.
     var claude = false
     /// "omux-host protocol 1 build …" when omux is set up there.
@@ -150,7 +149,6 @@ final class RemoteMachines: ObservableObject {
         D=\(Git.quote(folder ?? ""))
         \(resolve)
         printf 'sys=%s\\n' "$(uname -sm)"
-        printf 'home=%s\\n' "$HOME"
         if "${SHELL:-/bin/sh}" -lc 'command -v claude' >/dev/null 2>&1; then echo claude=yes; else echo claude=no; fi
         if [ -x "$HOME/.omux/bin/omux-host" ]; then
           printf 'host=%s\\n' "$("$HOME/.omux/bin/omux-host" version 2>/dev/null)"
@@ -169,7 +167,6 @@ final class RemoteMachines: ObservableObject {
             let value = String(line[line.index(after: equals)...])
             switch line[..<equals] {
             case "sys": report.system = value; seen = true
-            case "home": report.home = value
             case "claude": report.claude = value == "yes"
             case "host": report.hostVersion = value.isEmpty ? nil : value
             case "dir": report.folderExists = value == "yes"

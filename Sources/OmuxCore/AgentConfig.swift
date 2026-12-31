@@ -9,15 +9,39 @@ public enum AgentConfig {
         public var name: String
         public var detail: String
         public var note: String
-        /// "on", "off" or "" for the dot in front of the row.
+        /// The dot in front of the row: "on", "off", "ask" for what needs the user, "bad" for what
+        /// fails, "busy" while something is done to it, or "".
         public var state: String = ""
-        /// What the panel can do to this row: login, logout, remove, enable, disable, uninstall.
+        /// What can be done to it, what helps now first: login, retry, reconnect, enable, disable, logout, remove, uninstall…
         public var actions: [String] = []
         /// What the action needs: a scope, a plugin id with scope, or a settings file.
         public var arg: String = ""
+        /// How it is, in words: "Needs sign-in".
+        public var status: String = ""
+        /// What to know about that, behind it.
+        public var advice: String = ""
 
         public init(name: String, detail: String, note: String, state: String = "", actions: [String] = [], arg: String = "") {
-            self.name = name; self.detail = detail; self.note = note; self.state = state; self.actions = actions; self.arg = arg
+            self.name = name; self.detail = detail; self.note = Self.place(note); self.state = state; self.actions = actions; self.arg = arg
+        }
+
+        /// A server omux shares, added while the session ran.
+        public mutating func joinsAfterRestart() {
+            (state, status, advice, actions) = ("ask", "Joins after a restart", "This session started before the server was added.", ["restart"])
+        }
+
+        /// Where it is set up. The agents have a word of their own for each place.
+        static func place(_ scope: String) -> String {
+            switch scope {
+            case "user": "All projects"
+            case "project", "repo": "This project"
+            case "user local": "All projects (local)"
+            case "project local", "project (local)": "This project (local)"
+            case "system": "Built in"
+            case "admin", "mdm", "cloudRequirements", "cloudManagedConfig", "legacyManagedConfigFile", "legacyManagedConfigMdm": "Managed"
+            case "sessionFlags": "This session"
+            default: scope
+            }
         }
     }
 
@@ -31,11 +55,15 @@ public enum AgentConfig {
         public var form: String?
         /// Which overview this is, so an action can rebuild it.
         public var kind: String = ""
-        /// What to say when there are no rows, instead of "Nothing configured."
+        /// What to say when there are no rows, instead of "Nothing set up."
         public var empty: String?
         /// One extra button in the header, and the action it posts.
         public var actionID: String?
         public var actionLabel: String?
+        /// The agent is being asked how these are.
+        public var checking = false
+        /// The add form is open from the start.
+        public var opensForm = false
 
         public init(title: String, summary: String, rows: [Row], command: String, form: String? = nil, kind: String = "", empty: String? = nil,
                     actionID: String? = nil, actionLabel: String? = nil) {
@@ -84,10 +112,26 @@ public enum AgentConfig {
 
     public struct ClaudeDefaults {
         public var model: String?
-        /// A default effort saved with /effort, when there is one.
+        /// The effort set in the environment, which goes before any choice.
+        public var forcedEffort: String?
+        /// A default effort for all models, when there is one.
         public var effort: String?
-        /// Per-model effort from the Model settings.
+        /// Per-model effort, as /effort saves it.
         public var effortByModel: [String: String]
+
+        /// The level saved for a model. The newer ones don't heed the one for all.
+        public func savedEffort(for model: String?) -> String? {
+            model.flatMap { effortByModel[$0] } ?? (AgentConfig.defaultEffort(of: model) == "medium" ? nil : effort)
+        }
+    }
+
+    /// The effort a Claude model starts with when nobody chose one. "medium" for the newer models,
+    /// and for a name without a version, which means the newest.
+    public static func defaultEffort(of model: String?) -> String {
+        guard let found = model?.firstMatch(of: #/(fable|opus|sonnet|haiku)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?![0-9])/#) else { return "medium" }
+        let version = (Int(found.2) ?? 0, found.3.flatMap { Int($0) } ?? 0)
+        if version >= (found.1 == "fable" ? (5, 2) : (5, 5)) { return "medium" }
+        return found.1 == "opus" && version == (4, 7) ? "xhigh" : "high"
     }
 
     private static var defaultsCache: (at: Date, value: ClaudeDefaults)?
@@ -102,8 +146,8 @@ public enum AgentConfig {
             if let effort = (value as? [String: Any])?["effortLevel"] as? String { byModel[model] = effort }
         }
         let value = ClaudeDefaults(model: settings["model"] as? String,
-                                   effort: settings["effortLevel"] as? String ?? ProcessInfo.processInfo.environment["CLAUDE_CODE_EFFORT_LEVEL"],
-                                   effortByModel: byModel)
+                                   forcedEffort: ProcessInfo.processInfo.environment["CLAUDE_CODE_EFFORT_LEVEL"],
+                                   effort: settings["effortLevel"] as? String, effortByModel: byModel)
         defaultsCache = (Date(), value)
         return value
     }
@@ -142,14 +186,16 @@ public enum AgentConfig {
                     // Codex CLI edits user configuration. Never remove a user server hidden
                     // by an identically named project entry, or show credentials from args.
                     let http = table["url"] != nil
-                    let actions = scope == "user" ? (http ? ["login", "logout", "remove"] : ["remove"]) : []
-                    servers[name] = Row(name: name, detail: http ? "HTTP" : "stdio", note: scope,
-                                        state: table["enabled"] == "false" ? "off" : "on", actions: actions, arg: scope)
+                    let actions = scope == "user" ? ["remove"] : []
+                    // How it is, only Codex can say.
+                    servers[name] = Row(name: name, detail: safe((http ? table["url"] : table["command"]) ?? ""), note: scope,
+                                        state: table["enabled"] == "false" ? "off" : "", actions: actions, arg: scope)
+                    if table["enabled"] == "false" { servers[name]?.status = "Off" }
                 }
             }
             let rows = servers.keys.sorted().compactMap { servers[$0] }
             let claudeCount = claudeUserServers().count
-            var overview = Overview(title: "MCP servers", summary: rows.isEmpty ? "Codex has none configured." : "\(rows.filter { $0.state == "on" }.count) enabled of \(rows.count) configured. Project settings depend on trust. New servers are added to your user configuration.",
+            var overview = Overview(title: "MCP servers", summary: rows.isEmpty ? "Codex has none configured." : "\(rows.filter { $0.state != "off" }.count) enabled of \(rows.count) configured. Project settings depend on trust. New servers are added to your user configuration.",
                                     rows: rows, command: "/mcp", form: "codex-mcp", kind: "mcp")
             overview.empty = "Codex keeps its own list of MCP servers in ~/.codex/config.toml, separate from Claude Code's" + (claudeCount > 0 ? ", so Claude Code's \(claudeCount) aren't here until they're added to Codex." : ".")
             if claudeCount > 0 {
@@ -180,21 +226,8 @@ public enum AgentConfig {
             }
             return Overview(title: "Skills", summary: "\(rows.count) skills found locally. Use $ to mention a skill.", rows: rows, command: "/skills", kind: "skills")
         case "hooks":
-            var rows: [Row] = []
-            for (file, source) in [("\(codex)/hooks.json", "user"), ("\(project)/.codex/hooks.json", "project")] {
-                guard let hooks = json(file)?["hooks"] as? [String: Any] else { continue }
-                for (event, value) in hooks.sorted(by: { $0.key < $1.key }) {
-                    for group in value as? [[String: Any]] ?? [] {
-                        let matcher = group["matcher"] as? String ?? ""
-                        for hook in group["hooks"] as? [[String: Any]] ?? [] {
-                            var command = (hook["command"] as? String ?? hook["type"] as? String ?? "").replacingOccurrences(of: "\n", with: " ")
-                            if command.count > 140 { command = String(command.prefix(140)) + "…" }
-                            rows.append(Row(name: event + (matcher.isEmpty ? "" : " · " + matcher), detail: command, note: source, state: "on"))
-                        }
-                    }
-                }
-            }
-            return Overview(title: "Hooks", summary: rows.isEmpty ? "No hooks configured." : "\(rows.count) hooks.", rows: rows, command: "/hooks", kind: "hooks")
+            let rows = [("\(codex)/hooks.json", "user"), ("\(project)/.codex/hooks.json", "project")].flatMap { hooks(in: json($0.0) ?? [:], source: $0.1) }
+            return Overview(title: "Hooks", summary: hookCount(rows), rows: rows, command: "/hooks", kind: "hooks")
         case "permissions":
             let config = tomlTopLevel(in: "\(codex)/config.toml")
             var rows: [Row] = []
@@ -231,6 +264,13 @@ public enum AgentConfig {
         default:
             return nil
         }
+    }
+
+    /// The servers in the answer of `codex mcp list --json`, which can begin with a warning.
+    public static func codexServers(in output: String) -> [[String: Any]]? {
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let start = lines.firstIndex(where: { ["[", "[]"].contains($0.trimmingCharacters(in: .whitespaces)) || $0.hasPrefix("[{") }) else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(lines[start...].joined(separator: "\n").utf8)) as? [[String: Any]]
     }
 
     private static func codexPlugins(root: String, project: String) -> [Plugin] {
@@ -308,23 +348,77 @@ public enum AgentConfig {
     public static func run(_ arguments: [String], tool: String = "claude", timeout: TimeInterval = 180, pty: Bool = false, project: String? = nil) async -> (ok: Bool, output: String) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                if let project { process.currentDirectoryURL = URL(fileURLWithPath: project, isDirectory: true) }
-                guard ["claude", "codex", "gemini"].contains(tool) else { continuation.resume(returning: (false, "Unknown provider")); return }
-                let command = tool
-                process.arguments = ["-lc", pty ? "exec /usr/bin/script -q /dev/null \(command) \"$@\"" : "exec \(command) \"$@\"", tool] + arguments
-                var environment = ProcessInfo.processInfo.environment
-                environment["CI"] = "1"
-                environment["PATH"] = ShellPath.current
-                process.environment = environment
-                process.standardInput = FileHandle.nullDevice
+                guard let process = process(arguments, tool: tool, pty: pty, project: project) else { continuation.resume(returning: (false, "Unknown provider")); return }
                 let result = ChildProcess.run(process, timeout: timeout, mergingErrors: true)
                 // Errors are merged into the output; what is left says why it never ran or timed out.
                 let text = String(decoding: result.out + result.err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 continuation.resume(returning: (result.status == 0, text))
             }
         }
+    }
+
+    private static func process(_ arguments: [String], tool: String, pty: Bool, project: String?, path: String? = nil) -> Process? {
+        guard ["claude", "codex", "gemini"].contains(tool) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        if let project { process.currentDirectoryURL = URL(fileURLWithPath: project, isDirectory: true) }
+        process.arguments = ["-lc", pty ? "exec /usr/bin/script -q /dev/null \(tool) \"$@\"" : "exec \(tool) \"$@\"", tool] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["CI"] = "1"
+        environment["PATH"] = path ?? ShellPath.current
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        return process
+    }
+
+    /// Runs a command that takes as long as the user does, like a sign-in in the browser, in a
+    /// terminal of its own. `said` gets all it has printed so far each time there is more, `done`
+    /// how it ended; both on a queue of their own. nil when it can't start.
+    public static func start(_ arguments: [String], tool: String, project: String?, path: String? = nil, said: @escaping @Sendable (String) -> Void,
+                             done: @escaping @Sendable (Bool, String) -> Void) -> Process? {
+        guard let process = process(arguments, tool: tool, pty: true, project: project, path: path) else { return nil }
+        let pipe = Pipe(), queue = DispatchQueue(label: "omux.agent-command")
+        var output = Data()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        func read(_ more: Data) { output.append(more); said(plain(String(decoding: output, as: UTF8.self))) }
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let more = handle.availableData
+            if more.isEmpty { handle.readabilityHandler = nil } else { queue.async { read(more) } }
+        }
+        process.terminationHandler = { process in
+            // What it said last is still on its way.
+            queue.asyncAfter(deadline: .now() + 0.2) {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                done(process.terminationStatus == 0, plain(String(decoding: output, as: UTF8.self)))
+            }
+        }
+        do { try process.run() } catch { return nil }
+        return process
+    }
+
+    /// What a command wrote on its terminal, without colours. A link stays as its address.
+    static func plain(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{1b}\\]8;[^;]*;[^\u{07}\u{1b}]*(\u{07}|\u{1b}\\\\)", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\u{1b}(\\[[0-9;?]*[ -/]*[@-~]|\\][^\u{07}\u{1b}]*(\u{07}|\u{1b}\\\\)|[@-_])", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\^D|\u{04}|\u{08}|\r", with: "", options: .regularExpression)
+    }
+
+    /// The page a sign-in waits at, out of what the command printed: a whole line of its own.
+    public static func signInPage(in output: String) -> URL? {
+        output.split(separator: "\n", omittingEmptySubsequences: false).dropLast().lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.hasPrefix("http://") || $0.hasPrefix("https://") }.flatMap { $0.contains(" ") ? nil : URL(string: $0) }
+    }
+
+    /// Why a sign-in didn't work, from the command's last words.
+    public static func signInProblem(in output: String, server: String) -> String {
+        let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard var why = lines.last else { return "It stopped without a reason." }
+        if let found = why.range(of: "Couldn't complete authentication for \"\(server)\": ") { why = String(why[found.upperBound...]) }
+        why = why.replacingOccurrences(of: "SDK auth failed: ", with: "")
+        if why.contains("ECONNREFUSED") { why = "Nothing answers at the server’s address." }
+        if why.contains("access_denied") { why = "Access wasn’t allowed on the sign-in page." }
+        return why.count > 220 ? String(why.prefix(220)) + "…" : why
     }
 
     public static func validName(_ name: String) -> Bool {
@@ -411,125 +505,6 @@ public enum AgentConfig {
         }
     }
 
-    // MARK: MCP
-
-    public static func mcp(project: String) -> Overview {
-        var rows: [Row] = []
-        let config = json("\(home)/.claude.json") ?? [:]
-        let projectConfig = (config["projects"] as? [String: Any])?[project] as? [String: Any] ?? [:]
-        let disabled = Set(projectConfig["disabledMcpjsonServers"] as? [String] ?? [])
-        func add(_ servers: [String: Any], scope: String, arg: String) {
-            for (name, value) in servers.sorted(by: { $0.key < $1.key }) {
-                guard let server = value as? [String: Any] else { continue }
-                let off = disabled.contains(name) || server["disabled"] as? Bool == true
-                let remote = server["url"] != nil
-                rows.append(Row(name: name, detail: transport(of: server), note: scope, state: off ? "off" : "on",
-                                actions: (remote ? ["login", "logout"] : []) + ["remove"], arg: arg))
-            }
-        }
-        add(config["mcpServers"] as? [String: Any] ?? [:], scope: "user", arg: "user")
-        add(projectConfig["mcpServers"] as? [String: Any] ?? [:], scope: "project (local)", arg: "local")
-        add(json("\(project)/.mcp.json")?["mcpServers"] as? [String: Any] ?? [:], scope: ".mcp.json", arg: "project")
-        for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
-            for file in ["\(plugin.path)/.mcp.json", "\(plugin.path)/mcp.json"] {
-                guard let servers = json(file)?["mcpServers"] as? [String: Any] else { continue }
-                for (name, value) in servers.sorted(by: { $0.key < $1.key }) {
-                    guard let server = value as? [String: Any] else { continue }
-                    rows.append(Row(name: "\(plugin.shortName):\(name)", detail: transport(of: server), note: "plugin", state: "on"))
-                }
-            }
-        }
-        let on = rows.filter { $0.state == "on" }.count
-        return Overview(title: "MCP servers", summary: "\(on) enabled of \(rows.count) configured. Changes apply to sessions started afterwards.",
-                        rows: rows, command: "/mcp", form: "mcp", kind: "mcp")
-    }
-
-    /// One server's live state, from `claude mcp list`.
-    public struct Health: Equatable {
-        /// "on" connected, "ask" needs sign-in, "off" failed or disabled.
-        public var state: String
-        public var note: String
-        public var target: String
-    }
-
-    /// Asks the CLI to connect to every server, the way a new session would, and reads what it
-    /// says: connected, needs authentication, or failed with the reason. Takes a few seconds,
-    /// since it starts the stdio servers. Keyed by server name as Claude Code shows it.
-    public static func mcpHealth(project: String? = nil) async -> [String: Health] {
-        parseMCPHealth(await run(["mcp", "list"], timeout: 90, project: project).output)
-    }
-
-    /// `name: target - ✔ Connected`, `! Needs authentication`, or `✘ Failed to connect — reason`.
-    public static func parseMCPHealth(_ output: String) -> [String: Health] {
-        var health: [String: Health] = [:]
-        let pattern = try! NSRegularExpression(pattern: #"^(.+?): (.*?) - (✔|✓|!|⚠|✘|✗) (.*)$"#)
-        for line in output.split(separator: "\n") {
-            let text = String(line).trimmingCharacters(in: .whitespaces)
-            guard let match = pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { continue }
-            func group(_ i: Int) -> String { Range(match.range(at: i), in: text).map { String(text[$0]) } ?? "" }
-            let name = group(1), target = group(2), mark = group(3), rest = group(4)
-            let state: String, note: String
-            switch mark {
-            case "✔", "✓": state = "on"; note = "Connected"
-            case "!", "⚠": state = "ask"; note = "Needs sign-in"
-            default:
-                state = "off"
-                let reason = rest.replacingOccurrences(of: "Failed to connect", with: "").trimmingCharacters(in: CharacterSet(charactersIn: " —-–"))
-                note = reason.isEmpty ? "Failed to connect" : "Failed: " + (reason.count > 140 ? String(reason.prefix(140)) + "…" : reason)
-            }
-            health[name] = Health(state: state, note: note, target: target.replacingOccurrences(of: #" \((HTTP|SSE|stdio)\)$"#, with: "", options: .regularExpression))
-        }
-        return health
-    }
-
-    /// The configured servers with their live state folded in, plus the ones only the CLI
-    /// knows: claude.ai connectors, plugin servers and built-ins. Sign-in and reconnect go
-    /// through the session's own /mcp dialog, so they apply to the running session.
-    public static func mcp(project: String, health: [String: Health]) -> Overview {
-        var overview = mcp(project: project)
-        var seen: Set<String> = []
-        for index in overview.rows.indices {
-            let row = overview.rows[index]
-            seen.insert(row.name)
-            guard let live = health[row.name] else { continue }
-            let scope = row.note
-            overview.rows[index].state = row.state == "off" ? "off" : live.state
-            overview.rows[index].note = row.state == "off" ? "\(scope) · Disabled" : "\(scope) · \(live.note)"
-            overview.rows[index].actions = Self.actions(for: live.state, remote: row.detail.hasPrefix("http") || row.detail.hasPrefix("sse"), configured: !row.arg.isEmpty)
-        }
-        for (name, live) in health.sorted(by: { $0.key < $1.key }) where !seen.contains(name) {
-            let source = name.hasPrefix("claude.ai ") ? "claude.ai" : name.hasPrefix("plugin:") ? "plugin" : "built-in"
-            overview.rows.append(Row(name: name, detail: live.target, note: "\(source) · \(live.note)", state: live.state,
-                                     actions: Self.actions(for: live.state, remote: live.target.hasPrefix("http"), configured: false)))
-        }
-        let on = overview.rows.filter { $0.state == "on" }.count
-        let ask = overview.rows.filter { $0.state == "ask" }.count
-        let off = overview.rows.filter { $0.state == "off" }.count
-        var parts = ["\(on) connected"]
-        if ask > 0 { parts.append("\(ask) need\(ask == 1 ? "s" : "") sign-in") }
-        if off > 0 { parts.append("\(off) failed or disabled") }
-        overview.summary = parts.joined(separator: " · ") + ". Sign in and reconnect act in this session; adding and removing apply to sessions started afterwards."
-        return overview
-    }
-
-    private static func actions(for state: String, remote: Bool, configured: Bool) -> [String] {
-        var actions: [String] = []
-        switch state {
-        case "ask": actions.append("login")
-        case "off": actions.append("reconnect")
-        default: if remote { actions.append("logout") }
-        }
-        if configured { actions.append("remove") }
-        return actions
-    }
-
-    private static func transport(of server: [String: Any]) -> String {
-        if let url = server["url"] as? String { return (server["type"] as? String ?? "http") + " " + url }
-        let command = server["command"] as? String ?? ""
-        let args = (server["args"] as? [String] ?? []).joined(separator: " ")
-        return [command, args].filter { !$0.isEmpty }.joined(separator: " ")
-    }
-
     // MARK: Plugins
 
     public struct Plugin {
@@ -539,7 +514,6 @@ public enum AgentConfig {
         public var scope: String
         public var path: String
         public var enabled: Bool
-        public var shortName: String { name }
     }
 
     public static func installedPlugins(project: String, registry path: String? = nil) -> [Plugin] {
@@ -582,28 +556,56 @@ public enum AgentConfig {
 
     // MARK: Skills, agents, commands
 
+    /// A value from the lines at the top of a skill, an agent or a command, on one line or written
+    /// over several.
     static func frontmatter(_ path: String, key: String) -> String? {
-        guard let data = FileManager.default.contents(atPath: path), let text = String(data: data, encoding: .utf8),
-              text.hasPrefix("---") else { return nil }
-        for line in text.split(separator: "\n").dropFirst().prefix(40) {
+        guard let data = FileManager.default.contents(atPath: path) else { return nil }
+        let lines = String(decoding: data.prefix(64 * 1024), as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.first?.hasPrefix("---") == true else { return nil }
+        var value: [String]?
+        for line in lines.dropFirst() {
             if line.hasPrefix("---") { break }
-            if line.hasPrefix("\(key):") {
-                var value = line.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces)
-                if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 { value = String(value.dropFirst().dropLast()) }
-                return value.count > 160 ? String(value.prefix(160)) + "…" : value
+            if value != nil {
+                // It goes on for as long as the lines are set in.
+                guard line.isEmpty || line.first?.isWhitespace == true else { break }
+                value?.append(line.trimmingCharacters(in: .whitespaces))
+            } else if line.hasPrefix(key + ":") {
+                value = [line.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces)]
             }
         }
-        return nil
+        guard var parts = value else { return nil }
+        // "description: >-" and "|": the text begins on the next line.
+        if parts[0].wholeMatch(of: #/[>|][+-]?\d*/#) != nil { parts.removeFirst() }
+        var text = parts.filter { !$0.isEmpty }.joined(separator: " ")
+        for quote in ["\"", "'"] where text.count >= 2 && text.hasPrefix(quote) && text.hasSuffix(quote) {
+            text = String(text.dropFirst().dropLast()).replacingOccurrences(of: quote == "'" ? "''" : "\\\"", with: quote)
+            break
+        }
+        return text.count > 160 ? String(text.prefix(160)) + "…" : text
     }
 
     public static func skills(project: String) -> Overview {
         var rows: [Row] = []
+        // Switched in /skills, by name.
+        var switched: [String: String] = [:]
+        for file in settingsFiles(project: project) {
+            switched.merge((json(file.path)?["skillOverrides"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }) { _, new in new }
+        }
         func add(root: String, source: String, prefix: String = "") {
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: root) else { return }
             for name in names.sorted() {
                 let file = "\(root)/\(name)/SKILL.md"
                 guard FileManager.default.fileExists(atPath: file) else { continue }
-                rows.append(Row(name: prefix + name, detail: frontmatter(file, key: "description") ?? "", note: source, state: "on"))
+                var row = Row(name: prefix + name, detail: frontmatter(file, key: "description") ?? "", note: source, state: "on")
+                if switched[row.name] == "off" {
+                    row.state = "off"
+                    row.status = "Off"
+                } else if frontmatter(file, key: "user-invocable") == "false" {
+                    row.status = "Only the agent uses it"
+                } else if switched[row.name] == "user-invocable-only" || frontmatter(file, key: "disable-model-invocation") == "true" {
+                    row.status = "Only you start it"
+                }
+                rows.append(row)
             }
         }
         add(root: "\(home)/.claude/skills", source: "user")
@@ -611,7 +613,7 @@ public enum AgentConfig {
         for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
             add(root: "\(plugin.path)/skills", source: "plugin " + plugin.name, prefix: plugin.name + ":")
         }
-        return Overview(title: "Skills", summary: "\(rows.count) available. Invoke one with /name.", rows: rows, command: "/skills")
+        return Overview(title: "Skills", summary: "\(rows.filter { $0.state == "on" }.count) available. Start one with /name.", rows: rows, command: "/skills")
     }
 
     public static func agents(project: String) -> Overview {
@@ -630,20 +632,23 @@ public enum AgentConfig {
             add(root: "\(plugin.path)/agents", source: "plugin " + plugin.name, prefix: plugin.name + ":")
         }
         return Overview(title: "Agents", summary: rows.isEmpty ? "No custom agents. Built-in ones such as general-purpose and Explore are always available." : "\(rows.count) custom, plus the built-in ones.",
-                        rows: rows, command: "/agents")
+                        rows: rows, command: "")
     }
 
     public static func commands(project: String) -> Overview {
         var rows: [Row] = []
-        func add(root: String, source: String) {
+        func add(root: String, source: String, prefix: String = "") {
             guard let enumerator = FileManager.default.enumerator(atPath: root) else { return }
             for case let path as String in enumerator where path.hasSuffix(".md") {
                 let name = String(path.dropLast(3)).replacingOccurrences(of: "/", with: ":")
-                rows.append(Row(name: "/" + name, detail: frontmatter("\(root)/\(path)", key: "description") ?? "", note: source, state: "on"))
+                rows.append(Row(name: "/" + prefix + name, detail: frontmatter("\(root)/\(path)", key: "description") ?? "", note: source, state: "on"))
             }
         }
         add(root: "\(home)/.claude/commands", source: "user")
         add(root: "\(project)/.claude/commands", source: "project")
+        for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
+            add(root: "\(plugin.path)/commands", source: "plugin " + plugin.name, prefix: plugin.name + ":")
+        }
         return Overview(title: "Custom commands", summary: "\(rows.count) defined.", rows: rows.sorted { $0.name < $1.name }, command: "/help")
     }
 
@@ -655,23 +660,49 @@ public enum AgentConfig {
     }
 
     public static func hooks(project: String) -> Overview {
-        var rows: [Row] = []
-        for file in settingsFiles(project: project) {
-            guard let hooks = json(file.path)?["hooks"] as? [String: Any] else { continue }
-            for (event, value) in hooks.sorted(by: { $0.key < $1.key }) {
-                for group in value as? [[String: Any]] ?? [] {
-                    let matcher = group["matcher"] as? String ?? ""
-                    for hook in group["hooks"] as? [[String: Any]] ?? [] {
-                        var command = hook["command"] as? String ?? hook["type"] as? String ?? ""
-                        command = command.replacingOccurrences(of: "\n", with: " ")
-                        if command.count > 140 { command = String(command.prefix(140)) + "…" }
-                        rows.append(Row(name: event + (matcher.isEmpty ? "" : " · " + matcher), detail: command, note: file.source, state: "on"))
+        let files = settingsFiles(project: project).map { (json($0.path) ?? [:], $0.source) }
+        let off = files.last { $0.0["disableAllHooks"] != nil }?.0["disableAllHooks"] as? Bool == true
+        var rows = files.flatMap { hooks(in: $0.0, source: $0.1) }
+        for plugin in installedPlugins(project: project) where plugin.enabled && !plugin.path.isEmpty {
+            rows += hooks(in: json("\(plugin.path)/hooks/hooks.json") ?? [:], source: "plugin " + plugin.name)
+            // Written into the plugin's own file, or in another one it names.
+            switch json("\(plugin.path)/.claude-plugin/plugin.json")?["hooks"] {
+            case let hooks as [String: Any]: rows += self.hooks(in: hooks["hooks"] == nil ? ["hooks": hooks] : hooks, source: "plugin " + plugin.name)
+            case let file as String where !file.hasSuffix("hooks/hooks.json"):
+                rows += self.hooks(in: json((plugin.path as NSString).appendingPathComponent(file)) ?? [:], source: "plugin " + plugin.name)
+            default: break
+            }
+        }
+        if off { for index in rows.indices { rows[index].state = "off" } }
+        return Overview(title: "Hooks", summary: off ? "Switched off in the settings (disableAllHooks)." : hookCount(rows), rows: rows, command: "/hooks")
+    }
+
+    public static func hookCount(_ rows: [Row]) -> String {
+        guard !rows.isEmpty else { return "" }
+        let events = Set(rows.map { $0.name.split(separator: " ").first ?? "" }).count
+        return "\(rows.count) hook\(rows.count == 1 ? "" : "s") on \(events) event\(events == 1 ? "" : "s")"
+    }
+
+    /// The hooks of a settings file, each with what it runs, asks or calls.
+    static func hooks(in settings: [String: Any], source: String) -> [Row] {
+        (settings["hooks"] as? [String: Any] ?? [:]).sorted { $0.key < $1.key }.flatMap { event, groups in
+            (groups as? [[String: Any]] ?? []).flatMap { group in
+                let matcher = group["matcher"] as? String ?? ""
+                return (group["hooks"] as? [[String: Any]] ?? []).map { hook -> Row in
+                    let words: String
+                    switch hook["type"] as? String {
+                    case "prompt": words = "Asks: " + (hook["prompt"] as? String ?? "")
+                    case "agent": words = "Agent: " + (hook["prompt"] as? String ?? "")
+                    case "http": words = "Calls " + safe(hook["url"] as? String ?? "")
+                    case "mcp_tool": words = "Uses \(hook["tool"] as? String ?? "a tool") from \(hook["server"] as? String ?? "a server")"
+                    default: words = safe(([hook["command"] as? String ?? hook["type"] as? String ?? ""] + (hook["args"] as? [String] ?? [])).joined(separator: " "))
                     }
+                    let line = words.replacingOccurrences(of: "\n", with: " ")
+                    return Row(name: event + (matcher.isEmpty || matcher == "*" ? "" : " · " + matcher), detail: line.count > 140 ? String(line.prefix(140)) + "…" : line,
+                               note: source, state: "on")
                 }
             }
         }
-        return Overview(title: "Hooks", summary: rows.isEmpty ? "No hooks configured." : "\(rows.count) hooks across \(Set(rows.map { $0.name.split(separator: " ").first ?? "" }).count) events.",
-                        rows: rows, command: "/hooks")
     }
 
     public static func permissions(project: String) -> Overview {
@@ -680,7 +711,7 @@ public enum AgentConfig {
         for file in settingsFiles(project: project) {
             guard let permissions = json(file.path)?["permissions"] as? [String: Any] else { continue }
             if let m = permissions["defaultMode"] as? String { mode = m }
-            for (kind, state) in [("allow", "on"), ("deny", "off"), ("ask", "")] {
+            for (kind, state) in [("allow", "on"), ("deny", "bad"), ("ask", "ask")] {
                 for rule in permissions[kind] as? [String] ?? [] {
                     rows.append(Row(name: kind, detail: rule, note: file.source, state: state, actions: ["remove"], arg: file.path))
                 }

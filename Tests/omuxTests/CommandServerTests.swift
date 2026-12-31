@@ -30,9 +30,9 @@ final class CommandServerTests: XCTestCase {
         let server = CommandServer()
         let answered = expectation(description: "handler ran")
         answered.expectedFulfillmentCount = 2
-        server.handler = { request in
+        server.handler = { request, _ in
             answered.fulfill()
-            return CLIResponse(ok: true, session: CLISession(id: request.from, name: "x", provider: "shell", state: "running"))
+            return .answer(CLIResponse(ok: true, session: CLISession(id: request.from, name: "x", provider: "shell", state: "running")))
         }
         server.start()
         defer { server.stop() }

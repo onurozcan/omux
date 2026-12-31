@@ -42,6 +42,20 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertEqual(Set(try loaded.kept.map(text(of:))), [current, backup])
     }
 
+    /// Written by a version that kept a conversation outside the projects.
+    func testAWorkspaceSavedWithHeadquartersStillOpens() throws {
+        let tab = TabItem(name: "Session 1")
+        Persistence.save(Workspace(groups: [TabGroup(name: "app", tabs: [tab])], selectedTabID: tab.id), in: dir)
+        let url = Persistence.workspaceURL(in: dir)
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        saved["headquarters"] = ["tab": ["name": "HQ", "provider": "claude"], "scope": []]
+        try JSONSerialization.data(withJSONObject: saved).write(to: url)
+        let loaded = Persistence.loadWorkspace(in: dir)
+        XCTAssertEqual(loaded.workspace?.groups.first?.tabs.map(\.id), [tab.id])
+        XCTAssertEqual(loaded.workspace?.selectedTabID, tab.id)
+        XCTAssertTrue(loaded.kept.isEmpty)
+    }
+
     /// One session or project that can't be read is left out and the rest open. The file is
     /// kept too, since the next save writes the workspace without what was left out.
     func testOneUnreadableEntryDoesNotTakeTheWorkspaceWithIt() throws {
@@ -84,6 +98,32 @@ final class WorkspacePersistenceTests: XCTestCase {
         XCTAssertEqual(second.kept, first.kept)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(),
                        ["workspace.json", first.kept[0].lastPathComponent].sorted())
+    }
+
+    /// The backup is for a file that can't be read, not for one whose last project was deleted.
+    func testDeletedProjectsDoNotComeBack() throws {
+        Persistence.save(Workspace(groups: [TabGroup(name: "app")]), in: dir)
+        Persistence.save(Workspace(), in: dir)
+        let loaded = Persistence.loadWorkspace(in: dir)
+        XCTAssertEqual(loaded.workspace?.groups, [])
+        XCTAssertEqual(loaded.kept, [])
+
+        try write(#"{"groups": [{"name": "broken", "tabs": "not a list"}]}"#, to: Persistence.workspaceURL(in: dir))
+        XCTAssertEqual(Persistence.loadWorkspace(in: dir).workspace?.groups.map(\.name), ["app"], "none could be read")
+    }
+
+    func testALaunchOpensWhereOmuxWasLeft() throws {
+        let session = TabItem(name: "one"), app = TabGroup(name: "app", tabs: [session]), empty = TabGroup(name: "empty")
+        Persistence.save(Workspace(groups: [app, empty], shownGroupID: empty.id), in: dir)
+        let saved = try XCTUnwrap(Persistence.loadWorkspace(in: dir).workspace)
+        XCTAssertNil(saved.opening.session)
+        XCTAssertEqual(saved.opening.project, empty.id, "the start screen it was left on")
+
+        XCTAssertEqual(Workspace(groups: [app, empty], selectedTabID: session.id).opening.session, session.id)
+        let gone = Workspace(groups: [app], selectedTabID: UUID(), shownGroupID: UUID()).opening
+        XCTAssertEqual(gone.session, session.id, "the first there is")
+        XCTAssertNil(gone.project)
+        XCTAssertNil(Workspace(groups: [empty]).opening.session)
     }
 
     /// A workspace read in full opens as it was saved, with nothing copied beside it.

@@ -1,7 +1,7 @@
 import Sparkle
 import SwiftUI
 
-/// Sparkle updates: a daily check of the appcast on omux.app, and Help › Check for Updates….
+/// Sparkle updates: a daily check of the appcast on omux.app, and omux › Check for Updates….
 /// Only runs from an app bundle; `swift run` has no Info.plist for Sparkle to read.
 @MainActor
 final class Updater: ObservableObject {
@@ -91,11 +91,10 @@ struct CheckForUpdatesButton: View {
 /// Shown beside the settings button once Sparkle has found a newer version; opens its update window.
 struct UpdateAvailableButton: View {
     @ObservedObject private var updater = Updater.shared
-    var font: Font = .system(size: 11.5, weight: .medium)
 
     var body: some View {
         if let version = updater.availableVersion {
-            Button { updater.check() } label: { Image(systemName: "arrow.down.circle").font(font) }
+            Button { updater.check() } label: { Image(systemName: "arrow.down.circle").font(.system(size: 12, weight: .medium)) }
                 .help("Update to omux \(version)")
                 .accessibilityLabel("Update to omux \(version)")
         }

@@ -21,7 +21,7 @@ final class TranscriptModels {
 
     func clearAnswer(_ tab: UUID) { answers[tab] = nil }
 
-    // A Claude dialog in Inbox and its chat can overlap during navigation.
+    // Two views of a conversation can overlap for a moment during navigation.
     func show(_ model: SessionTranscript) {
         readers[ObjectIdentifier(model), default: 0] += 1
         model.resume()
@@ -42,6 +42,9 @@ final class TranscriptModels {
         }
         let model = SessionTranscript(tab: tab, provider: provider, claudeFile: claudeFile,
                                       findClaudeFile: { await Store.shared.findClaudeTranscript(for: tab.id) }, claudeFolder: claudeFolder, codexThread: codexThread)
+        // Without its hooks Claude Code doesn't say that it is on another conversation.
+        model.onFollow = { Store.shared.claudeMoved(tab.id, to: $0) }
+        model.onSetting = { AgentSwitch.shared.heard($0, $1, $2, for: tab.id, in: .shared) }
         models[tab.id] = model
         return model
     }
@@ -52,7 +55,7 @@ final class TranscriptModels {
     /// Drops the models of sessions that no longer exist, and the content of ones nothing has
     /// shown for a while, so a workspace of many sessions doesn't hold every conversation.
     func prune(keeping ids: Set<UUID>, store: Store) {
-        for id in models.keys where !ids.contains(id) { models[id]?.pause(); models[id] = nil; clearAnswer(id) }
+        for id in models.keys where !ids.contains(id) { models[id]?.pause(); models[id]?.unload(); models[id] = nil; clearAnswer(id) }
         for model in models.values {
             guard let since = model.pausedAt, Date().timeIntervalSince(since) > Self.unloadAfter else { continue }
             // A live Gemini process owns its stream. Resume its exact ID on the
@@ -60,7 +63,7 @@ final class TranscriptModels {
             if model.provider == .gemini {
                 guard store.releaseIdleGemini(model.tabID) else { continue }
             }
-            if model.memoryBytes > Self.unloadOver { model.unload() }
+            if model.memoryBytes > Self.unloadOver, !model.blocks.contains(where: \.isWaiting) { model.unload() }
         }
     }
     private static let unloadAfter: TimeInterval = 10 * 60

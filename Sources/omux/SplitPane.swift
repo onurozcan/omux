@@ -5,28 +5,31 @@ struct PaneTree: View {
     let node: PaneLayout
     let theme: Theme
     var path: [Bool] = []
+    /// The pointer is over this level's divider.
+    @State private var resizing = false
 
     var body: some View {
         switch node {
         case .session(let id):
-            let shape = RoundedRectangle(cornerRadius: Persistence.workspaceEnabled ? 11 : 8, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
             let selected = store.selectedTabID == id
             SplitPane(tabID: id, theme: theme)
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(Persistence.workspaceEnabled
-                    ? (selected ? WorkspaceStyle.accent.opacity(0.66) : WorkspaceStyle.stroke)
-                    : Color.primary.opacity(selected ? 0.45 : 0.1), lineWidth: 1).allowsHitTesting(false))
+                .overlay(shape.strokeBorder(selected ? WorkspaceStyle.accent.opacity(0.66) : WorkspaceStyle.stroke, lineWidth: 1).allowsHitTesting(false))
                 .padding(4)
                 .animation(.easeOut(duration: 0.12), value: selected)
-        case .split(let axis, let fraction, let first, let second):
+        case .split(let axis, _, let first, let second):
             GeometryReader { geo in
                 let total = axis == .horizontal ? geo.size.width : geo.size.height
-                let firstSize = Persistence.workspaceEnabled ? node.dividerPosition(total: total) : (total * fraction).rounded()
+                let firstSize = node.dividerPosition(total: total)
                 let handle = Rectangle().fill(Color.clear).contentShape(Rectangle())
                     .frame(width: axis == .horizontal ? 10 : nil, height: axis == .vertical ? 10 : nil)
                     .onHover { inside in
+                        guard inside != resizing else { return }
+                        resizing = inside
                         if inside { (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push() } else { NSCursor.pop() }
                     }
+                    .onDisappear { if resizing { NSCursor.pop(); resizing = false } }
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("pane-split"))
                         .onChanged { value in
                             let position = axis == .horizontal ? value.location.x : value.location.y
@@ -65,7 +68,7 @@ struct SplitPane: View {
     @ViewBuilder private var sessionBody: some View {
         DropIntoPane(target: tabID) { hooks in
         VStack(spacing: 0) {
-            PaneHeader(tabID: tabID, theme: theme)
+            PaneHeader(tabID: tabID)
                 .contentShape(Rectangle())
                 .onTapGesture { focus() }
                 .onDrag { NSItemProvider(object: tabID.uuidString as NSString) }
@@ -74,8 +77,7 @@ struct SplitPane: View {
                     TerminalHost(termView: term, theme: theme, onClick: {
                         if store.selectedTabID != tabID { store.selectedTabID = tabID }
                     }, onDragEdge: hooks.edgeChanged, onDropSession: hooks.dropped)
-                    .padding(Persistence.workspaceEnabled ? 9 : 0)
-                    .background(Color(nsColor: theme.background))
+                    .terminalMargin(theme)
                 }
                 .onTapGesture { if store.selectedTabID != tabID { store.selectedTabID = tabID } }
             } else {
@@ -110,7 +112,7 @@ struct PaneNumber: View {
             .foregroundStyle(selected ? WorkspaceStyle.accent : WorkspaceStyle.muted)
             .frame(width: 18, height: 18)
             .background(selected ? WorkspaceStyle.accent.opacity(0.13) : WorkspaceStyle.hover,
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .accessibilityLabel("Pane " + String(index + 1))
     }
 }
@@ -120,13 +122,8 @@ private struct PaneHeader: View {
     @ObservedObject private var peek = TerminalPeek.shared
     @AppStorage(Prefs.sessionView) private var view = "terminal"
     let tabID: UUID
-    let theme: Theme
 
-    private var transcript: Bool {
-        let own = store.group(containing: tabID)?.sessionView
-        return store.composerSessions.contains(tabID) || store.usesGemini(tabID) ||
-            (own?.isEmpty == false ? own : view) == "transcript"
-    }
+    private var transcript: Bool { SessionViewMode.showsTranscript(tabID, store: store, setting: view) }
 
     var body: some View {
         let selected = store.selectedTabID == tabID
@@ -137,22 +134,22 @@ private struct PaneHeader: View {
         GeometryReader { geo in
             let width = geo.size.width
             HStack(spacing: 5) {
-                if Persistence.workspaceEnabled, let index = ids.firstIndex(of: tabID), width >= 130 {
+                if let index = ids.firstIndex(of: tabID), width >= 130 {
                     PaneNumber(index: index, selected: selected)
                 }
                 if let color = state.statusColor ?? store.tab(tabID)?.color.color {
-                    StatusDot(color: color, pulsing: state.statusState == .working, size: 6)
+                    StatusDot(color: color, pulsing: state.shownState == .working, size: 6)
                 }
                 Text(name)
                     .lineLimit(1).truncationMode(.tail)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .help([name, state.statusLine(showFolder: false)].compactMap { $0 }.joined(separator: " · "))
-                if state.awaitsPermission, width >= 360 {
-                    PermissionButtons(tabID: tabID).controlSize(.mini)
+                if state.awaitsPermission, width >= 360, !(selected && transcript && !peeking) {
+                    PermissionButtons(tabID: tabID)
                 } else if width > 530, transcript, let model = TranscriptModels.shared.existing(tabID) {
-                    SessionReadout(tabID: tabID, model: model, terminal: false).fixedSize()
+                    SessionReadout(tabID: tabID, model: model).fixedSize()
                 } else if width >= 410, let line = state.statusLine(showFolder: false) {
                     Text(line).font(.caption2).lineLimit(1).frame(maxWidth: 85, alignment: .trailing)
                 }
@@ -186,14 +183,14 @@ private struct PaneHeader: View {
                         Button("Maximize Pane") { store.maximize(tabID) }
                         Button("Balance Panes") { store.tidyPanes() }
                         Divider()
-                        Button("Remove from Split", systemImage: "xmark") { store.removeFromSplit(tabID) }
+                        Button("Remove from Panes", systemImage: "xmark") { store.removeFromSplit(tabID) }
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 23, height: 23).contentShape(Rectangle())
                     }
                     .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
                     .help("Pane options").accessibilityLabel("Pane options for " + name)
                     if width >= 360 {
-                        action("xmark", "Remove from split and keep the session running") { store.removeFromSplit(tabID) }
+                        action("xmark", "Remove from panes and keep the session running") { store.removeFromSplit(tabID) }
                     }
                 }
                 .font(.system(size: 11, weight: .medium)).fixedSize()
@@ -202,9 +199,9 @@ private struct PaneHeader: View {
             .frame(width: width, height: geo.size.height)
             .foregroundStyle(WorkspaceStyle.muted)
         }
-        .frame(height: Persistence.workspaceEnabled ? 34 : 28)
+        .frame(height: 34)
         .clipped()
-        .background(Persistence.workspaceEnabled ? (selected ? WorkspaceStyle.selected : WorkspaceStyle.well) : Color(nsColor: theme.chrome))
+        .background(selected ? WorkspaceStyle.selected : WorkspaceStyle.well)
         .overlay(alignment: .bottom) { WorkspaceStyle.hairline.frame(height: 1).allowsHitTesting(false) }
     }
 
@@ -215,6 +212,6 @@ private struct PaneHeader: View {
 
     private func toggleTerminal() {
         store.selectedTabID = tabID
-        if peek.tabs.contains(tabID) { peek.hide(tabID) } else { peek.show(tabID, store: store) }
+        peek.toggle(tabID, store: store)
     }
 }

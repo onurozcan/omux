@@ -4,6 +4,8 @@ import Foundation
 /// MCP approval. A form asking for input needs the original client.
 struct CodexElicitation: Hashable {
     let detail: String
+    /// The first line of `detail`, when it says which tool is to be used.
+    let heading: String?
     private let toolCall: Bool
     private let persistence: Set<String>
 
@@ -32,13 +34,21 @@ struct CodexElicitation: Hashable {
 
         var source = server
         if let environment = params["environmentId"] as? String { source += " · " + environment }
-        if let tool = meta["tool_name"] as? String { source += " · " + tool }
-        var parts = [source, message]
+        var parts: [String]
+        if toolCall, let tool = meta["tool_name"] as? String {
+            heading = McpCall.title(server: source, tool: tool)
+            parts = [heading!]
+            // Codex's own wording says no more than that.
+            if message != "Allow the \(server) MCP server to run tool \"\(tool)\"?" { parts.append(message) }
+        } else {
+            heading = nil
+            parts = [source, message]
+        }
         if let arguments = meta["tool_params"] ?? meta["tool_params_display"], !(arguments is NSNull) {
             guard JSONSerialization.isValidJSONObject(arguments),
                   let data = try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys, .withoutEscapingSlashes])
             else { return nil }
-            if data.count > 2 { parts.append(String(decoding: data, as: UTF8.self)) }
+            if data.count > 2 { parts.append((arguments as? [String: Any]).map(McpCall.words) ?? String(decoding: data, as: UTF8.self)) }
         }
         detail = parts.joined(separator: "\n")
     }

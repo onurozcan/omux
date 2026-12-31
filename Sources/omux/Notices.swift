@@ -15,6 +15,12 @@ final class Notices: ObservableObject {
 
     @Published private(set) var list: [Notice] = []
 
+    /// The ones on show, at most three: the newest errors, then the newest results, which go by themselves.
+    var shown: [Notice] {
+        let errors = list.filter(\.isError).suffix(3), results = list.filter { !$0.isError }.suffix(3 - errors.count)
+        return list.filter { errors.contains($0) || results.contains($0) }
+    }
+
     private let resultLifetime: Duration
 
     init(resultLifetime: Duration = .seconds(6)) {
@@ -23,8 +29,8 @@ final class Notices: ObservableObject {
 
     func post(_ title: String, detail: String, isError: Bool) {
         let notice = Notice(title: title, detail: detail.trimmingCharacters(in: .whitespacesAndNewlines), isError: isError)
-        // The same failure again replaces the first instead of stacking up.
-        list.removeAll { $0.title == notice.title && $0.detail == notice.detail }
+        // The same failure again replaces the first instead of stacking up; of results, any newer one does.
+        list.removeAll { $0.title == notice.title && ($0.detail == notice.detail || !$0.isError && !isError) }
         list.append(notice)
         AccessibilityNotification.Announcement(title).post()
         guard !isError else { return }
@@ -41,11 +47,19 @@ final class Notices: ObservableObject {
 
 struct NoticeStack: View {
     @ObservedObject private var notices = Notices.shared
-    let theme: Theme
 
     var body: some View {
+        let shown = notices.shown, more = notices.list.count - shown.count
         VStack(spacing: 6) {
-            ForEach(notices.list.suffix(3)) { notice in
+            if more > 0 {
+                Text("+\(more) more")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(WorkspaceStyle.raised.shadow(.drop(radius: 6, y: 2)), in: Capsule())
+            }
+            ForEach(shown) { notice in
                 row(notice)
             }
         }
@@ -79,8 +93,8 @@ struct NoticeStack: View {
         }
         .font(.callout)
         .padding(10)
-        .background(Color(nsColor: theme.chrome), in: RoundedRectangle(cornerRadius: 8))
+        // The shadow is the card's alone: on the whole row its words would cast one as well.
+        .background(WorkspaceStyle.raised.shadow(.drop(radius: 6, y: 2)), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-        .shadow(radius: 6, y: 2)
     }
 }

@@ -54,6 +54,12 @@ public struct ChatBlock: Identifiable, Equatable, Encodable, Sendable {
     /// The page shows a Changes link on edits of Claude Code sessions.
     public var claude = false
     public var messageID: String?
+    /// A reply that is a plan, made in Codex's Plan mode.
+    public var plan = false
+    /// How long Codex worked on this prompt; for the other agents a note says it.
+    public var worked: String?
+    /// The Codex turn a prompt belongs to: a new session can carry on from there.
+    public var turnID: String?
     /// An overview omux drew itself, for /mcp and the like.
     public var info: AgentConfig.Overview?
     /// A prompt sent from the compose box that the agent hasn't recorded yet: "sent" while it
@@ -62,7 +68,7 @@ public struct ChatBlock: Identifiable, Equatable, Encodable, Sendable {
     /// Bumped whenever the block changes after it was first shown; the page redraws by it.
     public var rev = 0
 
-    private enum CodingKeys: String, CodingKey { case id, kind, text, time, tools, agentIDs, todos, images, model, tokensIn, tokensOut, claude, info, rev, pending }
+    private enum CodingKeys: String, CodingKey { case id, kind, text, time, tools, agentIDs, todos, images, model, tokensIn, tokensOut, claude, info, rev, pending, forks, plan, worked }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -77,6 +83,9 @@ public struct ChatBlock: Identifiable, Equatable, Encodable, Sendable {
         if !images.isEmpty { try c.encode(images, forKey: .images) }
         try c.encodeIfPresent(info, forKey: .info)
         try c.encodeIfPresent(pending, forKey: .pending)
+        if turnID != nil { try c.encode(true, forKey: .forks) }
+        if plan { try c.encode(true, forKey: .plan) }
+        try c.encodeIfPresent(worked, forKey: .worked)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(tokensIn, forKey: .tokensIn)
         try c.encodeIfPresent(tokensOut, forKey: .tokensOut)
@@ -92,7 +101,14 @@ public struct ToolRow: Identifiable, Equatable, Encodable, Sendable {
     public var name: String
     /// What the call was about, without the tool name: "src/app.tsx", "npm test".
     public var detail: String
+    /// What the agent says a command does: "Check the server". Shown in place of the command.
+    public var title: String?
+    /// The command in full, for the opened row.
+    public var command: String?
+    /// What came of it, in a few words: "42 lines", "Exit 1".
     public var result: String?
+    /// The line of a failed call's output that says why.
+    public var trouble: String?
     /// The result's text, for expanding the row.
     public var output: String?
     public var isError = false
@@ -105,6 +121,8 @@ public struct ToolRow: Identifiable, Equatable, Encodable, Sendable {
     public var questions: [Question] = []
     /// The file a Read, Edit or Write call named, in full.
     public var path: String?
+    /// The agent an Agent call started or a message went to, by Claude Code's ID for it.
+    public var agent: String?
     /// Where an edit landed in the file, found after the result arrived.
     public var line: Int?
     /// Images a tool returned, as data URLs.
@@ -113,14 +131,17 @@ public struct ToolRow: Identifiable, Equatable, Encodable, Sendable {
     public var trimmed = false
     public var running: Bool { result == nil }
 
-    private enum CodingKeys: String, CodingKey { case id, name, detail, result, output, isError, old, new, unified, questions, path, line, images, trimmed, running }
+    private enum CodingKeys: String, CodingKey { case id, name, detail, title, command, result, trouble, output, isError, old, new, unified, questions, path, agent, line, images, trimmed, running }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encode(detail, forKey: .detail)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(command, forKey: .command)
         try c.encodeIfPresent(result, forKey: .result)
+        try c.encodeIfPresent(trouble, forKey: .trouble)
         try c.encodeIfPresent(output, forKey: .output)
         try c.encode(isError, forKey: .isError)
         try c.encodeIfPresent(old, forKey: .old)
@@ -128,6 +149,7 @@ public struct ToolRow: Identifiable, Equatable, Encodable, Sendable {
         try c.encodeIfPresent(unified, forKey: .unified)
         if !questions.isEmpty { try c.encode(questions, forKey: .questions) }
         try c.encodeIfPresent(path, forKey: .path)
+        try c.encodeIfPresent(agent, forKey: .agent)
         try c.encodeIfPresent(line, forKey: .line)
         if !images.isEmpty { try c.encode(images, forKey: .images) }
         if trimmed { try c.encode(true, forKey: .trimmed) }

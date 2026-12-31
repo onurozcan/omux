@@ -11,13 +11,13 @@ private struct SettingNote: View {
 
 struct GeneralSettings: View {
     @AppStorage(Prefs.showFolderPath) private var showFolderPath = true
-    @AppStorage(Prefs.sidebarDensity) private var sidebarDensity = Persistence.workspaceEnabled ? "compact" : "comfortable"
+    @AppStorage(Prefs.sidebarDensity) private var sidebarDensity = "compact"
     @AppStorage(Prefs.sidebarLayout) private var sidebarLayout = "rail"
     @AppStorage(Prefs.usageInterval) private var usageInterval = 300.0
     @AppStorage(Prefs.previewWrapLines) private var wrapLines = true
     @AppStorage(Prefs.confirmQuit) private var confirmQuit = true
+    @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.openLinksIn) private var openLinksIn = "omux"
-    @AppStorage(Prefs.homeEnabled) private var homeEnabled = true
 
     var body: some View {
         Form {
@@ -27,8 +27,6 @@ struct GeneralSettings: View {
                     Text("In one list").tag("list")
                 }
                 .pickerStyle(.segmented)
-                Toggle(Persistence.workspaceEnabled ? "Show Workspace on the rail" : "Show Home on the rail", isOn: $homeEnabled)
-                    .onChange(of: homeEnabled) { _, on in if !on && HomeState.shared.page == .workspace { HomeState.shared.shown = false } }
                 Picker("Session spacing", selection: $sidebarDensity) {
                     Text("Comfortable").tag("comfortable")
                     Text("Compact").tag("compact")
@@ -45,6 +43,8 @@ struct GeneralSettings: View {
                 }
             }
             Section("App behavior") {
+                Toggle("Show omux in the menu bar", isOn: $menuBar).onChange(of: menuBar) { MenuBar.shared.apply() }
+                SettingNote("Its number says how many sessions wait for you. Click it to answer them, or to start something, from any app.")
                 Picker("Check usage limits every", selection: $usageInterval) {
                     Text("Minute").tag(60.0)
                     Text("5 minutes").tag(300.0)
@@ -60,51 +60,57 @@ struct GeneralSettings: View {
 }
 
 /// A small picture of the window in the theme and accent being chosen, so a choice shows
-/// before the window behind the settings is looked at.
+/// before the window behind the settings is looked at. The list and the chat have omux's own
+/// colours, light or dark; only the terminal has the theme's.
 private struct AppearancePreview: View {
     let theme: Theme
     let accent: Color
     let bubbles: String
 
     var body: some View {
-        let fg = Color(nsColor: theme.foreground)
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("project").font(.system(size: 8, weight: .semibold)).foregroundStyle(fg.opacity(0.55))
+                Text("project").font(.system(size: 9, weight: .semibold)).foregroundStyle(WorkspaceStyle.muted)
                 row("Session one", Palette.working, selected: true)
                 row("Session two", Palette.done, selected: false)
-                row("Shell", fg.opacity(0.3), selected: false)
+                row("Shell", WorkspaceStyle.stroke, selected: false)
                 Spacer(minLength: 0)
             }
             .padding(8)
-            .frame(width: 110, alignment: .leading)
-            .background(Color(nsColor: theme.chrome))
-            Rectangle().fill(fg.opacity(0.08)).frame(width: 1)
+            .frame(width: 100, alignment: .leading)
+            .background(WorkspaceStyle.navigation)
+            WorkspaceStyle.hairline.frame(width: 1)
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Spacer()
                     Text("Add a dark mode toggle")
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(bubbles == "tinted" ? fg.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(fg.opacity(bubbles == "plain" ? 0 : 0.12)))
+                        .background(bubbles == "tinted" ? WorkspaceStyle.well : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(bubbles == "plain" ? .clear : WorkspaceStyle.stroke))
                 }
                 Text("Done. The toggle is in ") + Text("settings/page.tsx").foregroundColor(accent) + Text(".")
                 Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Text("Message…").foregroundStyle(fg.opacity(0.4))
-                    Spacer()
-                    Image(systemName: "arrow.up").font(.system(size: 7, weight: .bold)).foregroundStyle(.white)
-                        .frame(width: 14, height: 14).background(accent, in: Circle())
-                }
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(fg.opacity(0.12)))
+                Text("Message…").foregroundStyle(WorkspaceStyle.faint)
+                    .padding(.horizontal, 7)
+                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    .background(WorkspaceStyle.paper, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WorkspaceStyle.stroke))
             }
             .font(.system(size: 9))
-            .foregroundStyle(fg)
+            .foregroundStyle(WorkspaceStyle.ink)
             .padding(9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(WorkspaceStyle.background)
+            WorkspaceStyle.hairline.frame(width: 1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("$ npm test").foregroundStyle(Color(nsColor: theme.foreground))
+                Text("24 passed").foregroundStyle(Color(nsColor: theme.swatch[1]))
+                Text("src/app.ts").foregroundStyle(Color(nsColor: theme.swatch[3]))
+            }
+            .font(.system(size: 9, design: .monospaced))
+            .padding(9)
+            .frame(width: 104, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .top)
             .background(Color(nsColor: theme.background))
         }
         .frame(height: 112)
@@ -116,11 +122,11 @@ private struct AppearancePreview: View {
     private func row(_ name: String, _ dot: Color, selected: Bool) -> some View {
         HStack(spacing: 5) {
             Circle().fill(dot).frame(width: 5, height: 5)
-            Text(name).font(.system(size: 8.5)).foregroundStyle(Color(nsColor: theme.foreground))
+            Text(name).font(.system(size: 9)).foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.text)
         }
         .padding(.horizontal, 5)
         .frame(maxWidth: .infinity, minHeight: 15, alignment: .leading)
-        .background(Color(nsColor: theme.foreground).opacity(selected ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 4))
+        .background(selected ? WorkspaceStyle.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -139,14 +145,9 @@ struct AppearanceSettings: View {
                       systemIsDark: systemAppearance.isDark)
     }
 
-    private var selectedDark: Theme {
-        let candidate = Theme(rawValue: darkTheme)
-        return (candidate?.isLight == false ? candidate : nil) ?? .black
-    }
-
-    private var selectedLight: Theme {
-        let candidate = Theme(rawValue: lightTheme)
-        return (candidate?.isLight == true ? candidate : nil) ?? .light
+    /// The theme chosen for the light or the dark half of the day.
+    private func chosen(isDark: Bool) -> Theme {
+        Theme.resolve(followSystem: true, manual: theme, dark: darkTheme, light: lightTheme, systemIsDark: isDark)
     }
 
     var body: some View {
@@ -171,11 +172,11 @@ struct AppearanceSettings: View {
                 swatches(followSystem && systemAppearance.isDark ? "Dark — Active" : "Dark", Theme.darkThemes, isLightGroup: false)
                 swatches(followSystem && !systemAppearance.isDark ? "Light — Active" : "Light", Theme.lightThemes, isLightGroup: true)
                 SettingNote(followSystem
-                    ? "Switches automatically between your chosen Dark and Light themes as macOS changes appearance."
-                    : "Colours for terminals, the transcript view, the file editor and the window.")
+                    ? "Switches between your dark and light theme as macOS changes its appearance."
+                    : "A theme colors terminals and the text of files and notes. The rest of the window turns light or dark to match.")
             }
             Section("Accent") {
-                Picker("Accent colour", selection: $accent) {
+                Picker("Accent color", selection: $accent) {
                     ForEach(Appearance.accents, id: \.id) { choice in
                         HStack(spacing: 8) {
                             Circle().fill(Color(nsColor: Appearance.accent(choice.id, theme: current))).frame(width: 10, height: 10)
@@ -184,10 +185,10 @@ struct AppearanceSettings: View {
                         .tag(choice.id)
                     }
                 }
-                SettingNote("Choose the color of links and selection in the terminal and editor.")
+                SettingNote("Links and highlights in the chat and the panels.")
             }
-            Section("Status colours") {
-                Toggle("Colour-blind friendly", isOn: $colorBlindPalette)
+            Section("Status colors") {
+                Toggle("Color-blind friendly", isOn: $colorBlindPalette)
                 HStack(spacing: 12) {
                     statusSwatch("Working", Palette.working)
                     statusSwatch("Needs you", Palette.needs)
@@ -216,7 +217,7 @@ struct AppearanceSettings: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                 ForEach(themes) { option in
                     let isSelected = followSystem
-                        ? (isLightGroup ? option == selectedLight : option == selectedDark)
+                        ? option == chosen(isDark: !isLightGroup)
                         : option == current
                     Button {
                         if followSystem {
@@ -251,8 +252,8 @@ struct AppearanceSettings: View {
                                 .padding(.vertical, 4)
                                 .background(Color(nsColor: option.chrome))
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(isSelected ? Color.accent : Color.primary.opacity(0.12), lineWidth: isSelected ? 2 : 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isSelected ? Color.accent : Color.primary.opacity(0.12), lineWidth: isSelected ? 2 : 1))
                     }
                     .buttonStyle(.plain)
                     .help(option.label)
@@ -276,10 +277,10 @@ struct SessionSettings: View {
             Section("View") {
                 Picker("Show agent sessions as", selection: $sessionView) {
                     Text("Terminal").tag("terminal")
-                    Text("Transcript").tag("transcript")
+                    Text("Chat").tag("transcript")
                 }
                 .pickerStyle(.segmented)
-                SettingNote(Persistence.workspaceEnabled ? "Projects can override this view. Gemini opens in chat. Press ⌥⌘P to peek at the terminal." : "Projects can override this view. Press ⌥⌘P to peek at the terminal.")
+                SettingNote("Projects can override this view. Gemini opens in chat. Press ⌥⌘P to peek at the terminal.")
             }
             Section("Startup") {
                 Picker("Play in a shell starts", selection: $playAgent) {
@@ -300,7 +301,7 @@ struct SessionSettings: View {
             }
             Section("Integration") {
                 Toggle("Give sessions the omux command", isOn: $cliEnabled)
-                SettingNote("The omux command can list sessions, read terminal output and start sessions in the same project. Changes apply at launch.")
+                SettingNote("The omux command can list sessions, read terminal output and start sessions in the same project. omux asks you before an agent opens a shell or types into one. Changes apply at launch.")
             }
         }
         .formStyle(.grouped)
@@ -317,7 +318,7 @@ struct NotificationSettings: View {
     var body: some View {
         Form {
             Section("Notify me") {
-                Toggle("When a session needs me", isOn: $notifyNeedsYou)
+                Toggle("When a session needs me or fails", isOn: $notifyNeedsYou)
                 Toggle("When a session finishes", isOn: $notifyDone)
                 Toggle("When a program in a session sends one", isOn: $notifyPrograms)
                 SettingNote("Alerts apply to sessions in the background. Terminal notifications use OSC 9 or OSC 777.")
@@ -345,9 +346,9 @@ struct TextSettings: View {
     @AppStorage(Prefs.fontSize) private var fontSize = Fonts.defaultSize
     @AppStorage(Prefs.transcriptFont) private var transcriptFont = ""
     @AppStorage(Prefs.transcriptSize) private var transcriptSize = 12.0
-    @AppStorage(Prefs.transcriptWidth) private var transcriptWidth = "full"
+    @AppStorage(Prefs.transcriptWidth) private var transcriptWidth = TranscriptStyle.defaultWidth
     @AppStorage(Prefs.transcriptDensity) private var transcriptDensity = "comfortable"
-    @AppStorage(Prefs.transcriptLayout) private var transcriptLayout = "cards"
+    @AppStorage(Prefs.transcriptLayout) private var transcriptLayout = TranscriptStyle.defaultLayout
     @AppStorage(Prefs.transcriptBubbles) private var transcriptBubbles = "tinted"
     @AppStorage(Prefs.transcriptTimestamps) private var transcriptTimestamps = true
 
@@ -358,19 +359,20 @@ struct TextSettings: View {
                     Text("System Mono").tag("")
                     ForEach(Fonts.monospaceFamilies, id: \.self) { Text($0).tag($0) }
                 }
-                Stepper("Size  \(Int(fontSize)) pt", value: $fontSize, in: Fonts.sizes)
-                SettingNote("Also used in the file editor and code blocks. Adjust with ⌘+ and ⌘−.")
+                LabeledContent("Size") { Stepper("\(Int(fontSize)) pt", value: $fontSize, in: Fonts.sizes) }
+                SettingNote("The file editor and code in the chat use this font too. ⌘+ and ⌘− change the size of the terminal or the chat, whichever is on show.")
             }
             Section("Chat") {
                 Picker("Font", selection: $transcriptFont) {
                     ForEach(Appearance.transcriptFonts, id: \.id) { Text($0.label).tag($0.id) }
                 }
-                Stepper("Size  \(Int(transcriptSize)) pt", value: $transcriptSize, in: Appearance.transcriptSizes)
-                Picker("Turns", selection: $transcriptLayout) {
+                LabeledContent("Size") { Stepper("\(Int(transcriptSize)) pt", value: $transcriptSize, in: Appearance.transcriptSizes) }
+                Picker("Layout", selection: $transcriptLayout) {
+                    Text("Chat").tag("chat")
                     Text("Cards").tag("cards")
                     Text("Plain").tag("plain")
                 }
-                SettingNote("Cards group each prompt with its steps and answer. Older turns fold automatically.")
+                SettingNote("Chat and Cards fold an answer's steps and the older turns. Plain shows everything as it came.")
                 Picker("Width", selection: $transcriptWidth) {
                     ForEach(Appearance.widths, id: \.id) { Text($0.label).tag($0.id) }
                 }
@@ -386,7 +388,7 @@ struct TextSettings: View {
                 // A card's header has no bubble to style.
                 .disabled(transcriptLayout == "cards")
                 Toggle("Show the time on your messages", isOn: $transcriptTimestamps)
-                if transcriptLayout == "cards" { SettingNote("Switch to Plain to style your message bubbles.") }
+                if transcriptLayout == "cards" { SettingNote("Cards have no message bubble to style.") }
             }
         }
         .formStyle(.grouped)

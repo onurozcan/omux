@@ -13,6 +13,20 @@ public enum ClaudePaths {
 
     /// ~/.claude/projects/<project> on this machine for a session's working folder.
     public static func projectURL(for directory: String) -> URL {
-        URL(fileURLWithPath: NSHomeDirectory() + "/.claude/projects/" + projectFolder(for: directory))
+        URL(fileURLWithPath: projects() + "/" + projectFolder(for: directory))
+    }
+
+    /// The folder with every project's conversations. `config` is where Claude Code keeps everything
+    /// when that isn't ~/.claude: CLAUDE_CONFIG_DIR, as for a second account.
+    public static func projects(config: String? = nil) -> String {
+        (config ?? NSHomeDirectory() + "/.claude") + "/projects"
+    }
+
+    /// That folder, by the path Claude Code gives for a conversation; nil for ~/.claude.
+    public static func config(of transcript: String) -> String? {
+        let projects = URL(fileURLWithPath: (transcript as NSString).expandingTildeInPath).deletingLastPathComponent().deletingLastPathComponent()
+        guard projects.lastPathComponent == "projects",
+              projects.resolvingSymlinksInPath() != URL(fileURLWithPath: Self.projects()).resolvingSymlinksInPath() else { return nil }
+        return projects.deletingLastPathComponent().path
     }
 }
