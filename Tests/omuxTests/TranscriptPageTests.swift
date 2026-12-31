@@ -2198,7 +2198,9 @@ final class TranscriptPageTests: XCTestCase {
         // Smaller, as large as it was, and smaller again: the page took its own way up for the reader's.
         for (step, height) in [580.0, 440, 300, 600, 430, 600, 520].enumerated() {
             try await resize(height)
-            let left = await fromEnd()
+            // The page is told of its size with its next frame, which a busy Mac takes a while for.
+            var left = await fromEnd()
+            for _ in 0..<150 where abs(left) > 1 { try await Task.sleep(for: .milliseconds(20)); left = await fromEnd() }
             XCTAssertEqual(left, 0, accuracy: 1, "step \(step), at \(height)")
         }
     }
@@ -2243,13 +2245,15 @@ final class TranscriptPageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(800))
         let now = await page.run("String(top_(7))")
         XCTAssertEqual(now, was, "the page stays where it is read")
-        // Back at the end it follows again.
-        _ = await page.run("scrollTo(0,document.body.scrollHeight); 'ok'")
+        // Back at the end it follows again, also when more comes before the page is told of the scroll.
+        _ = await page.run("scrollTo(0,document.body.scrollHeight); more('a',[{id:7,rev:2,kind:'assistant',text:words+words+words+7}],\(working)); 'ok'")
+        try await waitUntil("not followed") { await page.run("String(left())") == "0" }
+        // The wheel is told before the page has moved: what comes in between doesn't take it along.
+        try await Task.sleep(for: .milliseconds(700))
+        _ = await page.run("window.dispatchEvent(new WheelEvent('wheel',{deltaY:-40})); window.was=scrollY; more('a',[{id:7,rev:3,kind:'assistant',text:words.repeat(4)+7}],\(working)); 'ok'")
         try await Task.sleep(for: .milliseconds(100))
-        _ = await page.run("more('a',[{id:7,rev:2,kind:'assistant',text:words+words+words+7}],\(working)); 'ok'")
-        try await Task.sleep(for: .milliseconds(900))
-        left = await page.run("String(left())")
-        XCTAssertEqual(left, "0")
+        let kept = await page.run("String(scrollY-was)+' '+String(left()>100)")
+        XCTAssertEqual(kept, "0 true")
         // A message that is sent is shown, wherever the page was.
         _ = await page.run("window.dispatchEvent(new WheelEvent('wheel',{deltaY:-300})); scrollBy(0,-300); 'ok'")
         try await Task.sleep(for: .milliseconds(250))
@@ -2298,6 +2302,29 @@ final class TranscriptPageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(900))
         let left = await page.run("String(left())")
         XCTAssertEqual(left, "0")
+    }
+
+    /// A session just opened is put in its place a second time once it is drawn. On a busy Mac a
+    /// search, a scroll or a key came in between, and the page went back to its end.
+    func testWhatIsDoneWhileASessionOpensStays() async throws {
+        let (page, window) = try await scrollingPage()
+        defer { window.close() }
+        for act in ["omux.find(); document.querySelector('.find input').value='question'; document.querySelector('.find input').dispatchEvent(new Event('input'));",
+                    "dispatchEvent(new WheelEvent('wheel',{deltaY:-900})); scrollBy(0,-900);",
+                    "dispatchEvent(new KeyboardEvent('keydown',{key:'Home'})); scrollTo(0,0);"] {
+            _ = await page.run("document.querySelector('[data-close]').click(); draw('b',2); 'ok'")
+            try await Task.sleep(for: .milliseconds(60))
+            let there = await page.run("draw('a',30,{status:{state:'working'},going:true}); \(act) window.was=scrollY; String(left()>800)")
+            XCTAssertEqual(there, "true", act)
+            try await Task.sleep(for: .milliseconds(100))
+            // Nor does the agent's next word take the page along.
+            _ = await page.run("more('a',[{id:29,rev:1,kind:'assistant',text:words+words}],{status:{state:'working'},going:true}); 'ok'")
+            try await Task.sleep(for: .milliseconds(200))
+            let moved = await page.run("String(scrollY-was)")
+            XCTAssertEqual(moved, "0", act)
+            _ = await page.run("scrollTo(0,document.body.scrollHeight); 'ok'")
+            try await Task.sleep(for: .milliseconds(60))
+        }
     }
 
     /// With the search left open, another session said "1 of 15" without showing that one, and

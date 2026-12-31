@@ -794,14 +794,12 @@ final class ClaudeHooksTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(260))
         XCTAssertNil(link.unconfirmed)
         link.expect("Lost", within: .milliseconds(20))
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(link.unconfirmed, "Lost")
+        try await waitUntil { link.unconfirmed == "Lost" }
         link.receive("UserPromptSubmit", ["prompt": "Lost"])
         XCTAssertNil(link.unconfirmed)
         // The conversation has it although the hooks said nothing: they aren't waited for any more.
         link.expect("Silent", within: .milliseconds(20))
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(link.unconfirmed, "Silent")
+        try await waitUntil { link.unconfirmed == "Silent" }
         link.wentSilent()
         XCTAssertNil(link.unconfirmed)
         XCTAssertFalse(link.connected)

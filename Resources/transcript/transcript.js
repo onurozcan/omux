@@ -1058,10 +1058,11 @@
       };
       place();
       if (switched && blocks.length) revealSession();
-      const session = sessionID;
+      const session = sessionID, was = moves;
       setTimeout(() => {
         if (session !== sessionID) return;
-        place();
+        // On a busy Mac a search, a scroll or a key can come before this, and it stays there.
+        if (moves === was) place();
         post({ type: 'rendered', session });
       }, 0);
     }
@@ -1549,6 +1550,9 @@
   }
   // Whether new text should be followed.
   function following() {
+    // They can be back at the end before the page is told of the scroll that took them there. Not
+    // right after they went up: that scroll may still be to come.
+    if (performance.now() - movedAt > 400) rejoin();
     if (parted) return false;
     if (performance.now() < gliding) return true;
     return window.innerHeight !== viewHeight || window.innerWidth !== viewWidth ? atEnd : nearBottom();
@@ -1556,10 +1560,11 @@
   // The reader went up, be it by a line: new text no longer moves the page, until they are back
   // at the end. Told by what they did, since the page scrolls by itself too.
   let parted = false;
+  let moves = 0, movedAt = -Infinity;   // how often they went up or to a found word, and when last
   const canScroll = () => document.body.scrollHeight - window.innerHeight > 8;
-  function part() { if (canScroll()) { parted = true; gliding = 0; } }
+  function part(told) { if (told) { moves++; movedAt = performance.now(); } if (canScroll()) { parted = true; gliding = 0; } }
   function rejoin() { if (parted && window.innerHeight + window.scrollY >= document.body.scrollHeight - 8 && !finder.holds()) parted = false; }
-  window.addEventListener('keydown', e => { if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) part(); });
+  window.addEventListener('keydown', e => { if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) part(true); });
   // The page only ever moves itself up when it gets shorter or its window taller: any other way
   // up is the reader's, with the scroll bar or a found word.
   let lastTop = 0, lastTall = 0;
@@ -1573,7 +1578,7 @@
   }, { passive: true });
   window.addEventListener('wheel', e => {
     if (e.deltaY >= 0) return;
-    part();
+    part(true);
     // It may have been a box in the page that scrolled, not the page.
     setTimeout(() => { rejoin(); noteEnd(); }, 150);
   }, { passive: true });
@@ -1687,7 +1692,7 @@
       if (stay) return;
       if (cardsOn && node && !hit.getClientRects().length) showBlock(Number(node.dataset.id));
       if (node?.matches('.cut') && hit.getBoundingClientRect().bottom > node.querySelector('.bubble').getBoundingClientRect().bottom - 60) { openPrompts.add(node.blockID); cutPrompt(node); }
-      part();
+      part(true);
       hit.scrollIntoView({ block: 'center' });
     },
     // While the hit one is at is on the screen, the page stays there, also at its end.
