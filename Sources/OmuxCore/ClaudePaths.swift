@@ -25,8 +25,10 @@ public enum ClaudePaths {
     /// That folder, by the path Claude Code gives for a conversation; nil for ~/.claude.
     public static func config(of transcript: String) -> String? {
         let projects = URL(fileURLWithPath: (transcript as NSString).expandingTildeInPath).deletingLastPathComponent().deletingLastPathComponent()
+        // By their paths: the address of a folder that isn't there yet, as before the first
+        // conversation on a Mac, has no slash at its end and would be another one.
         guard projects.lastPathComponent == "projects",
-              projects.resolvingSymlinksInPath() != URL(fileURLWithPath: Self.projects()).resolvingSymlinksInPath() else { return nil }
+              projects.resolvingSymlinksInPath().path != URL(fileURLWithPath: Self.projects()).resolvingSymlinksInPath().path else { return nil }
         return projects.deletingLastPathComponent().path
     }
 }

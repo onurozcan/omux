@@ -56,7 +56,8 @@ final class MarkdownPageTests: XCTestCase {
     }
 
     private func count(_ selector: String) async -> Int { Int(await run("document.querySelectorAll(\(quoted("#article " + selector))).length")) ?? -1 }
-    private func text(_ selector: String) async -> String { await run("document.querySelector(\(quoted("#article " + selector)))?.innerText") }
+    /// Without the line break that WebKit before macOS 27 puts after a block's text.
+    private func text(_ selector: String) async -> String { await run("document.querySelector(\(quoted("#article " + selector)))?.innerText.trim()") }
 
     private func until(_ script: String, within seconds: Double = 5) async -> Bool {
         let end = Date().addingTimeInterval(seconds)
@@ -314,7 +315,7 @@ final class MarkdownPageTests: XCTestCase {
     /// What stands in place of a picture stayed on the page when the text around it was written again.
     func testAPictureThatIsNotThereGoesWithItsText() async throws {
         try await show(try write("# One\n\n<img src=\"none.png\">\n\nWords."))
-        var there = await until("document.querySelector('#article .picture')?.innerText === 'none.png'")
+        var there = await until("document.querySelector('#article .picture')?.innerText.trim() === 'none.png'")
         XCTAssertTrue(there)
         try write("# Two\n\n<img src=\"none.png\">\n\nWords.")
         there = await until("document.getElementById('article').innerText.replace(/\\s+/g, ' ').trim() === 'Two none.png Words.'")
@@ -383,7 +384,7 @@ final class MarkdownPageTests: XCTestCase {
         let buttons = await run("Array.from(document.querySelectorAll('#article button'), button => button.nextSibling.textContent).join('|')")
         XCTAssertEqual(buttons, "<b>x</b>", "only omux's own code has a Copy button: another one could copy more than is seen")
         // A picture on a server is its words, and a link to it.
-        let badge = await run("document.querySelector('#article a.picture').href + ' ' + document.querySelector('#article a.picture').innerText")
+        let badge = await run("document.querySelector('#article a.picture').href + ' ' + document.querySelector('#article a.picture').innerText.trim()")
         XCTAssertEqual(badge, "https://example.com/badge.svg badge")
     }
 
@@ -403,7 +404,7 @@ final class MarkdownPageTests: XCTestCase {
         try await show(url)
         let drawn = await until("document.querySelectorAll('#article .picture').length === 3 && Array.from(document.querySelectorAll('#article img')).every(img => img.naturalWidth > 0)")
         XCTAssertTrue(drawn)
-        let words = await run("Array.from(document.querySelectorAll('#article .picture'), node => node.innerText).join()")
+        let words = await run("Array.from(document.querySelectorAll('#article .picture'), node => node.innerText.trim()).join()")
         XCTAssertEqual(words, "three,four,five")
     }
 

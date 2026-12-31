@@ -186,7 +186,11 @@ final class BrowserTests: XCTestCase {
         try await waitUntil("no error") { self.browser.error != nil }
         XCTAssertEqual(opened.count, 1)
 
-        browser.load("localhost:1")
+        // Nobody answers there any more. (Not a port like 1, which WebKit refuses by itself: before
+        // macOS 27 it shows an empty page then and reports nothing.)
+        let address = server.address
+        server.stop()
+        browser.load(address)
         try await waitUntil("no error") { self.browser.error != nil }
         XCTAssertEqual(opened.count, 1)
     }
