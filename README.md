@@ -23,6 +23,8 @@ Run [Claude Code](https://claude.com/claude-code), [Codex](https://developers.op
 
 [**Download the latest release**](https://github.com/onurozcan/omux/releases/latest) · signed and notarized · Apple Silicon, macOS 14+
 
+This page describes the next release. What it adds to the one you can download today is under [Unreleased](CHANGELOG.md#unreleased) in the changelog.
+
 ---
 
 ## Why omux
