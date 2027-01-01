@@ -213,7 +213,8 @@ final class PhoneServer: ObservableObject {
 
     // MARK: Listening
 
-    private func listen() {
+    /// By its name a phone finds this Mac under a new address too. macOS can forbid that one alone.
+    private func listen(named: Bool = true) {
         guard listener == nil else { return }
         retry?.cancel()
         do {
@@ -223,18 +224,13 @@ final class PhoneServer: ObservableObject {
             if !isOpen { parameters.requiredInterfaceType = .loopback }
             let wanted = port.flatMap { NWEndpoint.Port(rawValue: $0) }
             let listener = try NWListener(using: parameters, on: wanted ?? .any)
-            if isOpen, let own = try? identity() {
+            if named, isOpen, let own = try? identity() {
                 listener.service = .init(name: PairingCode.home(of: own.publicKey.rawRepresentation), type: RemoteNetwork.service)
             }
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self, let listener, self.listener === listener else { return }
-                        switch state {
-                        case .ready: self.listens(on: listener.port?.rawValue)
-                        case .failed: self.failed()
-                        default: break
-                        }
+                        if let self, let listener, self.listener === listener { self.heard(state) }
                     }
                 }
             }
@@ -259,6 +255,17 @@ final class PhoneServer: ObservableObject {
             listener.start(queue: DispatchQueue(label: "omux.phone.door", qos: .userInitiated))
         } catch { failed() }
         awake.follow(!phones.isEmpty)
+    }
+
+    func heard(_ state: NWListener.State) {
+        switch state {
+        case .ready: listens(on: listener?.port?.rawValue)
+        // It may not be found by its name. Calls come in all the same, and a phone has the address
+        // from the code.
+        case .waiting(.dns), .failed(.dns): close(); listen(named: false)
+        case .failed: failed()
+        default: break
+        }
     }
 
     private func listens(on now: UInt16?) {

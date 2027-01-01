@@ -1,3 +1,4 @@
+import dnssd
 import Network
 import OmuxRemote
 import XCTest
@@ -180,6 +181,18 @@ final class PhoneTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         let last = try Phone(jamie, code, secret: false)
         try await waitUntil("And it can call again") { last.opened }
+    }
+
+    /// macOS asks whether omux may be found in the network. A no there doesn't close the door.
+    func testAPhoneComesInWhenTheMacMayNotBeFoundByName() async throws {
+        let mac = server(.ephemeral()), code = try await code(mac), jamie = Noise.Key()
+        defer { mac.stop() }
+        mac.heard(.waiting(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied))))
+        XCTAssertNil(mac.listening)
+        try await waitUntil("It listens again") { mac.listening == code.port }
+        XCTAssertEqual(mac.shown?.code.port, code.port)
+        let phone = try Phone(jamie, code, secret: true)
+        try await waitUntil { phone.opened && mac.phones.count == 1 }
     }
 
     func testWhoCallsWithoutEndIsTurnedAwayAlone() {
