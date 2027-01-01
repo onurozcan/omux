@@ -16,3 +16,6 @@ DerivedData/
 *.log
 .wrangler/
 .build-al2*/
+
+# Written by xcodegen from ios/project.yml
+ios/Info.plist

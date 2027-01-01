@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A one-line explanation under a setting.
-private struct SettingNote: View {
+struct SettingNote: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {

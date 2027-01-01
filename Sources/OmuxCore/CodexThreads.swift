@@ -112,6 +112,9 @@ public struct CodexFileChange: Hashable {
         let shown = passages
         return !patch.isEmpty && shown.old == shown.new
     }
+
+    /// Whether its words and its lines tell all of it. A change without any text to it doesn't.
+    public var saysAll: Bool { kind == "delete" || patch.isEmpty && from != nil || !patch.isEmpty && !looksTheSame }
 }
 
 /// Some of a thread's items, oldest first, as the app-server returns them, and where the ones

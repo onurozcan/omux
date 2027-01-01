@@ -67,6 +67,12 @@ final class SettingsSigningKey {
         cached = key
         return key
     }
+
+    /// A key of its own for something else, which can't be told from this one or the other way
+    /// round. It is made when the first is.
+    @MainActor func derive(_ purpose: String) throws -> Data {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: try load(create: true), info: Data(purpose.utf8), outputByteCount: 32).withUnsafeBytes { Data($0) }
+    }
 }
 
 /// Open relative to a checked directory descriptor. Never follow a final link,

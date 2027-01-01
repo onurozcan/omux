@@ -55,6 +55,7 @@ Open a project and give Claude Code a bug report. Have Codex try a fix in its ow
 | **Live status** | Working, needs you or done, per session, with a line that says what its agent is doing, what it asks or what it did last. The Dock badge counts sessions waiting on you, and a notification brings you to the right one. |
 | **Allow or deny from the sidebar** | Choose Review beside a session to see the request and the permission scopes the agent offers. |
 | **Menu bar** | The number beside omux's mark is how many sessions wait for you. Click it to answer them, or to start something, from any app. |
+| **iPhone** | See your sessions, answer what they ask and start new ones from your phone: at home directly, elsewhere through a server of your own. The app isn't in the App Store yet, so for now you build it yourself. [docs/ios.md](docs/ios.md) |
 | **Go back to a message** | ↶ under each of your messages takes the chat, the files or both back to before it, with Undo. **Messages** (⌥⌘6) lists everything you wrote. |
 | **Commit from the chat** | **Commit…** under an answer has the session's files ticked and a title suggested. Commit on the branch or a new one, push, or go on to the pull request. |
 | **Panes** | Sessions of a project arranged in the window: a shell beside or below from a session's menu (⌘D, ⇧⌘D), the session you are in with ⌥⌘S, or drag one from the sidebar onto an edge; resize, move, maximize, and ⌥⌘ with an arrow to go to the next pane. One message box under them all writes to the active pane. One arrangement per project, saved. |

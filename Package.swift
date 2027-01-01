@@ -24,6 +24,8 @@ dependencies += [
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
 ]
 targets += [
+    // What the Mac app and the iPhone app (ios/) say to each other, and the encrypted way there.
+    .target(name: "OmuxRemote", path: "Sources/OmuxRemote"),
     // The `omux` tool; build.sh puts it in the app bundle at Contents/Resources/bin/omux.
     .executableTarget(name: "omux-cli", dependencies: ["OmuxCLIProtocol"], path: "Sources/omux-cli"),
     .executableTarget(
@@ -34,13 +36,14 @@ targets += [
             "OmuxCLIProtocol",
             "OmuxCore",
             "OmuxHostKit",
+            "OmuxRemote",
         ],
         path: "Sources/omux",
         // build.sh embeds Sparkle.framework in the app bundle; the binary finds it there.
         linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     ),
     // Tests launch the fixture directly from disk using #filePath.
-    .testTarget(name: "omuxTests", dependencies: ["omux", "OmuxCore"], exclude: ["Fixtures"]),
+    .testTarget(name: "omuxTests", dependencies: ["omux", "OmuxCore", "OmuxRemote"], exclude: ["Fixtures"]),
 ]
 #endif
 

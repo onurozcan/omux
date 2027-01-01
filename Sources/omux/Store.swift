@@ -372,6 +372,7 @@ final class Store: ObservableObject {
     /// Saves the layout and kills every session's process tree, running or not.
     func prepareForTermination() {
         CommandServer.shared.stop()
+        PhoneServer.shared.stop()
         PromptDelivery.shared.returnAll(in: self)
         save()
         HomeFeed.shared.write(keeping: Set(allTabs.map(\.tab.id)))

@@ -14,6 +14,9 @@ struct CodexApproval: Hashable, Identifiable {
     let edits: [CodexFileChange]
     private let offered: [Decision]
     let needsTerminalOptions: Bool
+    /// Whether `detail` and `edits` have all of what it would do. Without a command or a file's
+    /// text it says less than that.
+    let saysAll: Bool
     let profile: CodexPermissionProfile?
     let elicitation: CodexElicitation?
 
@@ -90,6 +93,7 @@ struct CodexApproval: Hashable, Identifiable {
             profile = nil
             offered = []
             needsTerminalOptions = false
+            saysAll = true
             return
         }
         elicitation = nil
@@ -100,6 +104,7 @@ struct CodexApproval: Hashable, Identifiable {
             detail = requested.detail
             offered = []
             needsTerminalOptions = false
+            saysAll = true
             return
         }
         profile = nil
@@ -115,6 +120,7 @@ struct CodexApproval: Hashable, Identifiable {
             summary += "\n" + extra.detail
         }
         detail = summary
+        saysAll = command ? params["command"] is String || params["networkApprovalContext"] is [String: Any] : !edits.isEmpty && edits.allSatisfy(\.saysAll)
         var raw: [Any]
         if let list = params["availableDecisions"], !(list is NSNull) {
             // A restricted list takes precedence over proposals and defaults.

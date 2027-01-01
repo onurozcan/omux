@@ -1,0 +1,57 @@
+# omux for the iPhone. `xcodegen` makes the Xcode project from this; see docs/ios.md.
+name: omux
+options:
+  bundleIdPrefix: net.pf1
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: L3DA4MMSS3
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+targets:
+  # What the phone and the Mac say to each other. The Mac app builds the same files.
+  OmuxRemote:
+    type: library.static
+    platform: iOS
+    sources: [../Sources/OmuxRemote]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.pf1.omux.remote
+  omux:
+    type: application
+    platform: iOS
+    dependencies:
+      - target: OmuxRemote
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+      # The chat's page, the same one the Mac shows.
+      - path: ../Resources/transcript
+        type: folder
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: omux
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        LSRequiresIPhoneOS: true
+        NSCameraUsageDescription: To scan the code your Mac shows.
+        NSFaceIDUsageDescription: So that only you can open omux and allow what an agent asks.
+        NSLocalNetworkUsageDescription: To reach omux on your Mac.
+        NSBonjourServices: [_omux._tcp]
+        CFBundleURLTypes:
+          - CFBundleURLName: net.pf1.omux.ios
+            CFBundleURLSchemes: [omux]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.pf1.omux.ios
+        # Here and not above: xcodegen gives every app the iPad as well.
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO

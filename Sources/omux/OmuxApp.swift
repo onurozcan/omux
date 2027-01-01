@@ -67,6 +67,8 @@ enum Prefs {
     static let notifyStyle = "notifyStyle"
     /// A macOS alert sound name, or "Default".
     static let notifySound = "notifySound"
+    /// With a phone connected, this Mac doesn't fall asleep while an agent works. On by default.
+    static let phoneKeepsAwake = "phoneKeepsAwake"
     static let welcomed = "welcomed"
     /// Sessions get the `omux` command line tool. On by default.
     static let cliEnabled = "cliEnabled"
@@ -95,7 +97,7 @@ enum Prefs {
     static let all = [confirmQuit, showFolderPath, usageInterval, theme, followSystemAppearance, darkTheme, lightTheme,
                       menuBar, autoResume, showFiles, showSidebar, filesByDate,
                       filesBrowserCollapsed, previewWrapLines, fontFamily, fontSize,
-                      notifyNeedsYou, notifyDone, notifyPrograms, cliEnabled, openLinksIn, playAgent, startWithoutHistory, bypassPermissions,
+                      notifyNeedsYou, notifyDone, notifyPrograms, cliEnabled, openLinksIn, phoneKeepsAwake, playAgent, startWithoutHistory, bypassPermissions,
                       sessionView, accent, transcriptFont, transcriptSize, transcriptWidth, transcriptDensity, transcriptBubbles, transcriptTimestamps]
 
     /// The chat used to fill the panel by default. Once, a width left at that moves to the
@@ -1013,6 +1015,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSUpdateDynamicServices()
         Notifier.shared.activate()
         MenuBar.shared.apply()
+        PhoneServer.shared.start()
         _ = Updater.shared
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             if ThreadNavigator.shared.handle(event, store: Store.shared) { return nil }

@@ -39,6 +39,8 @@ body.cards .turn-head .handed { order: -1; flex: 0 0 100%; }
 .assistant ul, .assistant ol { margin: 0 0 10px 0; padding-left: 22px; }
 .assistant li { margin: 3px 0; }
 .assistant li > p { margin: 0; }
+/* A task has its box where the others have their dot. */
+.assistant li:has(> input[type="checkbox"]), .assistant li:has(> p:first-child > input[type="checkbox"]) { list-style: none; margin-left: -20px; }
 .assistant h1, .assistant h2, .assistant h3, .assistant h4 { margin: 14px 0 6px 0; font-size: 13px; font-weight: 600; line-height: 1.3; }
 .assistant h1 { font-size: 15px; }
 .assistant blockquote { margin: 0 0 10px 0; padding: 2px 12px; border-left: 3px solid var(--line); color: var(--muted); margin-trim: block; }

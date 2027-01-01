@@ -48,6 +48,12 @@
 	<string>29</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>So the omux app on your iPhone finds this Mac in your network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_omux._tcp</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

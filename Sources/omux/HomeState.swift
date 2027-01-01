@@ -230,30 +230,15 @@ final class HomeDraft: ObservableObject {
 
     /// The project's sessions each work on a branch of their own: this one's is named after what it is to do.
     private func startInWorktree(_ tab: TabItem, group: TabGroup, text: String, _ mine: HomeFeed.Sent, in store: Store) {
-        guard let folder = group.localFolder else { return }
         let making = "Making a branch for it in \(group.name)…"
         notice = making
         Task {
-            let place = await Task.detached { () -> (branch: String, base: String)? in
-                guard let repo = Git.topLevel(folder), let base = Git.currentBranch(repo) else { return nil }
-                return (Self.branch(for: tab.name, taken: Set(Git.branches(repo))), base)
-            }.value
-            guard let place else {
-                // Not a repository after all: it works in the project's own folder.
-                if notice == making { notice = nil }
-                store.addSession(tab, to: group.id, select: false)
-                deliver(text, mine, to: tab.id, in: store)
-                return
-            }
-            store.createWorktreeSession(groupID: group.id, name: tab.name, branch: place.branch, base: place.base, provider: tab.provider,
-                                        setup: group.worktreeSetup, as: tab) { [weak self] problem in
-                guard let self else { return }
-                if self.notice == making { self.notice = nil }
-                if let problem {
-                    ComposeDrafts.giveBack(text, to: Self.id)
-                    self.notice = "No branch for it, so your message is back here: " + problem
-                } else { self.deliver(text, mine, to: tab.id, in: store) }
-            }
+            let problem = await store.addOnBranch(tab, to: group)
+            if notice == making { notice = nil }
+            if let problem {
+                ComposeDrafts.giveBack(text, to: Self.id)
+                notice = "No branch for it, so your message is back here: " + problem
+            } else { deliver(text, mine, to: tab.id, in: store) }
         }
     }
 
@@ -261,6 +246,27 @@ final class HomeDraft: ObservableObject {
         let slug = Git.slug(title).replacingOccurrences(of: "/", with: "-")
         let stem = slug.isEmpty ? "session" : slug
         return taken.contains(stem) ? (2...).lazy.map { "\(stem)-\($0)" }.first { !taken.contains($0) }! : stem
+    }
+}
+
+extension Store {
+    /// A session written for from elsewhere than its project, in the background, on a branch named
+    /// after what it is to do. Without a repository after all it works in the project's own folder.
+    /// Gives what went wrong.
+    func addOnBranch(_ tab: TabItem, to group: TabGroup) async -> String? {
+        guard let folder = group.localFolder else { return "This project has no folder." }
+        let place = await Task.detached { () -> (branch: String, base: String)? in
+            guard let repo = Git.topLevel(folder), let base = Git.currentBranch(repo) else { return nil }
+            return (HomeDraft.branch(for: tab.name, taken: Set(Git.branches(repo))), base)
+        }.value
+        guard let place else {
+            addSession(tab, to: group.id, select: false)
+            return nil
+        }
+        return await withCheckedContinuation { done in
+            createWorktreeSession(groupID: group.id, name: tab.name, branch: place.branch, base: place.base, provider: tab.provider,
+                                  setup: group.worktreeSetup, as: tab) { done.resume(returning: $0) }
+        }
     }
 }
 

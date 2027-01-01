@@ -38,6 +38,15 @@ final class ClaudeHooksTests: XCTestCase {
         let input = try XCTUnwrap(sent["tool_input"] as? [String: Any])
         XCTAssertEqual((input["content"] as? String)?.count, 40_002)
         XCTAssertEqual(input["file_path"] as? String, "/a")
+        XCTAssertEqual(sent["shortened"] as? Bool, true)
+        // A list that goes on says so as well.
+        for (count, cut) in [(200, false), (201, true)] {
+            payload["tool_name"] = "mcp__files__remove"
+            payload["tool_input"] = ["paths": Array(repeating: "a", count: count)]
+            let sent = try object(Data(try XCTUnwrap(ClaudeHook.request(event: "PermissionRequest", input: json(payload))?.text).utf8))
+            XCTAssertEqual(sent["shortened"] as? Bool, cut ? true : nil)
+            XCTAssertEqual(ClaudeRequest(sent)?.notes, cut ? ["Too long to show in full"] : [])
+        }
         XCTAssertNil(ClaudeHook.request(event: "PreCompact", input: json(payload)))
         XCTAssertNil(ClaudeHook.request(event: "Stop", input: Data("nope".utf8)))
     }

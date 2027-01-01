@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     enum Pane: String, Identifiable, CaseIterable {
-        case general, appearance, text, notifications, sessions, mcp, machines, migration, updates
+        case general, appearance, text, notifications, phone, sessions, mcp, machines, migration, updates
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -10,6 +10,7 @@ struct SettingsView: View {
             case .appearance: "Appearance"
             case .text: "Chat & terminal"
             case .notifications: "Notifications"
+            case .phone: "Phone"
             case .sessions: "Sessions"
             case .mcp: "Shared MCP"
             case .machines: "Machines"
@@ -23,6 +24,7 @@ struct SettingsView: View {
             case .appearance: "paintpalette"
             case .text: "textformat.size"
             case .notifications: "bell"
+            case .phone: "iphone"
             case .sessions: "rectangle.stack"
             case .mcp: "puzzlepiece.extension"
             case .machines: "network"
@@ -36,6 +38,7 @@ struct SettingsView: View {
             case .appearance: "Choose a theme, accent and status colors."
             case .text: "Adjust font sizes, conversation cards and message layout."
             case .notifications: "Choose which activity gets your attention."
+            case .phone: "See and answer your sessions from your iPhone."
             case .sessions: "Choose how agents start and what they can access."
             case .mcp: "Share tools across Claude Code, Codex and Gemini."
             case .machines: "Manage remote projects and sessions over SSH."
@@ -50,6 +53,7 @@ struct SettingsView: View {
             case .appearance: terms = "dark light macos system colour color blind contrast palette"
             case .text: terms = "transcript typography terminal editor mono plain chat cards layout code bubbles density width timestamps time"
             case .notifications: terms = "sound banner alerts done needs permission"
+            case .phone: terms = "iphone ios remote mobile pair qr code relay server awake sleep"
             case .sessions: terms = "auto resume launch history permissions bypass claude codex terminal play transcript cli integration start shell"
             case .mcp: terms = "server agent model context protocol transport stdio http bearer tools"
             case .machines: terms = "host connection server"
@@ -68,7 +72,7 @@ struct SettingsView: View {
     @FocusState private var searching: Bool
 
     private var sections: [(String, [Pane])] {
-        [("Preferences", [.general, .appearance, .text, .notifications]),
+        [("Preferences", [.general, .appearance, .text, .notifications, .phone]),
          ("Agents", [.sessions, .mcp, .machines]),
          ("Application", [.migration, .updates])]
     }
@@ -195,6 +199,7 @@ struct SettingsView: View {
         case .mcp: SharedMCPSettings()
         case .machines: MachinesSettings()
         case .notifications: NotificationSettings()
+        case .phone: PhoneSettings()
         case .migration: MigrationSettings()
         case .updates: Form { UpdateSettings() }.formStyle(.grouped)
         }

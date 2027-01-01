@@ -40,7 +40,7 @@ struct ClaudeRequest: Identifiable, Equatable {
         agentID = Self.agentID(payload)
         agent = agentID == nil ? nil : payload["agent_type"] as? String ?? "Background"
         tool = Self.row(name, input, folder: payload["folder"] as? String)
-        notes = Self.notes(name, input, tool)
+        notes = Self.notes(name, input, tool, shortened: payload["shortened"] as? Bool == true)
         purpose = ["Bash", "PowerShell"].contains(name) ? input["description"] as? String
             : McpCall.parts(name).flatMap { call in call.tool.map { McpCall.title(server: call.server, tool: $0) } }
         self.input = Self.key(input)
@@ -52,16 +52,17 @@ struct ClaudeRequest: Identifiable, Equatable {
         }
     }
 
-    private static func notes(_ name: String, _ input: [String: Any], _ tool: ToolRow) -> [String] {
+    private static func notes(_ name: String, _ input: [String: Any], _ tool: ToolRow, shortened: Bool) -> [String] {
         var notes: [String] = []
         if input["dangerouslyDisableSandbox"] as? Bool == true { notes.append("Outside the sandbox") }
         if input["replace_all"] as? Bool == true { notes.append("Replaces every occurrence") }
         if name == "Write", let path = tool.path, FileManager.default.fileExists(atPath: path) { notes.append("Replaces the file") }
         if input["edit_mode"] as? String == "delete" { notes.append("Deletes a cell") }
-        // The helper and the parser end what they cut with this.
-        if [tool.detail, tool.old, tool.new].contains(where: { $0?.hasSuffix("\n…") == true }) { notes.append("Too long to show in full") }
+        // The helper says so, and it and the parser end a text they cut with this.
+        if shortened || [tool.detail, tool.old, tool.new].contains(where: { $0?.hasSuffix("\n…") == true }) { notes.append(tooLong) }
         return notes
     }
+    static let tooLong = "Too long to show in full"
 
     static func key(_ input: [String: Any]) -> Data {
         (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data()

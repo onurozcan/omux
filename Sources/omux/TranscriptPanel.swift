@@ -392,123 +392,16 @@ struct TranscriptPanel: View {
 
     // MARK: What the page gets
 
-    /// Everything but the blocks, which travel separately so a status tick doesn't resend them.
-    private struct Envelope: Encodable {
-        struct Status: Encodable { var state: String; var detail: String?; var since: Int?; var workedFor: String?; var live: String?; var readsMidTurn = false }
-        struct Agent: Encodable {
-            var id: String
-            var description: String
-            var activity: String
-            var elapsed: String
-            var finished: Bool
-            var blocked: Bool
-            /// Started in the latest turn, whose step for it may not be saved yet.
-            var fresh: Bool
-            var codex = false
-            var gemini = false
-        }
-        struct Summary: Encodable { var started: Int?; var turns: Int; var files: Int; var branch: String?; var tokensOut: Int }
-        /// Who answers: names the replies in the chat layout.
-        var agent: String
-        var agentName: String
-        var summary: Summary?
-        var status: Status?
-        /// The agent's turn isn't over, also while it waits for the user and the page shows no status.
-        var going: Bool
-        /// Messages that wait are on the compose box, not on the page.
-        var queueElsewhere: Bool
-        var notice: String?
-        var truncated: Bool
-        var agents: [Agent]
-        /// The session's folder is a Git checkout, so the Changes tab has something to show.
-        var git: Bool
-        /// The last turn's line has the way to a commit.
-        var commit: Bool
-        /// The first message that can be gone back to, and the first block that goes while that is asked.
-        var back: Int?
-        var leaving: Int?
-    }
-
     private func envelope(_ runtime: TabRuntime) -> String {
-        var status: Envelope.Status?
-        // Decided here and not once the state has changed: a page told "done" and then "working"
-        // folds the turn's steps, opens them and folds them again. `workingSince` still being set
-        // means the change to done hasn't been handled yet.
-        let awaited = runtime.statusState == .done && provider == .claude && !replyLanded && (replyPending || workingSince != nil)
-        let live = shownLive
-        // A message taken while the agent works opens a turn of its own on the page: each has its
-        // own time, and ends with the time it counted. One it goes on with by itself counts on.
-        func since(_ working: Date?) -> Int? {
-            let start = provider == .gemini ? model.lastPrompt ?? working
-                : model.rested > 0 ? model.lastPrompt?.addingTimeInterval(model.rested) : [working, model.lastPrompt].compactMap { $0 }.max()
-            return start.map { Int($0.timeIntervalSince1970 * 1000) }
-        }
-        let asksFirst = runtime.asks?.isStart == true
-        if isAgent, asksFirst { status = .init(state: "blocked") }
-        else if isAgent, runtime.wants == nil {
-            switch runtime.statusState {
-            // In auto mode Claude Code can wait for an answer while its terminal says that it works.
-            case .working where hooks.shown == nil || hooks.shown?.agent != nil:
-                status = .init(state: "working", detail: retrying ?? runtime.statusDetail, since: since(workingSince), live: live, readsMidTurn: provider == .claude || provider == .codex && codex.canSend(tabID))
-            case .done where awaited:
-                status = .init(state: "working", since: since(workingSince ?? heldSince), live: live)
-            case .done:
-                status = .init(state: "done", detail: runtime.statusKind == TabRuntime.background ? runtime.statusDetail : nil, workedFor: model.worked, live: live)
-            case .blocked where runtime.awaitsQuestion:
-                status = .init(state: "blocked")
-            case .blocked where provider != .codex && !runtime.awaitsPermission && hooks.shown?.plan == nil
-                && model.pendingTool.map({ !["ExitPlanMode", "AskUserQuestion"].contains($0.name) }) ?? true:
-                status = .init(state: "blocked", detail: runtime.statusDetail ?? runtime.statusKind)
-            case .error:
-                status = .init(state: "error", detail: runtime.statusDetail)
-            case .idle where runtime.statusKind == "interrupted" && !model.endsWithInterruption:
-                status = .init(state: "interrupted")
-            default:
-                if runtime.exited, !model.blocks.isEmpty { status = .init(state: "stopped") }
-            }
-        }
-        let listed = agents.list(tabID, provider)
-        let children = Self.runs(of: listed) + listed.filter { $0.run == nil }.map { agent in
-            Envelope.Agent(id: agent.id, description: agent.name, activity: agent.label, elapsed: agent.elapsed,
-                           finished: agent.finished, blocked: agent.blocked, fresh: !agent.finished && isFresh(agent),
-                           codex: provider == .codex, gemini: provider == .gemini)
-        }
-        var summary: Envelope.Summary?
-        if model.promptCount >= 1 {
-            summary = .init(started: model.firstPrompt.map { Int($0.timeIntervalSince1970 * 1000) }, turns: model.promptCount,
-                            files: model.filesTouched.count, branch: store.tab(tabID)?.worktree?.branch, tokensOut: model.totalOut)
-        }
-        let envelope = Envelope(agent: provider.rawValue, agentName: provider.label, summary: summary, status: status,
-                                going: isAgent && !runtime.exited && (awaited || asksFirst || runtime.statusState == .working || runtime.statusState == .blocked),
-                                queueElsewhere: ComposeBox.holdsQueue(runtime),
-                                notice: model.blocks.isEmpty ? model.notice : nil,
-                                truncated: model.truncated, agents: children,
-                                git: hasGit,
-                                commit: uncommitted && !model.filesTouched.isEmpty && commits.drafts[tabID] == nil && CommitDesk.offers(tabID, in: store),
-                                back: GoBackDesk.offers(tabID, in: store) ? model.firstMessage : nil, leaving: backs.leaving[tabID])
-        let encoder = JSONEncoder()
-        // In one order: the page draws anew when this text is another one.
-        encoder.outputFormatting = .sortedKeys
-        let data = (try? encoder.encode(envelope)) ?? Data("{}".utf8)
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// The workflows at work, each as one line at the step that started it: their agents come and go.
-    private static func runs(of agents: [BackgroundAgent]) -> [Envelope.Agent] {
-        Dictionary(grouping: agents.filter { $0.run != nil }) { $0.run! }.sorted { $0.key.started < $1.key.started }.map { run, team in
-            .init(id: run.id, description: run.name, activity: "\(team.count) running" + (run.done > 0 ? ", \(run.done) done" : ""),
-                  elapsed: run.elapsedText, finished: false, blocked: team.contains(where: \.blocked), fresh: false)
-        }
-    }
-
-    /// Whether an agent no step on the page names belongs to the latest turn. One from an earlier
-    /// turn can run for hours: it isn't about what was asked since.
-    private func isFresh(_ agent: BackgroundAgent) -> Bool {
-        switch agent {
-        case .claude(let a): model.lastPrompt.map { a.started >= $0.addingTimeInterval(-2) } ?? false
-        case .codex(let a): !model.truncated && !model.blocks.contains { $0.agentIDs.contains(a.id) }
-        case .gemini: true
-        }
+        var envelope = ChatEnvelope(model, provider: provider, runtime: runtime,
+                                    turn: .init(workingSince: workingSince, heldSince: heldSince, replyPending: replyPending, live: shownLive, retrying: retrying),
+                                    branch: store.tab(tabID)?.worktree?.branch, agents: agents.list(tabID, provider))
+        envelope.queueElsewhere = ComposeBox.holdsQueue(runtime)
+        envelope.git = hasGit
+        envelope.commit = uncommitted && !model.filesTouched.isEmpty && commits.drafts[tabID] == nil && CommitDesk.offers(tabID, in: store)
+        envelope.back = GoBackDesk.offers(tabID, in: store) ? model.firstMessage : nil
+        envelope.leaving = backs.leaving[tabID]
+        return envelope.json
     }
 
     /// A click or focus in this pane makes it the selected session, so its border lights up.
@@ -539,14 +432,10 @@ struct TranscriptPanel: View {
     /// transcript: the text after the last reply marker, up to the prompt box.
     /// Whether the turn's reply is in the transcript: its last block of the conversation is the
     /// assistant's text, not the prompt or a tool call still ahead of it.
-    private var replyLanded: Bool {
-        model.blocks.last { [.user, .assistant, .tools, .thinking].contains($0.kind) }?.kind == .assistant
-    }
+    private var replyLanded: Bool { ChatEnvelope.replyLanded(model) }
 
     /// Whether the last reply in the transcript is this one.
-    private func recorded(_ text: String) -> Bool {
-        Self.isRecorded(text, last: model.blocks.last { $0.kind == .assistant }?.text)
-    }
+    private func recorded(_ text: String) -> Bool { ChatEnvelope.recorded(text, in: model) }
 
     static func isRecorded(_ text: String, last: String?) -> Bool {
         guard let last, !text.isEmpty else { return false }

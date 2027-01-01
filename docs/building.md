@@ -43,6 +43,8 @@ swift test
 
 The opt-in Codex integration checks are described in [codex.md](codex.md#checks). A GitHub Actions workflow builds and tests every pull request.
 
+The iPhone app has [its own steps](ios.md#building-it), and so has [its server](phone-server.md#trying-it-on-your-mac). With that server running, `OMUX_RELAY=ws://127.0.0.1:8799 swift test --filter PhoneTests` also goes through it.
+
 ### Measuring transcript and search performance
 
 Set `OMUX_PROFILE` to a Claude JSONL fixture to time transcript loading and the longest interval between main-thread checks. The WebKit test also reports median and 95th-percentile render and layout times for 40 updates to a 600-message conversation with 12 agents.

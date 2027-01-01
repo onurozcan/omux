@@ -229,9 +229,7 @@ struct TranscriptWebView: NSViewRepresentable {
         }
 
         private func send(blocks: String?, envelope: String, session: UUID) {
-            // The envelope is a JSON object; the blocks and the session slot into it as its first members.
-            let body = "{\"blocks\":" + (blocks ?? "null") + ",\"session\":\"\(session.uuidString)\"," + envelope.dropFirst()
-            webView?.evaluateJavaScript("omux.render(\(body))")
+            webView?.evaluateJavaScript("omux.render(\(ChatEnvelope.page(blocks: blocks, session: session, envelope)))")
         }
 
         static func themeJSON(_ theme: Theme, style: TranscriptStyle) -> String {

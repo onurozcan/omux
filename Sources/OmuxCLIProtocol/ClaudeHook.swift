@@ -31,7 +31,14 @@ public enum ClaudeHook {
     /// started: a card names a file by its place in there.
     public static func request(event: String, input: Data, folder: String? = nil) -> CLIRequest? {
         guard events.contains(event), let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else { return nil }
-        var kept = object.filter { fields.contains($0.key) }.mapValues { shorten($0) }
+        var kept = object.filter { fields.contains($0.key) }, isCut = false
+        for (name, value) in kept {
+            var cut = false
+            kept[name] = shorten(value, &cut)
+            if name == "tool_input", cut { isCut = true }
+        }
+        // Nobody should allow what they don't see all of without knowing it.
+        if isCut { kept["shortened"] = true }
         if let schema = object["requested_schema"] as? [String: Any] { kept["field_order"] = fieldOrder(schema, in: input) }
         if event == permission { kept["folder"] = folder }
         // The other events belong to the conversation these two name.
@@ -53,11 +60,16 @@ public enum ClaudeHook {
         return places.sorted { $0.at < $1.at }.map(\.name)
     }
 
-    private static func shorten(_ value: Any) -> Any {
+    private static func shorten(_ value: Any, _ cut: inout Bool) -> Any {
         switch value {
-        case let text as String: return text.count > longestText ? String(text.prefix(longestText)) + "\n…" : text
-        case let list as [Any]: return list.prefix(200).map(shorten)
-        case let object as [String: Any]: return object.mapValues(shorten)
+        case let text as String:
+            guard text.count > longestText else { return text }
+            cut = true
+            return String(text.prefix(longestText)) + "\n…"
+        case let list as [Any]:
+            if list.count > 200 { cut = true }
+            return list.prefix(200).map { shorten($0, &cut) }
+        case let object as [String: Any]: return object.mapValues { shorten($0, &cut) }
         default: return value
         }
     }

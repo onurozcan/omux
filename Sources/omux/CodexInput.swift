@@ -85,6 +85,15 @@ class AgentQuestions: ObservableObject, Identifiable {
         }
     }
 
+    /// Puts a whole answer in the place of what was there, as it comes from a phone.
+    func take(_ picked: Set<Int>, _ text: String, for prompt: Prompt) {
+        guard !sending else { return }
+        type(text, for: prompt)
+        let picked = picked.filter(prompt.choices.indices.contains)
+        if !picked.isEmpty, text.isEmpty || prompt.multiple { replies[prompt.id] = .choices(picked) }
+        else if text.isEmpty { replies[prompt.id] = nil }
+    }
+
     /// Every question that needs one has an answer.
     var complete: Bool { prompts.allSatisfy { $0.optional == true || !answers(for: $0).isEmpty } }
 
