@@ -15,6 +15,8 @@ final class PromptDelivery: ObservableObject {
         var echoed = true
         /// Go to the next session once it's sent.
         var advance = false
+        /// Written on a phone, where nobody sees the terminal: it goes to the agent, or nowhere.
+        var fromAfar = false
     }
 
     /// Waiting for the agent to come up.
@@ -29,6 +31,8 @@ final class PromptDelivery: ObservableObject {
     /// What was last sent to a session, and when; and how it stands in Claude Code's prompt box.
     private var typed: [UUID: (text: String, at: Date, message: ClaudeMessage?)] = [:]
     private var typing: [UUID: Task<ClaudeTyping.Outcome, Never>] = [:]
+    /// Sessions a phone has written to. What has to go there again goes as carefully.
+    private var afar: Set<UUID> = []
 
     // MARK: Notices
 
@@ -175,8 +179,8 @@ final class PromptDelivery: ObservableObject {
             if message.echoed { if !working { model?.sendEcho(message.text) } }
             else if !TranscriptParser.isCommand(message.text) { model?.echo(message.text, queued: working) }
         }
-        if store.runtime[id]?.provider == .claude { return await type(message.text, to: id, in: store, sending: show).value }
-        guard store.sendText(message.text, to: id, submit: true) else { return .interrupted }
+        if store.runtime[id]?.provider == .claude { return await type(message.text, to: id, in: store, fromAfar: message.fromAfar, sending: show).value }
+        guard store.sendText(message.text, to: id, submit: true, fromAfar: message.fromAfar) else { return .interrupted }
         typed[id] = (message.text, Date(), nil)
         show()
         return .sent
@@ -206,7 +210,7 @@ final class PromptDelivery: ObservableObject {
         } else if store.dialogOnScreen(id) {
             // The question had it. Again, ahead of what was written since.
             link?.clearUnconfirmed()
-            held[id, default: []].insert(.init(text: text), at: 0)
+            held[id, default: []].insert(.init(text: text, fromAfar: afar.contains(id)), at: 0)
             TranscriptModels.shared.existing(id)?.holdEcho(text)
             say(Self.holding, id, lasts: true)
             release(id, in: store)
@@ -256,13 +260,17 @@ final class PromptDelivery: ObservableObject {
     /// Types a message into Claude Code and sends it, once what was typed before it is out.
     /// `sending` comes right before its Return.
     @discardableResult
-    func type(_ text: String, to id: UUID, in store: Store, sending: @escaping () -> Void = {}) -> Task<ClaudeTyping.Outcome, Never> {
-        inTurn(id) { [weak self, weak store] in
-            guard let self, let store, let view = store.terminal(ifRunning: id) else { return .interrupted }
+    func type(_ text: String, to id: UUID, in store: Store, fromAfar: Bool = false, sending: @escaping () -> Void = {}) -> Task<ClaudeTyping.Outcome, Never> {
+        if fromAfar { afar.insert(id) }
+        return inTurn(id) { [weak self, weak store] in
+            guard let self, let store, let view = store.terminal(ifRunning: id), !fromAfar || store.agentIsInFront(id) else { return .interrupted }
             let generation = view.interruptGeneration, link = ClaudeHooks.shared.existing(id)
             let outcome = await ClaudeTyping.send(
-                text, local: store.group(containing: id)?.isRemote != true, to: view, left: self.typed[id]?.message,
-                goesOn: { store.terminal(ifRunning: id) === view && view.interruptGeneration == generation && !store.inputDialogOpen(id) },
+                text, local: store.group(containing: id)?.isRemote != true, to: view, left: self.typed[id]?.message, blindly: !fromAfar,
+                goesOn: {
+                    store.terminal(ifRunning: id) === view && view.interruptGeneration == generation && !store.inputDialogOpen(id)
+                        && (!fromAfar || store.agentIsInFront(id))
+                },
                 submitting: { message in
                     self.typed[id] = (text, Date(), message)
                     sending()
@@ -375,7 +383,7 @@ final class PromptDelivery: ObservableObject {
             _ = await ClaudeTyping.wait(0.3) { view.promptBox?.isEmpty == false }
             _ = await ClaudeTyping.clear(view)
         }
-        let back = model.endRecall().map { Message(text: $0) }
+        let back = model.endRecall().map { Message(text: $0, fromAfar: afar.contains(id)) }
         if !back.isEmpty { held[id, default: []].insert(contentsOf: back, at: 0) }
     }
 
@@ -528,17 +536,17 @@ extension Store {
     /// stopped session is started the way ▶ does and gets it once its agent is up. `done` says
     /// whether it was typed; when it wasn't, the text is left in the session's message box.
     /// With `select` off the session stays in the background, for one an agent writes to.
-    /// `patience` is how many seconds the agent has to come up.
-    func deliver(_ text: String, to id: UUID, select: Bool = true, patience: Int = 120, done: @escaping @MainActor (Bool) -> Void) {
+    /// `patience` is how many seconds the agent has to come up. `fromAfar`: see `PromptDelivery.Message`.
+    func deliver(_ text: String, to id: UUID, select: Bool = true, patience: Int = 120, fromAfar: Bool = false, done: @escaping @MainActor (Bool) -> Void) {
         let agent = tab(id).map(transcriptProvider(of:)) ?? .claude
         PastedText.remember(text)
         let text = Handoffs.joined(text, id, to: agent)
         if let rt = runtime[id], !rt.exited, rt.statusKind != "setup", TranscriptPanel.takesInput(rt), rt.provider != .codex || rt.tuiReady, !agentIsGone(id) {
             // Right behind another one: Claude Code would lose it.
             if agent == .claude, !inputDialogOpen(id), PromptDelivery.shared.isTaking(id) {
-                PromptDelivery.shared.queue(.init(text: text), for: id, in: self)
+                PromptDelivery.shared.queue(.init(text: text, fromAfar: fromAfar), for: id, in: self)
                 done(true)
-            } else { Task { done(await submit(text, to: id)) } }
+            } else { Task { done(await submit(text, to: id, fromAfar: fromAfar)) } }
             return
         }
         let asked = Date()
@@ -547,7 +555,9 @@ extension Store {
         Task { @MainActor in
             let delivery = PromptDelivery.shared
             let arrival = await delivery.comeUp(id, agent: agent.isAgent ? agent.label : "The agent", since: asked, patience: TimeInterval(patience), in: self)
-            if arrival == .ready, await submit(text, to: id) {
+            // Its terminal can stand there a moment before the connection that takes the message.
+            if fromAfar, arrival == .ready, agent == .codex { _ = await ClaudeTyping.wait(10) { CodexManager.shared.canSend(id) } }
+            if arrival == .ready, await submit(text, to: id, fromAfar: fromAfar) {
                 delivery.say(nil, id)
                 done(true)
                 return

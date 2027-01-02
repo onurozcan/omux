@@ -218,8 +218,8 @@ struct TranscriptWebView: NSViewRepresentable {
 
         private func draw() {
             // Nothing goes to the page until both it and the conversation are ready: an empty
-            // render followed by the real one would show as a load and a jump.
-            guard let page, page.loaded, let (model, envelope) = wanted, model.loaded else { return }
+            // render followed by the real one, or an old end by the new one, would show as a jump.
+            guard let page, page.loaded, let (model, envelope) = wanted, model.showsEnd else { return }
             if page.session != model.tabID { page.session = model.tabID; page.sentVersion = -1; page.sentEnvelope = nil }
             let delta = model.delta(since: page.sentVersion)
             guard delta != nil || envelope != page.sentEnvelope else { return }

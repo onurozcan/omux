@@ -259,6 +259,8 @@ public final class RemoteLink: @unchecked Sendable {
             guard let (text, caller) = try? host.hear(Data(frame.dropFirst(2))) else { return new ? refuse(.code) : end(.lost) }
             if let secret { guard door.take(secret, for: caller) else { return refuse(.code) } }
             else { guard door.knows(caller) else { return refuse(.stranger) } }
+            var introduction = introduction
+            introduction.at = Date()
             guard let (answer, channel) = try? host.answer(RemoteCoding.data(introduction)) else { return end(.lost) }
             key = caller
             write(Data([1]) + answer)

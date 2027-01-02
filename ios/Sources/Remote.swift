@@ -42,6 +42,27 @@ struct Pairing: Codable, Equatable {
     }
 }
 
+/// Words for an agent that weren't sent yet. They stay on this phone: not in a backup, and not
+/// readable while it is locked.
+enum Unsent {
+    private static let file = URL.applicationSupportDirectory.appending(path: "starting.txt")
+
+    static func read() -> String {
+        // Where it was before.
+        UserDefaults.standard.removeObject(forKey: "starting")
+        return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+    }
+
+    static func keep(_ text: String) {
+        guard !text.isEmpty else { try? FileManager.default.removeItem(at: file); return }
+        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+        guard (try? Data(text.utf8).write(to: file, options: [.atomic, .completeFileProtection])) != nil else { return }
+        var place = file, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? place.setResourceValues(values)
+    }
+}
+
 /// Calls a Mac every way there is at once, and keeps the first that gets through.
 @MainActor
 final class Call {
@@ -140,6 +161,8 @@ final class Remote {
     private(set) var looking: UUID?
     /// What was written and not sent, by session.
     var drafts: [UUID: String] = [:]
+    /// What was begun for a new session, also when the app was closed since.
+    var starting = Unsent.read() { didSet { if starting != oldValue { Unsent.keep(starting) } } }
     /// What was begun on a card and not sent, by card. It is there on Home and in the session, and
     /// after the line was gone for a while.
     var begun: [String: Begun] = [:]
@@ -151,6 +174,8 @@ final class Remote {
     let reader = ChatPage()
 
     @ObservationIgnored private var call: Call?
+    /// The Mac's, by which it goes when a request is too old to be done.
+    @ObservationIgnored private var clock = MacClock(Date())
     @ObservationIgnored private var active = false
     @ObservationIgnored private var tries = 0
     @ObservationIgnored private var again: Task<Void, Never>?
@@ -190,6 +215,7 @@ final class Remote {
             resting = nil
             active = true
             if call?.link == nil { dialAtOnce() }
+            if pairing != nil { warm(after: 60) }
         case .background:
             active = false
             // Away for a moment only, the line is still there. The Mac is told when it isn't.
@@ -258,18 +284,17 @@ final class Remote {
     }
 
     private func opened(_ who: RemoteIntroduction) {
+        clock = MacClock(who.at)
         tries = 0
         line = .here
         if !who.name.isEmpty, pairing?.name != who.name { pairing?.name = who.name; pairing?.save() }
-        if let looking { page.forget(); call?.link?.send(.look(looking)) }
+        // What is on the screen stays there, and what is new comes to it.
+        if let looking { page.has(looking) { [weak self] in self?.ask(looking, has: $0) } }
     }
 
     private func take(_ new: RemoteHome) {
         if let ways = new.ways, ways != pairing?.ways { pairing?.ways = ways; pairing?.save() }
-        if home != nil { news += 1 } else {
-            // The page that chats are drawn on takes a second to load. It is there before one is opened.
-            Task { try? await Task.sleep(for: .milliseconds(300)); page.warm() }
-        }
+        if home != nil { news += 1 } else { warm(after: 300) }
         // Never in `withAnimation`: SwiftUI then draws what the change before this one left to draw, in
         // the middle of this one and with the old value, and doesn't hear of the new one any more.
         home = new
@@ -279,6 +304,10 @@ final class Remote {
             for id in begun.keys where !asked.contains(id) { begun[id] = nil }
         }
     }
+
+    /// The page that chats are drawn on takes a second or more to load. It does that while the Mac is
+    /// looked for, once the app is on the screen, and is there before a chat is opened.
+    private func warm(after wait: Int) { Task { try? await Task.sleep(for: .milliseconds(wait)); page.warm() } }
 
     private func words(_ why: RemoteLink.End) -> String {
         switch why {
@@ -299,7 +328,7 @@ final class Remote {
         let mine = number
         return await withCheckedContinuation { done in
             waiting[mine] = { done.resume(returning: $0) }
-            link.send(.ask(mine, request, at: Date()))
+            link.send(.ask(mine, request, at: clock.now()))
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(request.patience))
                 guard let self, let late = self.waiting.removeValue(forKey: mine) else { return }
@@ -321,7 +350,12 @@ final class Remote {
         guard id != looking else { return }
         looking = id
         page.forget()
-        if isHere { call?.link?.send(.look(id)) }
+        guard let id else { if isHere { call?.link?.send(.look(nil)) }; return }
+        page.reopen(id) { [weak self] in self?.ask(id, has: $0) }
+    }
+
+    private func ask(_ id: UUID, has: RemoteStamp?) {
+        if looking == id, isHere { call?.link?.send(.look(id, has: has)) }
     }
 
     /// The page lost what it showed: everything once more.
@@ -389,6 +423,7 @@ final class Remote {
         path = []
         drafts = [:]
         begun = [:]
+        starting = ""
         looking = nil
         page.forget()
         line = .looking

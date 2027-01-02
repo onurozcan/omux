@@ -344,6 +344,7 @@ private struct HomeEntry: View {
         }
         .padding(.vertical, 14)
         .onHover { hovering = $0 }
+        .readsAhead(tab.id)
         .contextMenu {
             Button("Open", action: open)
             Button("Reply") { HomeDraft.shared.reply(to: tab.id) }

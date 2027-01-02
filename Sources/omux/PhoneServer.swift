@@ -49,7 +49,7 @@ final class PhoneServer: ObservableObject {
     /// How the line to one's own server is; nil without one, or while there is no phone to call.
     @Published private(set) var line: PhoneRelay.State?
     /// Connects a phone that just came in to the sessions. Another one in tests.
-    var welcome: (RemoteLink, PairedPhone, _ behind: TimeInterval) -> PhoneVisit? = { PhoneBridge($0, store: .shared, phone: $1, behind: $2, cards: .shared) }
+    var welcome: (RemoteLink, PairedPhone) -> PhoneVisit? = { PhoneBridge($0, store: .shared, phone: $1, cards: .shared) }
 
     private let file: AuthenticatedSettingsFile
     private let key: SettingsSigningKey
@@ -160,6 +160,8 @@ final class PhoneServer: ObservableObject {
         }
         here.remove(phone.key)
         save()
+        // It may have read the code that is on show.
+        if shown != nil { showCode() }
         if phones.isEmpty, shown == nil { close() }
         followServer()
         awake.follow(!phones.isEmpty)
@@ -177,9 +179,10 @@ final class PhoneServer: ObservableObject {
         if shown != nil { showCode() }
     }
 
-    /// The line to the server is only held while somebody could call.
+    /// The line to the server is only held while somebody could call. Each server gets a token of
+    /// its own: with another one's it could take the calls there.
     private func followServer() {
-        guard let server = way.server, !phones.isEmpty || shown != nil, let own = try? identity(), let token = try? key.derive("omux phone server 1") else {
+        guard let server = way.server, !phones.isEmpty || shown != nil, let own = try? identity(), let token = try? key.derive("omux phone server 1 " + server.address) else {
             relay?.stop()
             relay = nil
             if line != nil { line = nil }
@@ -355,10 +358,10 @@ final class PhoneServer: ObservableObject {
         phone.seen = Date()
         if !name.isEmpty { phone.name = name }
         phones = new ? phones + [phone] : phones.map { $0.key == key ? phone : $0 }
+        if new { save() }
+        // It was used, if only by a phone that was here before.
+        if withCode { hideCode() }
         if new {
-            save()
-            // It was used.
-            hideCode()
             Notices.shared.post("\(phone.name) is connected", detail: "It can see and answer your sessions. Settings, Phone has the list.", isError: false)
         }
         // A phone tries every way at once and keeps the first, or is back before its last
@@ -366,7 +369,7 @@ final class PhoneServer: ObservableObject {
         let others = links.filter { $0.value.phone == key && $0.key != id }.sorted { $0.value.since < $1.value.since }
         for (id, entry) in others.dropLast(2) { entry.visit?.leave(); entry.link.close(); links[id] = nil }
         links[id]?.since = Date()
-        links[id]?.visit = welcome(link, phone, Date().timeIntervalSince(who.at))
+        links[id]?.visit = welcome(link, phone)
         if let call = links[id]?.call { relay?.knows(call) }
         here.insert(key)
         awake.follow(true)

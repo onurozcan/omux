@@ -293,8 +293,9 @@ enum ClaudeTyping {
     /// `left` is what omux typed there before; it can go, while what the user wrote there is put
     /// aside with ⌃S, and Claude Code brings it back after this message. `goesOn` turns false when
     /// it is called off, `submitting` comes right before Return, and `taken` says that Claude Code
-    /// has confirmed the message.
-    static func send(_ text: String, local: Bool = true, to terminal: any PromptTerminal, left: ClaudeMessage? = nil,
+    /// has confirmed the message. With `blindly` off nothing is typed where no prompt box can be
+    /// seen, and nothing is sent that doesn't stand in it.
+    static func send(_ text: String, local: Bool = true, to terminal: any PromptTerminal, left: ClaudeMessage? = nil, blindly: Bool = true,
                      isPasted: (String) -> Bool = PastedText.contains, goesOn: () -> Bool,
                      submitting: (ClaudeMessage) -> Void, taken: () -> Bool = { false }) async -> Outcome {
         var message = ClaudeMessage(text, local: local, isPasted: isPasted)
@@ -302,13 +303,14 @@ enum ClaudeTyping {
         // What is typed while a server connects is lost: Claude Code has no prompt box then.
         if terminal.isReconnecting { _ = await wait(60, until: { !terminal.isReconnecting || !goesOn() }) }
         if await !wait(0.5, until: { terminal.promptBox != nil || !goesOn() }) {
+            guard blindly else { return .interrupted }
             // A prompt that can't be read: all of it at once, and Return a beat later.
             message = ClaudeMessage(asOnePaste: text, local: local)
             terminal.press(message.keys)
             try? await Task.sleep(for: .milliseconds(150))
         } else if goesOn(), !stands() {
             guard await makeRoom(in: terminal, left: left) else { return goesOn() ? .occupied : .interrupted }
-            guard goesOn() else { return .interrupted }
+            guard goesOn(), blindly || terminal.promptBox != nil else { return .interrupted }
             terminal.press(message.keys)
             // A picture takes a moment to be read.
             var there = await wait(message.hasPictures ? 3 : 1.5, until: { stands(named: false) || !goesOn() }) || stands()
@@ -319,6 +321,10 @@ enum ClaudeTyping {
                 guard await clear(terminal) else { return .occupied }
                 terminal.press(message.keys)
                 there = await wait(1.5, until: { stands() || !goesOn() })
+            }
+            if !blindly, !there || !goesOn() {
+                if goesOn() { _ = await clear(terminal) }
+                return .interrupted
             }
         }
         guard goesOn() else { return .interrupted }

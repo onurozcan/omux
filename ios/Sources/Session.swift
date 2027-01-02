@@ -11,7 +11,7 @@ struct SessionScreen: View {
         VStack(spacing: 8) {
             ZStack {
                 ChatPageView(page: remote.page).opacity(remote.page.shown == id ? 1 : 0)
-                if remote.page.shown != id { ProgressView() }
+                if remote.page.shown != id { Patience() }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             if let session {
                 if let card = session.card {
@@ -46,6 +46,14 @@ struct SessionScreen: View {
 
     private func place(_ session: RemoteSession?) -> String {
         [session.flatMap { remote.project($0.project)?.name }, session?.branch].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// Turns only when something takes longer than a blink: before that it would only flash.
+private struct Patience: View {
+    @State private var late = false
+    var body: some View {
+        ProgressView().opacity(late ? 1 : 0).task { do { try await Task.sleep(for: .milliseconds(400)); late = true } catch {} }
     }
 }
 
@@ -116,8 +124,6 @@ struct NewSession: View {
     @Environment(Remote.self) private var remote
     @Environment(\.dismiss) private var dismiss
     @AppStorage("project") private var last = ""
-    /// Kept when the sheet is closed without starting.
-    @AppStorage("starting") private var text = ""
     @State private var project: UUID?
     @State private var agent = ""
     @State private var branch = false
@@ -135,15 +141,16 @@ struct NewSession: View {
     var body: some View {
         let chosen = project.flatMap(remote.project)
         // Only Claude Code is told by omux. The others keep to their own settings.
-        let asks = agent != "claude" ? "As set in \(remote.home?.agents.first { $0.id == agent }?.name ?? "the agent")" : chosen?.unasked == true ? "Doesn’t ask" : "Asks you"
-        let unasked = agent == "claude" && chosen?.unasked == true
+        let (asks, unasked) = agent == "claude" ? Self.asks(chosen) : ("As set in \(remote.home?.agents.first { $0.id == agent }?.name ?? "the agent")", false)
+        // Kept when the sheet is closed without starting.
+        let words = Binding(get: { remote.starting }, set: { remote.starting = $0 })
         VStack(alignment: .leading, spacing: 14) {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) { ForEach(remote.home?.projects ?? []) { chip($0).id($0.id) } }.padding(.horizontal, 18)
                 }.scrollIndicators(.hidden).padding(.horizontal, -18).onAppear { scroll.scrollTo(project ?? first, anchor: .center) }
             }
-            TextField("What should it do?", text: $text, axis: .vertical).lineLimit(3...9).font(.body).foregroundStyle(Look.ink).focused($focused)
+            TextField("What should it do?", text: words, axis: .vertical).lineLimit(3...9).font(.body).foregroundStyle(Look.ink).focused($focused)
                 .frame(minHeight: 72, alignment: .topLeading)
             if let problem { Trouble(text: problem) }
             VStack(spacing: 0) {
@@ -166,7 +173,7 @@ struct NewSession: View {
                 if unasked { Text("That is set on your Mac.").font(.footnote).foregroundStyle(Look.muted) }
                 Spacer()
                 Button { start() } label: { if busy { ProgressView().tint(Look.onAccent) } else { Text("Start") } }
-                    .buttonStyle(ChoiceStyle(main: true)).frame(width: 128).disabled(busy || !remote.isHere || chosen == nil || agent.isEmpty || text.allSatisfy(\.isWhitespace))
+                    .buttonStyle(ChoiceStyle(main: true)).frame(width: 128).disabled(busy || !remote.isHere || chosen == nil || agent.isEmpty || remote.starting.allSatisfy(\.isWhitespace))
             }
         }
         .padding(.horizontal, 18).padding(.top, 26).frame(maxHeight: .infinity, alignment: .top)
@@ -175,6 +182,20 @@ struct NewSession: View {
             focused = true
         }
         .interactiveDismissDisabled(busy)
+    }
+
+    /// What Claude Code does there before it changes something, and whether that leaves the user out.
+    private static func asks(_ project: RemoteProject?) -> (words: String, unasked: Bool) {
+        if project?.unasked == true { return ("Doesn’t ask", true) }
+        return switch project?.mode {
+        // "default" is what "manual" was called before.
+        case nil, "", "default", "manual": ("Asks you", false)
+        case "auto": ("Rarely asks", true)
+        case "acceptEdits": ("Edits without asking", true)
+        case "bypassPermissions": ("Doesn’t ask", true)
+        case "plan": ("Makes a plan first", false)
+        default: ("As set in Claude Code", false)
+        }
     }
 
     private func choose(_ new: RemoteProject?) {
@@ -202,12 +223,12 @@ struct NewSession: View {
         busy = true
         problem = nil
         Task {
-            let answer = await remote.ask(.start(project: project, text: text, agent: agent, branch: branch))
+            let answer = await remote.ask(.start(project: project, text: remote.starting, agent: agent, branch: branch))
             busy = false
             problem = answer.problem
             guard answer.problem == nil else { return }
             last = project.uuidString
-            text = ""
+            remote.starting = ""
             dismiss()
             if let session = answer.session { await open(session) }
         }

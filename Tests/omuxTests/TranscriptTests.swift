@@ -672,6 +672,8 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(SessionTranscript.plainCommand(#"/bin/bash -lc "echo \"hi\"""#), #"echo "hi""#)
         XCTAssertEqual(SessionTranscript.plainCommand("/bin/zsh -lc ls"), "ls")
         XCTAssertEqual(SessionTranscript.plainCommand("git status"), "git status")
+        // Called like a shell, it can be anything.
+        for odd in ["/tmp/a/bash -lc 'npm test'", "./bin/sh -c 'npm test'", "/bin/../tmp/zsh -lc ls"] { XCTAssertEqual(SessionTranscript.plainCommand(odd), odd) }
     }
 
     func testCodexAcknowledgesImagePromptAfterAllPriorPromptsLeaveThePage() async throws {

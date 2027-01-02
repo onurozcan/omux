@@ -488,6 +488,7 @@ struct TabRow: View {
             pointerOver = over
             if over, !hoverBlocked { store.refreshBusy(tab.id) }
         }
+        .readsAhead(tab.id)
     }
 }
 

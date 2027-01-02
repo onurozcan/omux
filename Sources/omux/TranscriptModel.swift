@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 // The Transcript view's data: a session's conversation as blocks, read from Claude Code's
 // transcript file or Codex's thread, kept per session while the app runs. TranscriptPanel.swift draws it.
@@ -49,6 +49,19 @@ final class TranscriptModels {
         return model
     }
 
+    /// Reads a conversation that is likely to be opened next, so that it is there at once then.
+    /// Codex and Gemini keep theirs themselves, and would be started for it.
+    func readAhead(_ id: UUID, in store: Store) async {
+        guard let tab = store.tab(id), store.transcriptProvider(of: tab) == .claude else { return }
+        let model = store.conversation(of: tab)
+        guard readers[ObjectIdentifier(model)] == nil else { return }
+        show(model)
+        defer { hide(model) }
+        for _ in 0..<100 where !model.showsEnd {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+    }
+
     /// The transcript of a session that has shown one, for views outside the transcript panel.
     func existing(_ id: UUID) -> SessionTranscript? { models[id] }
 
@@ -81,3 +94,30 @@ extension SessionTranscript {
 }
 
 extension CodexManager: CodexThreads {}
+
+extension Store {
+    /// A session's conversation, from where its agent keeps it.
+    func conversation(of tab: TabItem) -> SessionTranscript {
+        let id = tab.id
+        return TranscriptModels.shared.model(for: tab, provider: transcriptProvider(of: tab), claudeFile: { [weak self] in self?.claudeTranscriptURL(for: id) },
+                                             claudeFolder: { [weak self] in self?.claudeProjectFolderURL(for: id) }, codexThread: { [weak self] in self?.tab(id)?.codexThreadID })
+    }
+}
+
+extension View {
+    /// The conversation of a session the pointer rests on is read before it is clicked.
+    func readsAhead(_ id: UUID) -> some View { modifier(ReadsAhead(id: id)) }
+}
+
+private struct ReadsAhead: ViewModifier {
+    let id: UUID
+    @State private var over = false
+
+    func body(content: Content) -> some View {
+        content.onHover { over = $0 }.task(id: over) {
+            guard over else { return }
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            await TranscriptModels.shared.readAhead(id, in: .shared)
+        }
+    }
+}

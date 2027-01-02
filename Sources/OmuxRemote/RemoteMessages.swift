@@ -7,15 +7,37 @@ import Foundation
 public struct RemoteIntroduction: Codable, Equatable, Sendable {
     public var name: String
     public var version: String
-    /// Its clock, so the other end can tell how long something was on its way.
+    /// Its clock. A phone goes by the Mac's: see `MacClock`.
     public var at: Date
     public init(name: String, version: String, at: Date = Date()) { self.name = name; self.version = version; self.at = at }
 }
 
+/// The Mac's clock as its phone knows it: what the Mac said as they met, and the time since then.
+/// That word took a moment to arrive, so this clock is slow and never fast. What is held back on
+/// its way can only seem older than it is, and isn't done then.
+public struct MacClock: Sendable {
+    private let said: Date, heard: ContinuousClock.Instant
+    public init(_ said: Date, heard: ContinuousClock.Instant = .now) { self.said = said; self.heard = heard }
+
+    public func now(_ now: ContinuousClock.Instant = .now) -> Date {
+        let since = (now - heard).components
+        return said.addingTimeInterval(Double(since.seconds) + Double(since.attoseconds) / 1e18)
+    }
+}
+
+/// How much of a chat a phone has from before: which reading of it on the Mac, how far it had come,
+/// and the names of the pictures. Only what changed since has to be sent.
+public struct RemoteStamp: Codable, Equatable, Sendable {
+    public var run: String
+    public var version: Int
+    public var pictures: [String]?
+    public init(run: String, version: Int, pictures: [String]? = nil) { self.run = run; self.version = version; self.pictures = pictures }
+}
+
 public enum FromPhone: Codable, Equatable, Sendable {
-    /// The session whose chat is on the phone's screen; nil when none is.
-    case look(UUID?)
-    /// When it was asked for, by the phone's clock. What was on its way for too long isn't done: by
+    /// The session whose chat is on the phone's screen, and what it has of it; nil when none is.
+    case look(UUID?, has: RemoteStamp? = nil)
+    /// When it was asked for, by the Mac's clock. What was on its way for too long isn't done: by
     /// then the phone has said that it didn't work.
     case ask(Int, RemoteRequest, at: Date)
 }
@@ -105,6 +127,8 @@ public struct RemoteProject: Codable, Equatable, Identifiable, Sendable {
     public var branches: Bool
     /// Claude Code acts in it without asking first. That is set on the Mac.
     public var unasked: Bool
+    /// Claude Code's own word for how it asks there, such as "auto"; nil when nothing was set.
+    public var mode: String?
     /// The machine it is on, when that isn't the Mac.
     public var host: String?
 

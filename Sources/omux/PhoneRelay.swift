@@ -25,6 +25,8 @@ final class PhoneRelay {
     private var next: Task<Void, Never>?
     private var beat: Timer?
     private var answered = true
+    /// The server passes on whoever calls, and could do that without end.
+    private let bell = PhoneBell()
     private var woken: NSObjectProtocol?
     private var paths: NWPathMonitor?
 
@@ -108,7 +110,8 @@ final class PhoneRelay {
                 // A goodbye can bring its reason along.
                 let about = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
                 guard error == nil, let data, about?.opcode != .close else { return self.lost() }
-                if let call = (try? JSONDecoder().decode(Word.self, from: data))?.call, call.count == 32, call.allSatisfy(\.isHexDigit) {
+                if let call = (try? JSONDecoder().decode(Word.self, from: data))?.call, call.count == 32, call.allSatisfy(\.isHexDigit),
+                   self.bell.rings(for: "", now: ProcessInfo.processInfo.systemUptime) {
                     self.came(RemoteNetwork.server(self.server.take(call, self.room), token: self.token), call)
                 }
                 self.listen(line)

@@ -177,7 +177,7 @@ final class RemoteLinkTests: XCTestCase {
             listener = try NWListener(using: parameters)
             listener.newConnectionHandler = { connection in
                 MainActor.assumeIsolated {
-                    let link = RemoteLink(mac: self.key, door: self.door, as: .init(name: "Mac", version: "1"), over: connection)
+                    let link = RemoteLink(mac: self.key, door: self.door, as: .init(name: "Mac", version: "1", at: .distantPast), over: connection)
                     self.links.append(link)
                     link.start { event in
                         self.events.append(event)
@@ -230,6 +230,7 @@ final class RemoteLinkTests: XCTestCase {
         await wait("the code lets it in") { first.opened }
         guard case .open(let mine, let key, let new) = first.events[0] else { return XCTFail() }
         XCTAssertEqual(mine.name, "Mac")
+        XCTAssertLessThan(abs(mine.at.timeIntervalSinceNow), 30, "the Mac's time as it answers, whenever it wrote its name")
         XCTAssertEqual(key, own)
         XCTAssertTrue(new)
         await wait("the Mac knows who it is") { mac.events.contains { if case .open = $0 { true } else { false } } }
@@ -323,6 +324,13 @@ final class RemoteLinkTests: XCTestCase {
     }
 
     // MARK: Words
+
+    /// Held back on the way, its word makes the phone's clock slow: a request can only look too old.
+    func testAPhoneGoesByTheMacsClock() {
+        let said = Date(timeIntervalSince1970: 1_000), heard = ContinuousClock.now, clock = MacClock(said, heard: heard)
+        XCTAssertEqual(clock.now(heard).timeIntervalSince(said), 0, accuracy: 0.001)
+        XCTAssertEqual(clock.now(heard + .milliseconds(90_500)).timeIntervalSince(said), 90.5, accuracy: 0.001)
+    }
 
     func testWhatALaterVersionAddsDoesntHideTheRest() throws {
         let id = UUID()

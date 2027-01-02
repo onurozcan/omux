@@ -42,11 +42,13 @@ A steadier chat, Claude Code and Codex connected directly instead of through the
 - **Projects on another machine.** They only offer what works there. A new shell starts in the right folder, and a file you save stays marked until it has arrived.
 - **Easier to read and to use without a mouse.** States, changes and small grey text are readable on light themes. ⌘+ and ⌘− change the terminal or the chat, whichever is on show. omux follows **Reduce Motion**, and VoiceOver can open sessions, projects and files and names every button.
 - **Less work for your Mac.** While an agent works, the chat only draws what changed, also after hundreds of messages, and switching sessions no longer looks at folders and conversations again.
+- **Sessions open at once.** omux reads a conversation as the pointer comes to its row, so it is there when you click.
 
 ### Removed
 - **Workspace, the old Home, Inbox, Statistics, HQ and Workflows.** The commands that let one session work across projects went with HQ. A project without sessions opens a start screen, and **Next Waiting Session** (⌥⇧⌘]) takes you to whoever needs you. Files that workflows saved in your projects, and what omux had stored for these pages, stay on disk.
 
 ### Fixed
+- **Opening a session.** It opens at the newest message, no longer where you had scrolled to before. In long conversations with screenshots omux could start reading at the very first message: that took seconds, used a lot of memory and showed the oldest messages. And when an agent had written a lot since you last looked, the old end showed first.
 - **Messages.** One sent right after another, after `/compact`, during a `!` command of yours, while Claude Code asked something or after it had crashed could get lost, go out twice or end up in the shell. A picture without words was taken for a command. The keyboard stays in the message box after the first message, and nothing omux does replaces your draft.
 - **Waiting messages.** Moving or removing one could mix up, repeat or lose others. They are on the message box only, stand in the chat where the agent read them, and come back to the box when the agent stops.
 - **Allow.** Claude Code’s requests for tools of an MCP server and for long commands had no **Allow**, and a click could be turned down with “The prompt changed” while a countdown ran.

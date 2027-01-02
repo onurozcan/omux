@@ -118,8 +118,9 @@ struct ChatEnvelope: Encodable {
     }
 
     /// The whole of what the page draws: this object, with the blocks and the session as its first members.
-    static func page(blocks: String?, session: UUID, _ envelope: String) -> String {
-        "{\"blocks\":" + (blocks ?? "null") + ",\"session\":\"\(session.uuidString)\"," + envelope.dropFirst()
+    /// With a stamp the page keeps it for later: see `RemoteStamp`.
+    static func page(blocks: String?, session: UUID, _ envelope: String, stamp: String? = nil) -> String {
+        "{\"blocks\":" + (blocks ?? "null") + ",\"session\":\"\(session.uuidString)\"," + (stamp.map { "\"stamp\":\($0)," } ?? "") + envelope.dropFirst()
     }
 
     /// The workflows at work, each as one line at the step that started it: their agents come and go.

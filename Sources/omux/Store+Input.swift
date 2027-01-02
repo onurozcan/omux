@@ -65,10 +65,11 @@ extension Store {
     }
 
     /// Types text into a session's prompt as a paste; `submit` presses Return after it.
-    /// false when the session isn't running, so nothing was typed.
+    /// false when the session isn't running, so nothing was typed. Words `fromAfar` go to the
+    /// session's agent, and never to a shell that is in the terminal now.
     @discardableResult
-    func sendText(_ text: String, to id: UUID, submit: Bool) -> Bool {
-        if usesGemini(id), !TerminalPeek.shared.tabs.contains(id) {
+    func sendText(_ text: String, to id: UUID, submit: Bool, fromAfar: Bool = false) -> Bool {
+        if usesGemini(id), fromAfar || !TerminalPeek.shared.tabs.contains(id) {
             return submit && gemini[id]?.submit(text) == true
         }
         guard let view = terminals[id], !(runtime[id]?.exited ?? true), !inputDialogOpen(id) else { return false }
@@ -78,9 +79,10 @@ extension Store {
         }
         if submit, sendToCodex(text, id) { return true }
         if submit, runtime[id]?.provider == .claude {
-            PromptDelivery.shared.type(text, to: id, in: self)
+            PromptDelivery.shared.type(text, to: id, in: self, fromAfar: fromAfar)
             return true
         }
+        if fromAfar { return false }
         if submit, meetsCodexMenu(text, id) { keep(text, id, saying: Self.codexAsks); return true }
         view.paste(text)
         if submit {
@@ -124,9 +126,9 @@ extension Store {
 
     /// Sends a message, and says whether it got there: something Claude Code asks, or that is
     /// written in its prompt already, can keep it out.
-    func submit(_ text: String, to id: UUID) async -> Bool {
-        guard runtime[id]?.provider == .claude, terminal(ifRunning: id) != nil, !inputDialogOpen(id) else { return sendText(text, to: id, submit: true) }
-        return await PromptDelivery.shared.type(text, to: id, in: self).value == .sent
+    func submit(_ text: String, to id: UUID, fromAfar: Bool = false) async -> Bool {
+        guard runtime[id]?.provider == .claude, terminal(ifRunning: id) != nil, !inputDialogOpen(id) else { return sendText(text, to: id, submit: true, fromAfar: fromAfar) }
+        return await PromptDelivery.shared.type(text, to: id, in: self, fromAfar: fromAfar).value == .sent
     }
 
     /// Puts text where the session's next message is written, for the user to read and send.
@@ -279,10 +281,12 @@ extension Store {
     /// Use the exact request which supplied the visible buttons. An agent may
     /// advance, disconnect or switch providers while the user is reviewing the choices.
     /// With a denial Claude Code can be told what to do instead; it then goes on with that.
-    func answerPermission(_ id: UUID, request: PermissionRequest, choice: PermissionChoice, saying words: String? = nil) -> Bool {
+    /// Allowed `fromAfar`, a command may run, and what it wants of omux is still asked: a phone may
+    /// not allow all of that.
+    func answerPermission(_ id: UUID, request: PermissionRequest, choice: PermissionChoice, saying words: String? = nil, fromAfar: Bool = false) -> Bool {
         guard passOn(choice, to: request, of: id, saying: words) else { return false }
         if case .shell = request { return true }
-        if choice == .allow { ShellGate.shared.allowed(request.detail, from: id) }
+        if choice == .allow, !fromAfar { ShellGate.shared.allowed(request.detail, from: id) }
         return true
     }
 

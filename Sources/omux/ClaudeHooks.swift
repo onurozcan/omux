@@ -41,7 +41,7 @@ struct ClaudeRequest: Identifiable, Equatable {
         agent = agentID == nil ? nil : payload["agent_type"] as? String ?? "Background"
         tool = Self.row(name, input, folder: payload["folder"] as? String)
         notes = Self.notes(name, input, tool, shortened: payload["shortened"] as? Bool == true)
-        purpose = ["Bash", "PowerShell"].contains(name) ? input["description"] as? String
+        purpose = ["Bash", "PowerShell"].contains(name) ? (input["description"] as? String).map(PermissionRequest.line)
             : McpCall.parts(name).flatMap { call in call.tool.map { McpCall.title(server: call.server, tool: $0) } }
         self.input = Self.key(input)
         ask = Self.ask(name, input, question: tool.questions.first?.text)
@@ -113,7 +113,7 @@ struct ClaudeRequest: Identifiable, Equatable {
         var row = TranscriptParser.tool(id: "", name: name, input: input)
         switch name {
         case "Bash", "PowerShell":
-            row.detail = [input["description"], input["command"]].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: "\n")
+            row.detail = [(input["description"] as? String).map(PermissionRequest.line), input["command"] as? String].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         case "Edit", "Write", "MultiEdit", "NotebookEdit", "Read":
             row.detail = name + " " + place(of: row.path ?? "", in: folder)
             // It comes with an empty text for the cell, which is no edit to show.

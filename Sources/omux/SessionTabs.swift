@@ -150,6 +150,7 @@ private struct SessionTab: View {
             .contentShape(Capsule())
             .onTapGesture { store.selectedTabID = tab.id }
             .onHover { hovering = $0 }
+            .readsAhead(tab.id)
             .help([tab.name, state.nilIfEmpty].compactMap { $0 }.joined(separator: " · "))
             .contextMenu { TabMenu(tab: tab, groupID: groupID) }
         }

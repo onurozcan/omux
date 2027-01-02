@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OmuxCore
 import OmuxRemote
@@ -13,18 +14,20 @@ final class PhoneBridge: PhoneVisit {
     private let cards: PhoneCards
     private var sent: RemoteHome?
     private var chat: PhoneChat?
-    private var ticker: Task<Void, Never>?
-    /// Whether a folder is a Git repository, looked up once in a while.
+    private var ticker: Task<Void, Never>?, ahead: Task<Void, Never>?
+    /// More of the chat is to go out than one message took.
+    private var opening = false
+    /// Whether a folder is a Git repository, and how Claude Code asks in it, looked up once in a while.
     private var repositories: [String: (is: Bool, at: Date)] = [:]
+    private var modes: [String: (mode: String?, at: Date)] = [:]
     private lazy var agents = [SessionProvider.claude, .codex, .gemini].filter { ShellPath.find($0.command) != nil }
 
     /// Something on its way for longer isn't done: the phone gives up after 15 seconds.
     static let patience: TimeInterval = 12
-    /// How far the phone's clock is behind this Mac's.
-    private let behind: TimeInterval
+    /// This Mac's time as the phone was told it, which goes on evenly when someone sets the clock.
+    private let clock = MacClock(Date())
 
-    init(_ link: RemoteLink, store: Store, phone: PairedPhone, behind: TimeInterval = 0, cards: PhoneCards) {
-        self.behind = behind
+    init(_ link: RemoteLink, store: Store, phone: PairedPhone, cards: PhoneCards) {
         self.link = link
         self.store = store
         self.phone = phone
@@ -36,12 +39,26 @@ final class PhoneBridge: PhoneVisit {
                 guard let self else { return }
                 if Date().timeIntervalSince(followed) > 2 { followed = Date(); HomeFeed.shared.follow(in: self.store) }
                 self.tick()
-                try? await Task.sleep(for: .milliseconds(280))
+                // While a chat opens, everything of it follows as fast as the line takes it.
+                for _ in 0..<10 {
+                    try? await Task.sleep(for: .milliseconds(28))
+                    guard !Task.isCancelled else { return }
+                    if self.opening { self.tickChat() }
+                }
+            }
+        }
+        // What is likely to be opened first is read by then.
+        ahead = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            for id in (self?.sent.map { $0.needs + $0.working + $0.recent } ?? []).prefix(6) {
+                guard !Task.isCancelled, let self else { return }
+                await TranscriptModels.shared.readAhead(id, in: self.store)
             }
         }
     }
 
     func leave() {
+        ahead?.cancel()
         ticker?.cancel()
         ticker = nil
         chat?.leave()
@@ -54,7 +71,21 @@ final class PhoneBridge: PhoneVisit {
         guard !link.isBusy else { return }
         let home = self.home()
         if home != sent { sent = home; link.send(.home(home)) }
-        if let chat, !chat.tick(link) { link.send(.gone(chat.id)); chat.leave(); self.chat = nil }
+        tickChat()
+    }
+
+    private func tickChat() {
+        guard let chat else { opening = false; return }
+        guard !link.isBusy else { return }
+        switch chat.tick(link) {
+        case .more: opening = true
+        case .rest: opening = false
+        case .gone:
+            opening = false
+            link.send(.gone(chat.id))
+            chat.leave()
+            self.chat = nil
+        }
     }
 
     // MARK: What it sees
@@ -67,7 +98,9 @@ final class PhoneBridge: PhoneVisit {
             project.host = group.isRemote ? group.host : nil
             project.canBranch = group.localFolder.map(isRepository) ?? false
             project.branches = project.canBranch && group.startsInWorktree
-            project.unasked = group.skipPermissions || UserDefaults.standard.bool(forKey: Prefs.bypassPermissions)
+            let own = SessionProvider.permissionMode(in: group.command ?? "")
+            project.unasked = own.map { $0 == "bypassPermissions" } ?? (group.skipPermissions || UserDefaults.standard.bool(forKey: Prefs.bypassPermissions))
+            project.mode = own ?? group.localFolder.flatMap(mode)
             for tab in group.tabs where !archived.contains(tab.id) {
                 guard let session = session(tab, in: group) else { continue }
                 project.sessions.append(tab.id)
@@ -114,6 +147,13 @@ final class PhoneBridge: PhoneVisit {
 
     private static var playAgent: SessionProvider { UserDefaults.standard.string(forKey: Prefs.playAgent) == "codex" ? .codex : .claude }
 
+    private func mode(_ folder: String) -> String? {
+        if let known = modes[folder], Date().timeIntervalSince(known.at) < 30 { return known.mode }
+        let mode = AgentConfig.defaultMode(project: folder)
+        modes[folder] = (mode, Date())
+        return mode
+    }
+
     private func isRepository(_ folder: String) -> Bool {
         if let known = repositories[folder], Date().timeIntervalSince(known.at) < 30 { return known.is }
         // It can be a folder of one.
@@ -131,14 +171,15 @@ final class PhoneBridge: PhoneVisit {
     func heard(_ kind: RemoteLink.Kind, _ data: Data) {
         guard kind == .words, let message = RemoteCoding.read(FromPhone.self, data) else { return }
         switch message {
-        case .look(let id):
+        case let .look(id, has):
             guard id != chat?.id else { return }
             chat?.leave()
-            chat = id.flatMap { PhoneChat($0, in: store) }
+            chat = id.flatMap { PhoneChat($0, has: has, in: store) }
             if let id, chat == nil { link.send(.gone(id)) }
-            tick()
+            opening = chat != nil
+            tickChat()
         case let .ask(number, request, at):
-            guard Date().timeIntervalSince(at) - behind < Self.patience else {
+            guard clock.now().timeIntervalSince(at) < Self.patience else {
                 return link.send(.done(number, problem: "That came too late, so it wasn’t done.", session: nil))
             }
             Task { [weak self] in
@@ -172,6 +213,7 @@ final class PhoneBridge: PhoneVisit {
     private func send(_ text: String, to id: UUID) async -> String? {
         guard let tab = store.tab(id) else { return "That session was closed on your Mac." }
         guard store.transcriptProvider(of: tab).isAgent else { return "That is a shell. It takes nothing from your phone." }
+        guard store.group(containing: id)?.isRemote != true else { return "This session is on another machine, where omux can’t tell whether its agent still runs. Write to it on your Mac." }
         let message: String
         switch PhoneWords.message(text) {
         case .success(let words): message = words
@@ -181,7 +223,7 @@ final class PhoneBridge: PhoneVisit {
         if live, store.inputDialogOpen(id) {
             guard store.runtime[id]?.provider == .claude else { return "\(tab.name) asks something first. Answer that, then send this." }
             HomeFeed.shared.sending(.init(text: message), to: id)
-            PromptDelivery.shared.hold(.init(text: message, echoed: false), for: id, in: store)
+            PromptDelivery.shared.hold(.init(text: message, echoed: false, fromAfar: true), for: id, in: store)
             HomeFeed.shared.delivered(id, true)
             return nil
         }
@@ -200,7 +242,7 @@ final class PhoneBridge: PhoneVisit {
 
     private func deliver(_ text: String, to id: UUID, done: @escaping @MainActor (Bool) -> Void) {
         HomeFeed.shared.sending(.init(text: text), to: id)
-        store.deliver(text, to: id, select: false, patience: 900) { [store] sent in
+        store.deliver(text, to: id, select: false, patience: 900, fromAfar: true) { [store] sent in
             // It is never lost: what the agent didn't take waits in that session's own box.
             if !sent, store.tab(id) != nil, ComposeDrafts.text[id]?.contains(text) != true { ComposeDrafts.giveBack(text, to: id) }
             HomeFeed.shared.delivered(id, sent)
@@ -216,12 +258,13 @@ final class PhoneBridge: PhoneVisit {
         case .success(let words): message = words
         case .failure(let problem): return (problem.words, nil)
         }
+        guard !group.isRemote else { return ("\(group.name) is on another machine. Start its sessions on your Mac.", nil) }
         // The Mac would ask for the folder in a window nobody is there to see.
         guard store.askFolderIfMissing(project, choose: { _ in nil }) else { return ("\(group.name) has no folder yet. Choose one on your Mac.", nil) }
         var tab = TabItem(name: ConversationTitle.short(message) ?? group.nextName())
         tab.autoName = true
         if tab.resolvedProvider(in: group) != provider { (tab.provider, tab.command) = (provider, provider.command) }
-        if branch, !group.isRemote, group.localFolder.map(isRepository) == true {
+        if branch, group.localFolder.map(isRepository) == true {
             if let problem = await store.addOnBranch(tab, to: group) { return ("It got no branch: " + problem, nil) }
         } else { store.addSession(tab, to: group.id, select: false) }
         deliver(message, to: tab.id) { _ in }
@@ -231,25 +274,35 @@ final class PhoneBridge: PhoneVisit {
 
 /// The session a phone has open: its conversation as the page draws it, kept up to date. What the
 /// Mac's own page follows with its view (see `TranscriptPanel`) is followed here with a clock.
+/// A phone may be on a slow way: its newest words go first, then the older ones, then the
+/// pictures one by one. Each picture goes once, and has a name in the words.
 @MainActor
 final class PhoneChat {
+    enum Step { case rest, more, gone }
+
     let id: UUID
     private let store: Store
     private let model: SessionTranscript
     private var version = -1
     private var envelope: String?
+    /// What is still to go out, and what the phone calls the pictures.
+    private var older: String?
+    private var pictures: [(name: String, picture: String)] = []
+    private var names: [String: String] = [:]
+    private var there: Set<String> = []
     private var turn = ChatEnvelope.Turn()
     private var state: TabRuntime.StatusState?
     /// Until when the turn's reply may still come, and until when the one read ahead stays.
     private var pending = Date.distantPast, lingers = Date.distantPast
     private var looked = Date.distantPast
 
-    init?(_ id: UUID, in store: Store) {
+    /// `has` is what the phone still has of it. Of another reading of the conversation it is of no use.
+    init?(_ id: UUID, has: RemoteStamp? = nil, in store: Store) {
         guard let tab = store.tab(id), store.transcriptProvider(of: tab).isAgent else { return nil }
         self.id = id
         self.store = store
-        model = TranscriptModels.shared.model(for: tab, provider: store.transcriptProvider(of: tab), claudeFile: { [weak store] in store?.claudeTranscriptURL(for: id) },
-                                              claudeFolder: { [weak store] in store?.claudeProjectFolderURL(for: id) }, codexThread: { [weak store] in store?.tab(id)?.codexThreadID })
+        model = store.conversation(of: tab)
+        if let has, has.run == model.run { (version, there) = (has.version, Set(has.pictures ?? [])) }
         TranscriptModels.shared.show(model)
         if store.usesGemini(id), store.gemini[id] == nil { store.prepareGemini(id) }
         state = store.runtime[id]?.statusState
@@ -258,24 +311,70 @@ final class PhoneChat {
 
     func leave() { TranscriptModels.shared.hide(model) }
 
-    /// Sends what changed. False when the session is gone.
-    func tick(_ link: RemoteLink) -> Bool {
-        guard let tab = store.tab(id) else { return false }
+    /// Sends the next of what changed.
+    func tick(_ link: RemoteLink) -> Step {
+        guard let tab = store.tab(id) else { return .gone }
         let provider = store.transcriptProvider(of: tab), rt = store.runtime[id] ?? TabRuntime()
-        guard provider.isAgent else { return false }
+        guard provider.isAgent else { return .gone }
         model.switchTo(provider)
         // It is being read: nothing new any more.
         if rt.needsAttention, rt.shownState != .blocked { store.clearAttention(id) }
         follow(rt, provider)
-        guard model.loaded else { return true }
+        guard model.showsEnd else { return .more }
+        if let blocks = older, let envelope {
+            older = nil
+            send(blocks, envelope, link)
+            return .more
+        }
         var shown = turn
         shown.live = turn.live.flatMap { ChatEnvelope.recorded(ClaudeHooks.shared.existing(id)?.live?.text ?? $0, in: model) ? nil : $0 }
         let now = ChatEnvelope(model, provider: provider, runtime: rt, turn: shown, branch: tab.worktree?.branch, agents: BackgroundAgents.shared.list(id, provider)).json
-        let blocks = model.delta(since: version)
-        guard blocks != nil || now != envelope else { return true }
+        let changes = model.changes(since: version)
+        guard changes != nil || now != envelope else {
+            guard let (name, picture) = pictures.popLast() else { return .rest }
+            there.insert(name)
+            link.send(.chat, RemoteCoding.chat(id, #"{"session":"\#(id.uuidString)","pictures":"# + String(decoding: RemoteCoding.data([name: picture]), as: UTF8.self) + "}"))
+            return pictures.isEmpty ? .rest : .more
+        }
         (version, envelope) = (model.version, now)
-        link.send(.chat, RemoteCoding.chat(id, ChatEnvelope.page(blocks: blocks, session: id, now)))
-        return true
+        var update: String?
+        if let (full, ids) = changes {
+            let blocks = ids.map(named), total = model.blocks.count, newest = full ? Self.newest(blocks.map(\.utf8.count)) : 0
+            update = SessionTranscript.update(full: full, total: total, from: newest, Array(blocks[newest...]))
+            if newest > 0 { older = SessionTranscript.update(full: false, total: total, Array(blocks[..<newest])) }
+        }
+        send(update, now, link)
+        return older == nil && pictures.isEmpty ? .rest : .more
+    }
+
+    private func send(_ blocks: String?, _ envelope: String, _ link: RemoteLink) {
+        let stamp = String(decoding: RemoteCoding.data(RemoteStamp(run: model.run, version: version)), as: UTF8.self)
+        link.send(.chat, RemoteCoding.chat(id, ChatEnvelope.page(blocks: blocks, session: id, envelope, stamp: stamp)))
+    }
+
+    /// Where the part of a long chat begins that goes first. What is left by then has to be worth a
+    /// message of its own.
+    static func newest(_ sizes: [Int]) -> Int {
+        var first = sizes.count, size = 0
+        while first > 0, size < 120_000 { first -= 1; size += sizes[first] }
+        return sizes[..<first].reduce(0, +) < 40_000 ? 0 : first
+    }
+
+    /// A block as the phone gets it, with names for its pictures.
+    private func named(_ index: Int) -> String {
+        var block = model.blocks[index]
+        guard !block.images.isEmpty || block.tools.contains(where: { !$0.images.isEmpty }) else { return model.json(index) }
+        block.images = block.images.map(name)
+        for row in block.tools.indices { block.tools[row].images = block.tools[row].images.map(name) }
+        return String(decoding: RemoteCoding.data(block), as: UTF8.self)
+    }
+
+    private func name(_ picture: String) -> String {
+        if let known = names[picture] { return known }
+        let name = "picture:" + SHA256.hash(data: Data(picture.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        names[picture] = name
+        if !there.contains(name) { pictures.append((name, picture)) }
+        return name
     }
 
     private func follow(_ rt: TabRuntime, _ provider: SessionProvider) {

@@ -193,8 +193,37 @@ final class ClaudePromptTests: XCTestCase {
         }
     }
 
-    private func send(_ text: String, to box: Box, left: String? = nil, goesOn: () -> Bool = { true }, taken: () -> Bool = { false }) async -> ClaudeTyping.Outcome {
-        await ClaudeTyping.send(text, to: box, left: left.map { ClaudeMessage($0, isPasted: { _ in false }) }, isPasted: { $0.hasPrefix("log") }, goesOn: goesOn, submitting: { _ in }, taken: taken)
+    private func send(_ text: String, to box: Box, left: String? = nil, blindly: Bool = true, goesOn: () -> Bool = { true }, taken: () -> Bool = { false }) async -> ClaudeTyping.Outcome {
+        await ClaudeTyping.send(text, to: box, left: left.map { ClaudeMessage($0, isPasted: { _ in false }) }, blindly: blindly, isPasted: { $0.hasPrefix("log") }, goesOn: goesOn, submitting: { _ in }, taken: taken)
+    }
+
+    /// Nobody sees the terminal from a phone: nothing is typed where no prompt box is, and no
+    /// Return is pressed under something that doesn't stand there.
+    func testWithoutAPromptBoxNothingIsTypedForAPhone() async {
+        let hidden = Box()
+        hidden.shows = false
+        var outcome = await send("rm -rf build\nls", to: hidden, blindly: false)
+        XCTAssertEqual(outcome, .interrupted)
+        XCTAssertEqual(hidden.text, "")
+        XCTAssertEqual(hidden.sent, [])
+        // What was typed never shows: what is there isn't known.
+        let odd = Box()
+        odd.late = .max
+        outcome = await send("one", to: odd, blindly: false)
+        XCTAssertEqual(outcome, .interrupted)
+        XCTAssertEqual(odd.sent, [])
+        // All else goes as from the Mac, be it in the second way.
+        let box = Box()
+        box.text = "half a thought"
+        outcome = await send("Please fix the login page of the shop\n\n- one\n- two\n- three", to: box, blindly: false)
+        XCTAssertEqual(outcome, .sent)
+        XCTAssertEqual(box.sent, ["Please fix the login page of the shop\n\n- one\n- two\n- three"])
+        XCTAssertEqual(box.text, "half a thought")
+        let other = Box()
+        other.breaksLost = true
+        outcome = await send("one\ntwo", to: other, blindly: false)
+        XCTAssertEqual(outcome, .sent)
+        XCTAssertEqual(other.sent, ["one\ntwo"])
     }
 
     func testAMessageArrivesAsItWasWritten() async throws {

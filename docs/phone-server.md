@@ -25,7 +25,7 @@ To update the server, run `git pull` and `npx wrangler deploy` again. `npx wrang
 ## What the server knows
 
 - **It can't read anything.** Your phone and your Mac encrypt everything for each other before it leaves them. The server sees who is connected, when, and how much they send.
-- **It keeps two things for each Mac:** a hash of the token that only this Mac has, so nobody else can take its calls, and the day it was last there. After 90 days without the Mac, both are deleted.
+- **It keeps two things for each Mac:** a hash of the token that only this Mac has and uses for no other server, so nobody else can take its calls, and the day it was last there. After 90 days without the Mac, both are deleted.
 - **It writes no logs.** `observability` is off in `wrangler.jsonc`.
 - **It doesn't decide who gets in.** Your Mac does. Someone who knows your server's address can't reach your sessions with it, or find out whether your Mac is there: for that they would need the number made from your Mac's key, which only the code holds.
 

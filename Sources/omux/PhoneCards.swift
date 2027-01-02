@@ -8,8 +8,8 @@ import OmuxRemote
 /// request has gone, does nothing.
 ///
 /// A phone never gets a choice after which an agent asks less: no "allow all edits", no other
-/// mode, no trust in a folder, a hook or a server. Only a rule for one command or one place may be
-/// kept. And it allows nothing that it can't show in full.
+/// mode, no trust in a folder, a hook or a server. Only a rule for the very command or one place
+/// may be kept. And it allows nothing that it can't show in full.
 @MainActor
 final class PhoneCards {
     /// One for all phones, so a card is the same one when a phone comes back.
@@ -53,11 +53,9 @@ final class PhoneCards {
         if let asked = link?.shown, let plan = asked.plan {
             var card = RemoteCard(id: "", kind: .plan)
             card.title = "Has a plan to review"
-            let (text, long) = cut(plan)
-            card.text = text
-            if long { card.notes = [Self.tooLong] }
+            card.choices = [.init(id: "keep", title: PlanMenu.Choice.keepPlanning.title)]
             // Any other way to go on would leave out questions.
-            card.choices = [.init(id: "keep", title: PlanMenu.Choice.keepPlanning.title), .init(id: "start", title: PlanMenu.Choice.askForEdits.title, main: true)]
+            write(plan, short: asked.notes.contains(ClaudeRequest.tooLong), start: PlanMenu.Choice.askForEdits.title, on: &card)
             card.wordsFor = "keep"
             card.wordsHint = "What should change?"
             card.sending = link?.answered != nil
@@ -89,6 +87,14 @@ final class PhoneCards {
     }
 
     private static let tooLong = "Too long to show in full here"
+
+    /// A plan on its card, with the choice to start it when all of it is there to read.
+    private func write(_ plan: String, short: Bool = false, start: String, on card: inout RemoteCard) {
+        let (text, long) = cut(plan)
+        card.text = text
+        if long || short || text.allSatisfy(\.isWhitespace) { card.notes = [(text.isEmpty ? "It can’t be read here" : Self.tooLong) + ". Start it on your Mac."] }
+        else { card.choices.append(.init(id: "start", title: start, main: true)) }
+    }
 
     private func permission(_ tab: TabItem, _ rt: TabRuntime) -> (Key, Subject, RemoteCard)? {
         guard let request = store.permissionRequest(tab.id) else { return nil }
@@ -185,11 +191,9 @@ final class PhoneCards {
         return rules.allSatisfy { rule in
             guard let tool = rule["toolName"] as? String, let content = rule["ruleContent"] as? String else { return false }
             switch tool {
-            case "Bash", "PowerShell":
-                guard content.contains("*") else { return content.contains { !$0.isWhitespace } }
-                // "npm run test:*", and the newer "npm run test *".
-                guard let start = content.wholeMatch(of: #/([^*]+?)(?::| )\*/#)?.1 else { return false }
-                return isNarrow(start.split(separator: " ").map(String.init))
+            // This very command. Of what begins like it nobody can say what it does: "git diff" can
+            // write to any file, and "npm exec" or "uv run" start whatever comes next.
+            case "Bash", "PowerShell": return !content.contains("*") && content.contains { !$0.isWhitespace }
             case "WebFetch": return content.wholeMatch(of: #/domain:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/#) != nil
             case "Read", "Edit":
                 // A folder, and none of those that hold all others.
@@ -198,14 +202,6 @@ final class PhoneCards {
             default: return false
             }
         }
-    }
-
-    /// Whether commands that start with these words have something in common. Of some programs the
-    /// first words say nothing: they run whatever follows.
-    static func isNarrow(_ words: [String]) -> Bool {
-        guard words.count >= 2, let first = words.first else { return false }
-        let program = (first as NSString).lastPathComponent.lowercased()
-        return !words.contains { $0.hasPrefix("-") } && program.wholeMatch(of: #/(?:ba|z|da|k|tc|c|fi|pw)?sh|python[0-9.]*|node|deno|bun|ruby|perl|php|lua|osascript|swift|env|sudo|doas|su|xargs|eval|exec|command|time|nohup|nice|npx|bunx|pnpx|uvx|pipx|ssh|docker|podman|kubectl|find|awk|sed|rm|dd|curl|wget/#) == nil
     }
 
     private func changes(_ request: PermissionRequest) -> [RemoteCard.Change] {
@@ -296,8 +292,7 @@ final class PhoneCards {
               let blocks = TranscriptModels.shared.existing(tab.id)?.blocks, let last = blocks.lastIndex(where: { $0.kind == .user || $0.plan }), blocks[last].plan else { return nil }
         var card = RemoteCard(id: "", kind: .plan)
         card.title = "Has a plan to review"
-        card.text = "Approve it, or write what to change."
-        card.choices = [.init(id: "start", title: "Approve and start", main: true)]
+        write(blocks[last].text, start: "Approve and start", on: &card)
         return (.codexPlan(last), .codexPlan, card)
     }
 
@@ -326,7 +321,7 @@ final class PhoneCards {
                 guard let other = Self.further(request).first(where: { "other " + $0.id == choice }) else { return Self.gone }
                 picked = .other(other.id)
             }
-            return store.answerPermission(id, request: request, choice: picked, saying: picked == .deny ? words : nil) ? nil : Self.gone
+            return store.answerPermission(id, request: request, choice: picked, saying: picked == .deny ? words : nil, fromAfar: true) ? nil : Self.gone
         case .plan(let request):
             let decision: ClaudeHook.Decision
             switch choice {
@@ -340,7 +335,7 @@ final class PhoneCards {
             do {
                 try await CodexManager.shared.update(id, settings.planUpdate(false))
                 let text = "Implement the plan."
-                guard store.sendText(text, to: id, submit: true) else { throw CodexError.disconnected }
+                guard store.sendText(text, to: id, submit: true, fromAfar: true) else { throw CodexError.disconnected }
                 TranscriptModels.shared.existing(id)?.echo(text, queued: false)
                 return nil
             } catch { return "Codex didn’t take it: \(error.localizedDescription)" }

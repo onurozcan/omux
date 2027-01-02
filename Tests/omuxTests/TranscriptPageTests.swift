@@ -2404,33 +2404,92 @@ final class TranscriptPageTests: XCTestCase {
         }
     }
 
-    func testASessionOpensAgainWhereItWasLeft() async throws {
+    /// Left further up, and with more in it since, it opened where it had been left: in the middle,
+    /// with the news out of sight below.
+    func testASessionOpensAtItsNewestWords() async throws {
         let (page, window) = try await scrollingPage()
         defer { window.close() }
-        // Further up than what is drawn at first.
-        _ = await page.run("draw('a',300); 'ok'")
-        for _ in 0..<60 where await page.run("String(!!document.querySelector('[data-id=\"0\"]'))") != "true" { try await Task.sleep(for: .milliseconds(50)) }
-        _ = await page.run("omux.setTheme({cards:true,chat:false,readingMode:'review'}); 'ok'")
-        _ = await page.run("document.querySelector('[data-id=\"81\"]').scrollIntoView(); 'ok'")
-        try await Task.sleep(for: .milliseconds(150))
-        let was = await page.run("String(top_(81))")
-        _ = await page.run("draw('b',4); 'ok'")
+        func end(_ when: String, line: UInt = #line) async throws {
+            for wait in [0, 100, 700] {
+                try await Task.sleep(for: .milliseconds(wait))
+                let left = await page.run("String(left())")
+                XCTAssertEqual(left, "0", "\(when), after \(wait) ms", line: line)
+            }
+        }
+        _ = await page.run("omux.setTheme({cards:true,chat:false,readingMode:'review'}); draw('a',300); 'ok'")
+        try await end("the first time, also once the older messages are drawn above")
+        for (more, going) in [(302, false), (302, false), (310, true)] {
+            for _ in 0..<60 where await page.run("String(!!document.querySelector('[data-id=\"0\"]'))") != "true" { try await Task.sleep(for: .milliseconds(50)) }
+            let away = await page.run("window.dispatchEvent(new WheelEvent('wheel',{deltaY:-40})); scrollTo(0,400); String(left() > 1000)")
+            XCTAssertEqual(away, "true")
+            try await Task.sleep(for: .milliseconds(200))
+            _ = await page.run("draw('b',4); 'ok'")
+            try await end("another one")
+            _ = await page.run("draw('a',\(more),{status:{state:'\(going ? "working" : "done")'},going:\(going)}); 'ok'")
+            try await end("back in it")
+        }
+    }
+
+    /// A phone gets the newest part first, and keeps the chats it showed last. Back in one, it is
+    /// there at its end before the Mac has said anything, and takes what is new.
+    func testAPhoneKeepsItsChats() async throws {
+        let (page, window) = try await scrollingPage()
+        defer { window.close() }
+        let made = await page.run("""
+            window.all=n=>Array.from({length:n},(_,id)=>({id,rev:0,kind:id%2?'assistant':'user',text:(id%2?words:'Question ')+id}));
+            window.say=(s,v,blocks,extra={})=>omux.render({session:s,agentName:'Claude Code',stamp:{run:'r',version:v},blocks,...extra});
+            window.ids=()=>Array.from(document.querySelectorAll('[data-id]'),e=>+e.dataset.id);
+            say('a',7,{full:true,total:200,from:140,blocks:all(200).slice(140)});
+            [JSON.stringify(omux.has('a')), left(), ids()[0], ids().at(-1)].join(' ')
+            """)
+        XCTAssertEqual(made, "null 0 140 199", "half of a chat isn't one to come back to")
+        _ = await page.run("say('a',7,{full:false,total:200,blocks:all(200).slice(0,140)}); 'ok'")
+        for _ in 0..<60 where await page.run("String(ids()[0])") != "0" { try await Task.sleep(for: .milliseconds(50)) }
+        let whole = await page.run("[ids().every((id,i)=>id===i), ids().length, left(), JSON.stringify(omux.has('a'))].join(' ')")
+        XCTAssertEqual(whole, #"true 200 0 {"run":"r","version":7,"pictures":[]}"#)
+        let back = await page.run("""
+            say('b',1,{full:true,total:4,blocks:all(4)});
+            const other=ids().length, at=omux.reopen('a');
+            const there=[other, at.version, ids().at(-1), left()];
+            say('a',8,{full:false,total:202,blocks:[{id:200,rev:0,kind:'user',text:'And now?'},{id:201,rev:0,kind:'assistant',text:'Done.'}]});
+            [...there, ids().at(-1), left(), omux.has('a').version, omux.has('b').version, omux.reopen('c')].join(' ')
+            """)
+        XCTAssertEqual(back, "4 7 199 0 201 0 8 1 ")
+        // The same one again: at its end, wherever it was being read.
+        _ = await page.run("scrollTo(0,0); 'ok'")
         try await Task.sleep(for: .milliseconds(100))
-        _ = await page.run("draw('a',302); 'ok'")
-        let now = await page.run("String(top_(81))")
-        XCTAssertEqual(now, was)
-        try await Task.sleep(for: .milliseconds(700))
-        let later = await page.run("String(top_(81))")
-        XCTAssertEqual(later, was, "also once the older messages are drawn above it")
-        // Left at the end of a turn that goes on, it opens at the end.
-        _ = await page.run("scrollTo(0,document.body.scrollHeight); 'ok'")
-        try await Task.sleep(for: .milliseconds(150))
-        _ = await page.run("draw('b',4); 'ok'")
-        try await Task.sleep(for: .milliseconds(100))
-        _ = await page.run("draw('a',310,{status:{state:'working'},going:true}); 'ok'")
-        try await Task.sleep(for: .milliseconds(100))
-        let left = await page.run("String(left())")
-        XCTAssertEqual(left, "0")
+        let again = await page.run("const was=left(); omux.reopen('a'); [was>500, left(), ids().at(-1)].join(' ')")
+        XCTAssertEqual(again, "true 0 201")
+        // As many as fit, and none on a Mac, which has them itself.
+        let few = await page.run("""
+            for (let i=0;i<9;i++) say('s'+i,1,{full:true,total:4,blocks:all(4)});
+            const kept=['a','b',...Array.from({length:9},(_,i)=>'s'+i)].filter(s=>omux.has(s)).join(' ');
+            draw('m',4); draw('n',4);
+            [kept, omux.has('m'), omux.has('n'), omux.reopen('m')].join(',')
+            """)
+        XCTAssertEqual(few, "s0 s1 s2 s3 s4 s5 s6 s7 s8,,,")
+    }
+
+    func testAPictureComesAfterItsWords() async throws {
+        let (page, window) = try await scrollingPage()
+        defer { window.close() }
+        let first = await page.run("""
+            window.dot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+            window.N='picture:0123456789abcdef'; window.M='picture:fedcba9876543210';
+            window.asks=(rev,...images)=>({id:0,rev,kind:'user',text:'Look',images});
+            window.did=(rev,...images)=>({id:1,rev,kind:'tools',tools:[{id:'t',name:'Read',detail:'a.png',result:'Done',images}]});
+            window.now=()=>[...document.querySelectorAll('.thumb')].map(i=>(i.dataset.picture||'-')+' '+(i.getAttribute('src')===dot)).join(',')+' | '+document.querySelectorAll('.shot').length+' '+!!document.querySelector('.shot img[src]');
+            omux.render({session:'a',stamp:{run:'r',version:1},blocks:{full:true,total:3,blocks:[asks(0,N,M,'picture:x" onerror="1'),did(0,N),{id:2,rev:0,kind:'assistant',text:words+words+words}]}});
+            now()+' '+left()
+            """)
+        XCTAssertEqual(first, "picture:0123456789abcdef false,picture:fedcba9876543210 false | 1 false 0", "what isn't a name isn't drawn")
+        _ = await page.run("omux.render({session:'a',pictures:{[N]:dot,[M]:'https://example.com/a.png'}}); omux.render({session:'b',pictures:{[M]:dot}}); 'ok'")
+        for _ in 0..<60 where await page.run("String(!!document.querySelector('.shot img[src]'))") != "true" { try await Task.sleep(for: .milliseconds(30)) }
+        let then = await page.run("now()+' '+left()+' '+JSON.stringify(omux.has('a').pictures)")
+        XCTAssertEqual(then, #"- true,picture:fedcba9876543210 false | 1 true 0 ["picture:0123456789abcdef"]"#)
+        // It is known by its name from then on.
+        let later = await page.run("omux.render({session:'a',stamp:{run:'r',version:2},blocks:{full:false,total:3,blocks:[asks(1,N)]}}); now()")
+        XCTAssertEqual(later, "- true | 1 true")
     }
 
     /// The end of a turn drew the reply again from nothing, a blink before its record took over.

@@ -60,9 +60,16 @@ public enum SessionProvider: String, Codable, CaseIterable, Identifiable {
     /// Starts Claude Code with every permission prompt skipped, unless the command already
     /// chooses a permission mode itself. Other programs are left alone.
     public static func withBypassPermissions(_ command: String) -> String {
-        let words = command.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard words.first == "claude" else { return command }
-        let own = words.contains { $0 == "--dangerously-skip-permissions" || $0 == "--permission-mode" || $0.hasPrefix("--permission-mode=") }
-        return own ? command : command + " --permission-mode bypassPermissions"
+        guard command.split(whereSeparator: \.isWhitespace).first == "claude" else { return command }
+        return permissionMode(in: command) != nil ? command : command + " --permission-mode bypassPermissions"
+    }
+
+    /// The permission mode a Claude Code command chooses itself.
+    public static func permissionMode(in command: String) -> String? {
+        let words = command.split(whereSeparator: \.isWhitespace).map(String.init), flag = "--permission-mode"
+        guard words.first == "claude" else { return nil }
+        if words.contains("--dangerously-skip-permissions") { return "bypassPermissions" }
+        if let word = words.first(where: { $0.hasPrefix(flag + "=") }) { return String(word.dropFirst(flag.count + 1)) }
+        return words.firstIndex(of: flag).map { words.indices.contains($0 + 1) ? words[$0 + 1] : "" }
     }
 }

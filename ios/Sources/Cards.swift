@@ -103,7 +103,13 @@ private struct CardBody: View {
 
     private var changed: Int { card.changes.reduce(0) { $0 + $1.lines.count } }
     /// It can't all be read on the card. The names of files take a row each as well.
-    private var isLong: Bool { cut || changed + card.changes.count { $0.file != nil } > 9 || card.kind == .plan && card.text != nil && card.choices.contains { $0.id == "keep" } }
+    private var isLong: Bool {
+        if card.kind == .plan { return card.text?.isEmpty == false }
+        return cut || changed + card.changes.count { $0.file != nil } > 9 || card.subject.map { $0.count > 600 || $0.count(where: \.isNewline) > 5 } == true
+    }
+    /// It is read to its end before it can be allowed, and that is done where there is room for it.
+    private var readsFirst: Bool { isLong && card.kind != .plan && card.choices.contains { $0.main || $0.more } }
+    private var showAll: String { changed > 9 ? "Show all \(changed) lines" : "Show all of it" }
 
     @ViewBuilder private var asked: some View {
         if let title = card.title {
@@ -116,9 +122,9 @@ private struct CardBody: View {
             if card.kind == .plan, isLong { Text(Self.start(of: text)).font(.subheadline).foregroundStyle(Look.muted).lineLimit(4) }
             else { Text(text).font(.footnote).foregroundStyle(Look.muted).fixedSize(horizontal: false, vertical: true) }
         }
-        if isLong {
+        if isLong, !readsFirst {
             Button { whole = true } label: {
-                Text(card.kind == .plan ? "Read the plan" : changed > 9 ? "Show all \(changed) lines" : "Show all of it").font(.footnote.weight(.medium)).foregroundStyle(Look.accent)
+                Text(card.kind == .plan ? "Read the plan" : showAll).font(.footnote.weight(.medium)).foregroundStyle(Look.accent)
                     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
@@ -126,11 +132,11 @@ private struct CardBody: View {
     }
 
     @ViewBuilder private var choices: some View {
-        Choices(card: card, waits: waits) { choose($0) }
-        let words = card.wordsFor.flatMap { id in card.choices.first { $0.id == id } }
-        if card.choices.contains(where: \.more) || words != nil {
+        Choices(card: card, waits: waits, first: readsFirst ? (showAll, { whole = true }) : nil) { choose($0) }
+        let words = card.wordsFor.flatMap { id in card.choices.first { $0.id == id } }, more = readsFirst ? [] : card.choices.filter(\.more)
+        if !more.isEmpty || words != nil {
             VStack(spacing: 2) {
-                ForEach(card.choices.filter(\.more)) { choice in quiet(choice.title) { choose(choice) } }
+                ForEach(more) { choice in quiet(choice.title) { choose(choice) } }
                 if let words { quiet(words.id == "keep" ? "Say what to change…" : "Say what to do instead…") {
                     remote.begun[card.id, default: .init()].writing = true
                     focused = true
@@ -202,20 +208,28 @@ private struct CardBody: View {
 private struct Choices: View {
     let card: RemoteCard
     let waits: Bool
+    /// What comes before it can be allowed, in the place of that.
+    var first: (title: String, act: () -> Void)?
     let choose: (RemoteCard.Choice) -> Void
     @Environment(Remote.self) private var remote
 
     var body: some View {
-        let list = card.choices.filter { !$0.more }, long = list.count > 2 || list.contains { $0.title.count > 22 }
+        let list = card.choices.filter { !$0.more && (first == nil || !$0.main) }, long = list.count > 2 || list.contains { $0.title.count > 22 }
         let layout = long ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         // The one it is there for is at the thumb: on the right, or on top.
         layout {
+            if long { before }
             ForEach(long ? list.sorted { $0.main && !$1.main } : list) { choice in
                 Button { choose(choice) } label: {
                     if waits, choice.main { ProgressView().tint(Look.onAccent) } else { Text(choice.title) }
                 }.buttonStyle(ChoiceStyle(main: choice.main))
             }
+            if !long { before }
         }.disabled(waits || !remote.isHere)
+    }
+
+    @ViewBuilder private var before: some View {
+        if let first { Button(first.title, action: first.act).buttonStyle(ChoiceStyle(main: true)) }
     }
 }
 
@@ -267,6 +281,9 @@ private struct WholeCard: View {
     let choose: (RemoteCard.Choice) -> Void
     @Environment(Remote.self) private var remote
     @Environment(\.dismiss) private var dismiss
+    /// Its end was on the screen. What matters can stand there.
+    @State private var ended = false
+    @State private var place = ScrollPosition()
 
     var body: some View {
         NavigationStack {
@@ -284,16 +301,19 @@ private struct WholeCard: View {
                             ForEach(card.notes, id: \.self) { Trouble(text: $0) }
                             if let subject = card.subject, !subject.isEmpty { Written(text: subject) }
                             if !card.changes.isEmpty { Changes(changes: card.changes) }
+                            Color.clear.frame(height: 1).onScrollVisibilityChange(threshold: 0.5) { if $0 { ended = true } }
                         }.padding(16)
-                    }
+                    }.scrollPosition($place)
                 }
             }
             .background(Look.background)
-            .safeAreaInset(edge: .bottom) { Choices(card: card, waits: waits, choose: choose).padding(.horizontal, 16).padding(.vertical, 10).background(Look.background) }
+            .safeAreaInset(edge: .bottom) { Choices(card: card, waits: waits, first: ended || card.kind == .plan ? nil : ("Go to the end", toTheEnd), choose: choose).padding(.horizontal, 16).padding(.vertical, 10).background(Look.background) }
             .navigationTitle(card.kind == .plan ? "The plan" : session.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Close", systemImage: "xmark") { dismiss() } } }
         }
     }
+
+    private func toTheEnd() { withAnimation(.snappy(duration: 0.3)) { place.scrollTo(edge: .bottom) } }
 
     /// A plan is read on the chat's page, which knows all of Markdown.
     static func plan(_ text: String, _ session: RemoteSession) -> String {

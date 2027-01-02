@@ -34,10 +34,11 @@ final class PermissionBarTests: XCTestCase {
         let bare = try ask(nil)
         XCTAssertNil(bare.heading)
         XCTAssertEqual(bare.subject, "curl -s localhost ; echo done")
-        // One that could pass for a command of its own stays part of the text that is read in full.
-        let odd = try ask("Check\nls")
-        XCTAssertNil(odd.heading)
-        XCTAssertEqual(odd.subject, "Check\nls\ncurl -s localhost ; echo done")
+        // Written over several lines it could pass for a command of its own, above the real one.
+        let odd = try ask("Check\n\n ls\r")
+        XCTAssertEqual(odd.heading, "Check ls")
+        XCTAssertEqual(odd.subject, "curl -s localhost ; echo done")
+        XCTAssertNil(try ask(" \n").heading)
     }
 
     func testAShortRequestIsOneLineAndALongOneIsShownInFull() {

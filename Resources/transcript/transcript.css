@@ -171,6 +171,7 @@ body.cards .turn-head .handed { order: -1; flex: 0 0 100%; }
 .user.leaving .bubble { text-decoration: line-through; text-decoration-color: var(--faint); }
 .user .thumbs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .user .thumb { max-height: 120px; max-width: 220px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }
+.user .thumb[data-picture] { width: 120px; height: 90px; background: var(--card-strong); }
 
 .thinking { border-left: 2px solid var(--line); padding: 2px 10px; color: var(--muted); font-size: 12px; }
 .thinking .head { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }

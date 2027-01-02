@@ -78,6 +78,14 @@ extension Store {
         return tcgetpgrp(view.process.childfd) == view.process.shellPid
     }
 
+    /// Whether what is typed into the session's terminal now goes to its agent: that is in front there,
+    /// not a shell or something else that was started since. On another machine nobody can tell.
+    func agentIsInFront(_ id: UUID) -> Bool {
+        guard let view = terminal(ifRunning: id), group(containing: id)?.isRemote == false else { return false }
+        let shell = view.process.shellPid, front = tcgetpgrp(view.process.childfd)
+        return shell > 0 && front > 0 && front != shell && ProcessTree.isAgent(front, under: shell)
+    }
+
     /// Whether an agent runs under the session's shell: `claude` or `codex` themselves, or the
     /// node that runs them. Not the helpers a login shell spawns while it starts up.
     func shellRunsAgent(_ id: UUID) -> Bool {

@@ -16,8 +16,8 @@
   const tail = document.getElementById('tail');
   let held = 0;
   const cache = new Map();      // block id -> { block, rev, el }
-  // What the user opened and where they scrolled, per session: a page shows one session at a
-  // time and switches between them, and each should come back as it was left.
+  // What the user opened, per session: a page shows one session at a time and switches between
+  // them. Each opens at its newest words, with what was opened in it still open.
   const sessions = new Map();
   let sessionID = null;
   let openRows = new Set();     // tool row ids the user expanded
@@ -31,18 +31,13 @@
   const askedForms = new Set(); // lists that opened with their form
   function sessionState(id) {
     let s = sessions.get(id);
-    if (!s) { s = { openRows: new Set(), closedRows: new Set(), openGroups: new Set(), openThoughts: new Set(), openPrompts: new Set(), fullOutputs: new Set(), openForms: new Set(), confirming: new Map(), scrollY: null }; sessions.set(id, s); }
+    if (!s) { s = { openRows: new Set(), closedRows: new Set(), openGroups: new Set(), openThoughts: new Set(), openPrompts: new Set(), fullOutputs: new Set(), openForms: new Set(), confirming: new Map() }; sessions.set(id, s); }
     return s;
   }
+  let openedAt = -Infinity;
   function switchSession(id) {
-    if (sessionID !== null) {
-      const left = sessionState(sessionID);
-      left.scrollY = window.scrollY;
-      left.atEnd = !parted && nearBottom();
-      left.readTo = left.atEnd ? blocksNow.length : -1;
-      left.reading = whatIsRead();
-    }
     sessionID = id;
+    openedAt = performance.now();
     hidePicture();
     unseen = 0;
     finder.at = []; finder.index = -1;
@@ -52,7 +47,32 @@
     openTurns = s.openTurns ||= new Set();
     closedTurns = s.closedTurns ||= new Set();
     openSteps = s.openSteps ||= new Set();
-    return s;
+    // It opens as it did the first time, at its newest words and with the older turns put away.
+    s.from = undefined;
+  }
+  // What a phone keeps: the chats it showed last, each with how far it had come. One it goes back
+  // to is there at once, and only what changed since has to be sent. On the Mac nothing is stamped.
+  let stamp = null, around = null;
+  const keptMost = 8;
+  function keep() {
+    const s = sessions.get(sessionID);
+    if (!s || !stamp) return;
+    s.kept = coming.size ? null : { stamp, around, blocks: blocksNow };
+    // The one left last comes last.
+    sessions.delete(sessionID); sessions.set(sessionID, s);
+    for (const old of [...sessions.values()].filter(s => s.kept).slice(0, -keptMost)) { old.kept = null; old.pictures = null; }
+  }
+  function has(id) {
+    const s = sessions.get(id), at = id === sessionID ? !coming.size && stamp : s?.kept?.stamp;
+    return at ? { ...at, pictures: [...(s?.pictures?.keys() || [])] } : null;
+  }
+  // Draws a session as it was here last, at its end. Gives what that was; null when it isn't here any more.
+  function reopen(id) {
+    if (id === sessionID) { keep(); sessionID = null; }
+    const kept = sessions.get(id)?.kept;
+    if (!kept) return null;
+    render({ ...kept.around, session: id, blocks: { full: true, total: kept.blocks.length, blocks: kept.blocks } });
+    return has(id);
   }
   let statusEl = null, agents = [], blocksNow = [], unseen = 0, hasGit = false, canCommit = false, backFrom = null, leaving = null;
   // While the agent works, queued prompts are on the compose box instead of in the stream;
@@ -61,6 +81,7 @@
   // A long conversation is drawn tail first: the newest blocks now, the rest in idle time above them.
   let pendingBuild = [];   // ids not built yet, ascending
   const pendingSet = new Set();
+  const coming = new Set();   // of these, the ones that aren't here yet
   let buildTimer = null;
   const eagerCount = 60, chunkSize = 80;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -121,7 +142,10 @@
 
   // Pictures reach the page as data URLs omux made itself, but a record holds whatever its writer
   // put there: a tool's result, a transcript copied from another machine.
+  // A phone gets each picture by itself, after the words it belongs to. Until then its name stands for it.
+  const pictureName = /^picture:[0-9a-f]{16}$/;
   function pictureHTML(src, cls, alt) {
+    if (pictureName.test(src)) return `<img class="${cls}" data-picture="${src}" alt="">`;
     return pictureURL.test(src) ? `<img class="${cls}" src="${esc(src)}" alt="${esc(alt)}">` : '';
   }
 
@@ -395,7 +419,7 @@
   function shotsHTML(rows) {
     let html = '';
     for (const row of rows) (row.images || []).forEach((src, i) => {
-      if (!pictureURL.test(src)) return;
+      if (!pictureURL.test(src) && !pictureName.test(src)) return;
       const name = row.path ? baseName(row.path) : row.detail || toolLabel(row.name), key = `${row.id}:${i}`;
       const small = shrunk.get(key);
       html += `<button type="button" class="shot${row.name === 'Read' ? ' looked' : ''}" data-shot="${esc(key)}" title="${esc(name)}" aria-label="${esc('Show ' + name)}">` +
@@ -433,6 +457,30 @@
         document.querySelectorAll(`.shot[data-shot="${CSS.escape(key)}"] img`).forEach(img => { img.src = shrunk.get(key); });
       });
     }
+  }
+  const hasPictures = block => block.images?.length || (block.tools || []).some(row => row.images?.length);
+  function putPictures(block) {
+    const known = sessions.get(sessionID)?.pictures;
+    if (known && hasPictures(block)) for (const part of [block, ...(block.tools || [])]) if (part.images) part.images = part.images.map(src => known.get(src) || src);
+    return block;
+  }
+  async function takePictures(found) {
+    const known = sessionState(sessionID).pictures ||= new Map(), session = sessionID, shown = [];
+    for (const [name, src] of Object.entries(found)) if (pictureName.test(name) && pictureURL.test(src)) known.set(name, src);
+    for (const block of blocksNow) {
+      if (!hasPictures(block)) continue;
+      putPictures(block);
+      const node = cache.get(block.id)?.el;
+      if (!node) continue;
+      for (const img of node.querySelectorAll('img[data-picture]')) if (known.has(img.dataset.picture)) { img.src = known.get(img.dataset.picture); shown.push(img); }
+      shrinkShots(node, block);
+    }
+    await Promise.all(shown.map(img => img.decode().catch(() => {})));
+    if (session !== sessionID || !shown.length) return;
+    // They take their own size now, and the view stays where it is.
+    const reading = following() ? null : whatIsRead();
+    for (const img of shown) img.removeAttribute('data-picture');
+    if (reading) keepReading(reading); else toBottom();
   }
   // One picture over the page, as large as it fits. A click or Escape puts it away.
   const viewer = el('<div class="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden><img alt=""></div>');
@@ -894,8 +942,10 @@
   }
 
   function render(payload) {
+    if (payload.pictures) { if (payload.session === sessionID) takePictures(payload.pictures); return; }
     const switched = payload.session && payload.session !== sessionID;
-    const state = switched ? switchSession(payload.session) : null;
+    if (switched) { keep(); switchSession(payload.session); stamp = null; }
+    if (payload.stamp) { stamp = payload.stamp; around = { ...payload, blocks: undefined }; }
     const stick = switched ? false : following();
     // Whoever sends a message wants to see it, wherever they were reading.
     const sentNow = !switched && !!payload.blocks && !payload.blocks.full
@@ -913,13 +963,18 @@
     if (blocksChanged) {
       if (update.full) {
         blocksNow = []; cache.forEach(entry => entry.el.remove()); cache.clear(); turnsDrawn.clear();
-        pendingBuild = []; pendingSet.clear(); clearTimeout(buildTimer); buildTimer = null;
+        pendingBuild = []; pendingSet.clear(); coming.clear(); clearTimeout(buildTimer); buildTimer = null;
       }
-      for (const block of update.blocks) { blocksNow[block.id] = block; changedIds.add(block.id); }
+      // The older ones of a phone's chat are still on their way.
+      for (let id = 0; update.full && id < (update.from || 0); id++) { blocksNow[id] = { id, kind: 'note', text: '', rev: -1 }; pendingSet.add(id); coming.add(id); }
+      for (const block of update.blocks) { blocksNow[block.id] = putPictures(block); changedIds.add(block.id); }
+      // Here they are. They are drawn above the others bit by bit, as those of any long chat.
+      if (!update.full && coming.size) {
+        for (const { id } of update.blocks) if (coming.delete(id)) { pendingBuild.push(id); changedIds.delete(id); }
+        pendingBuild.sort((a, b) => a - b);
+      }
       if (update.full && update.blocks.length > eagerCount + 30) {
-        // Back where it was being read: drawn down from there, or there is nothing to return to.
-        const back = switched && !state.atEnd && state.reading?.length ? state.reading[0][0] : Infinity;
-        for (const block of update.blocks.slice(0, Math.max(0, Math.min(update.blocks.length - eagerCount, back)))) { pendingBuild.push(block.id); pendingSet.add(block.id); changedIds.delete(block.id); }
+        for (const block of update.blocks.slice(0, -eagerCount)) { pendingBuild.push(block.id); pendingSet.add(block.id); changedIds.delete(block.id); }
       }
       if (blocksNow.length > update.total) {
         blocksNow.length = update.total;
@@ -928,10 +983,6 @@
       // Gaps can't happen (ids are positions), but a hole would break ordering below.
       for (let i = 0; i < blocksNow.length; i++) if (!blocksNow[i]) { blocksNow[i] = { id: i, kind: 'note', text: '', rev: 0 }; changedIds.add(i); }
     }
-    // Read to its end and unchanged since: it opens as new, with its older turns put away.
-    if (switched && state.readTo === blocksNow.length) { state.from = undefined; state.scrollY = null; }
-    // Left at the end of a turn that is still going: the end is where it goes on.
-    if (switched && state.atEnd && going) state.scrollY = null;
     const blocks = blocksNow;
     // Queued prompts leave the stream for the compose box and come back; a change redraws them.
     const nestNow = payload.queueElsewhere ?? !!(payload.status && (payload.status.state === 'working' || payload.status.state === 'blocked'));
@@ -1048,25 +1099,19 @@
     if (reading) keepReading(reading);
     if (blocksChanged && update.full) {
       // Not through requestAnimationFrame: a covered or offscreen page may never get a frame.
-      const remembered = state && state.scrollY !== null ? state.scrollY : null;
-      const place = () => {
-        if (remembered === null) { toBottom(); return; }
-        window.scrollTo(0, remembered);
-        // The lines above can have another height by now: the block being read says where it is.
-        if (state.reading?.length) keepReading(state.reading);
-        parted = canScroll(); rejoin();
-      };
-      place();
+      toBottom();
       if (switched && blocks.length) revealSession();
       const session = sessionID, was = moves;
       setTimeout(() => {
         if (session !== sessionID) return;
         // On a busy Mac a search, a scroll or a key can come before this, and it stays there.
-        if (moves === was) place();
+        if (moves === was) toBottom();
         post({ type: 'rendered', session });
       }, 0);
     }
-    if (stick || sentNow) {
+    // What comes right after a session is opened belongs to its opening: the end is simply there.
+    if (stick && !sentNow && performance.now() - openedAt < 1200) { unseen = 0; toBottom(); }
+    else if (stick || sentNow) {
       parted = false; gliding = performance.now() + 600; unseen = 0;
       requestAnimationFrame(() => { if (!parted) toBottom(true); });
     }
@@ -1951,6 +1996,6 @@
       {backgroundColor:['rgba(88,198,162,.24)', 'transparent']}, {duration:1300, easing:'ease-out'});
     return true;
   }
-  window.omux = { render, setTheme, reveal, find: () => finder.show(), tab: on => { tabbing = on; } };
+  window.omux = { render, has, reopen, setTheme, reveal, find: () => finder.show(), tab: on => { tabbing = on; } };
   post({ type: 'ready' });
 })();

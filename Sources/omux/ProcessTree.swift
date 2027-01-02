@@ -60,6 +60,20 @@ enum ProcessTree {
         descendants(of: shell).contains { name(of: $0).map(Store.isAgentProcess) == true }
     }
 
+    /// Whether `group`, the program in front of `shell`'s terminal, is an agent. That is mostly its
+    /// first process; a script or an npm that starts one is before it.
+    static func isAgent(_ group: pid_t, under shell: pid_t) -> Bool {
+        isAgent(group) || descendants(of: shell).contains { getpgid($0) == group && isAgent($0) }
+    }
+
+    /// Anything can run in a node: one that is an agent was started with its name.
+    private static func isAgent(_ pid: pid_t) -> Bool {
+        guard let name = name(of: pid) else { return false }
+        let agents = ["claude", "codex"], words = arguments(of: pid)
+        return agents.contains(name) || words.first.map { agents.contains(($0 as NSString).lastPathComponent) } == true
+            || Store.isAgentProcess(name) && words.dropFirst().prefix(2).contains { word in agents.contains { word.contains($0) } }
+    }
+
     /// The short name (`p_comm`) of the process.
     static func name(of pid: pid_t) -> String? {
         info(of: pid).map { info in

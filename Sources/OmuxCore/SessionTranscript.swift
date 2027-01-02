@@ -46,6 +46,13 @@ public final class SessionTranscript {
     public private(set) var restartAsked = 0 { willSet { changing() } }
     /// The first read is done: what's in `blocks` is the conversation, not a conversation still loading.
     public private(set) var loaded = false { willSet { changing() } }
+    /// More was written while nothing showed the conversation than is caught up with at once. What
+    /// is there ends somewhere in the middle, and isn't shown until the rest was read.
+    public private(set) var behind = false { willSet { changing() } }
+    /// It can be shown: it was read, and to its end.
+    public var showsEnd: Bool { loaded && !behind }
+    /// Tells this reading of the conversation from others, whose versions count for themselves.
+    public let run = UUID().uuidString
     /// When the latest prompt was sent and when the agent last wrote, for "worked for" durations.
     public private(set) var lastPrompt: Date? { willSet { changing() } didSet { rested = 0 } }
     public private(set) var lastWrite: Date? { willSet { changing() } }
@@ -349,7 +356,7 @@ public final class SessionTranscript {
         toolRows = [:]; running = []; takenEchoes = []; dequeues = 0; countedMessages = []; imagesKept = 0; awaitingThumbnails = [:]; sentTexts = [:]; dropped = []; commandNote = nil; next = 0
         lastPrompt = nil; lastWrite = nil; totalOut = 0; lastContext = nil; lastModel = nil; contextWindow = nil; goal = nil
         promptCount = 0; firstPrompt = nil; filesTouched = []
-        truncated = false; notice = nil; loaded = false
+        truncated = false; notice = nil; loaded = false; behind = false
         version += 1
     }
 
@@ -359,6 +366,13 @@ public final class SessionTranscript {
         paused = false
         pausedAt = nil
         if provider == .shell || provider == .custom, !loaded { switchTo(provider, force: true); return }
+        if provider == .claude {
+            catchUp()
+            if let unread {
+                // So much that its end is there sooner without what was read before.
+                if unread > Self.tailBytes, !blocks.contains(where: \.isWaiting) { reset() } else { (behind, endThen) = (true, offset + unread) }
+            }
+        }
         startReading()
         // The session can have moved on while nothing showed it.
         if provider == .claude { followNewConversation() }
@@ -502,6 +516,15 @@ public final class SessionTranscript {
 
     private static let catchUpBytes: UInt64 = 256 << 10
 
+    /// Where the file ended when the conversation was shown again.
+    private var endThen: UInt64 = 0
+
+    /// How much was written after what was read.
+    private var unread: UInt64? {
+        guard loaded, let url, offset > 0, let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64, size > offset else { return nil }
+        return size - offset
+    }
+
     private func load() {
         guard !paused else { return }
         if loading { reloadWanted = true; Timing.mark("read-queued", tabID); return }
@@ -547,6 +570,8 @@ public final class SessionTranscript {
                 if self.notice != nil, !self.blocks.isEmpty { self.notice = nil }
                 self.loading = false
                 self.loaded = true
+                // A read from before the pause can come in first, and then the one that counts follows.
+                if self.behind, read >= self.endThen || !self.reloadWanted { self.behind = false }
                 if self.settles { self.settles = false; self.settleQueue() }
                 if self.reloadWanted { self.reloadWanted = false; self.load() }
                 if self.followWanted { self.followWanted = false; self.followNewConversation() }
@@ -554,19 +579,27 @@ public final class SessionTranscript {
         }
     }
 
-    /// The byte after the first newline at or past `size - keep`, or 0 for a short file.
-    private static func tailStart(_ url: URL, keep: UInt64) -> UInt64 {
+    /// Where a record begins about `keep` bytes from the end; 0 for a short file. One with pictures
+    /// in it is a line of megabytes. When no other record begins soon, it is this one that is read
+    /// from its beginning. Reading the file from its own took seconds, and showed the oldest messages.
+    static func tailStart(_ url: URL, keep: UInt64) -> UInt64 {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return 0 }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size > keep else { return 0 }
-        let start = size - keep
-        try? handle.seek(toOffset: start)
-        let chunk = handle.readData(ofLength: 1 << 20)
-        guard let newline = chunk.firstIndex(of: 0x0A) else { return 0 }
-        return start + UInt64(newline - chunk.startIndex) + 1
+        var at = size - keep
+        try? handle.seek(toOffset: at)
+        let ahead = handle.readData(ofLength: Int(min(keep / 4, 1 << 20)))
+        if let newline = ahead.firstIndex(of: 0x0A) { return at + UInt64(newline - ahead.startIndex) + 1 }
+        while at > 0 {
+            let from = at - min(at, 1 << 20)
+            try? handle.seek(toOffset: from)
+            let before = handle.readData(ofLength: Int(at - from))
+            guard !before.isEmpty else { break }
+            if let newline = before.lastIndex(of: 0x0A) { return from + UInt64(newline - before.startIndex) + 1 }
+            at = from
+        }
+        return 0
     }
-
-
 
     private func apply(_ events: [Event]) {
         guard !events.isEmpty else { return }
@@ -1079,20 +1112,26 @@ public final class SessionTranscript {
     /// everything when it has nothing or the log no longer reaches back that far. Nil when
     /// nothing changed. Ids equal indices, so the page keeps blocks in an array by id.
     public func delta(since sent: Int) -> String? {
-        guard sent != version else { return nil }
-        var ids: [Int]
-        var full = false
-        // Versions are consecutive, so the log reaches back far enough when its first entry after `sent` is the next one.
-        if sent >= 0, let start = changeLog.firstIndex(where: { $0.version > sent }), changeLog[start].version == sent + 1 {
-            var set: Set<Int> = []
-            for entry in changeLog[start...] { set.formUnion(entry.ids) }
-            ids = set.filter { $0 < encoded.count }.sorted()
-        } else {
-            full = true
-            ids = Array(encoded.indices)
-        }
-        return "{\"full\":\(full),\"total\":\(encoded.count),\"blocks\":[" + ids.map { encoded[$0] }.joined(separator: ",") + "]}"
+        guard let (full, ids) = changes(since: sent) else { return nil }
+        return Self.update(full: full, total: encoded.count, ids.map { encoded[$0] })
     }
+
+    public static func update(full: Bool, total: Int, from: Int = 0, _ blocks: [String]) -> String {
+        "{\"full\":\(full),\"total\":\(total)," + (from > 0 ? "\"from\":\(from)," : "") + "\"blocks\":[" + blocks.joined(separator: ",") + "]}"
+    }
+
+    /// The blocks that changed since `sent`, or all of them; nil when none did.
+    public func changes(since sent: Int) -> (full: Bool, ids: [Int])? {
+        guard sent != version else { return nil }
+        // Versions are consecutive, so the log reaches back far enough when its first entry after `sent` is the next one.
+        guard sent >= 0, let start = changeLog.firstIndex(where: { $0.version > sent }), changeLog[start].version == sent + 1 else { return (true, Array(encoded.indices)) }
+        var set: Set<Int> = []
+        for entry in changeLog[start...] { set.formUnion(entry.ids) }
+        return (false, set.filter { $0 < encoded.count }.sorted())
+    }
+
+    /// A block as it goes to the page.
+    public func json(_ index: Int) -> String { encoded[index] }
 
     /// Where an edit landed, read from the file off the main thread once the result is in.
     private func lookUpLine(for id: String) {
@@ -1877,9 +1916,17 @@ public final class SessionTranscript {
         }
     }
 
+    /// The shells of the system, and the one this user has chosen.
+    private nonisolated static let shells: Set<String> = {
+        var shells = Set(["/bin", "/usr/bin"].flatMap { folder in ["zsh", "bash", "sh"].map { folder + "/" + $0 } })
+        if let own = getpwuid(getuid())?.pointee.pw_shell { shells.insert(String(cString: own)) }
+        return shells
+    }()
+
     /// The command itself, without the login shell Codex runs it in: `/bin/zsh -lc 'npm test'`.
+    /// Any other program that is called like a shell stays in sight: it can do what it likes with it.
     public nonisolated static func plainCommand(_ command: String) -> String {
-        guard let shell = command.range(of: #"^\S*/(zsh|bash|sh) -l?c "#, options: .regularExpression) else { return command }
+        guard let shell = command.range(of: #"^\S*/(zsh|bash|sh) -l?c "#, options: .regularExpression), shells.contains(String(command.prefix { $0 != " " })) else { return command }
         let inner = String(command[shell.upperBound...])
         guard inner.count >= 2, let quote = inner.first, quote == inner.last, quote == "'" || quote == "\"" else { return inner }
         let body = String(inner.dropFirst().dropLast())

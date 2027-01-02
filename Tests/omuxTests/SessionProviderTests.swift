@@ -151,6 +151,21 @@ final class SessionProviderTests: XCTestCase {
         XCTAssertEqual(SessionProvider.withBypassPermissions("claude --permission-mode plan"), "claude --permission-mode plan")
         XCTAssertEqual(SessionProvider.withBypassPermissions("claude --permission-mode=plan"), "claude --permission-mode=plan")
         XCTAssertEqual(SessionProvider.withBypassPermissions("claude --dangerously-skip-permissions"), "claude --dangerously-skip-permissions")
+        for (command, mode) in [("claude", nil), ("claude --permission-mode plan", "plan"), ("claude --permission-mode=auto -c", "auto"), ("claude --dangerously-skip-permissions", "bypassPermissions"),
+                                ("claude --permission-mode", ""), ("codex --permission-mode plan", nil)] as [(String, String?)] {
+            XCTAssertEqual(SessionProvider.permissionMode(in: command), mode, command)
+        }
+    }
+
+    /// What Claude Code's settings say about asking; the project's own count for more than the user's.
+    func testHowClaudeAsksIsReadFromItsSettings() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), own = folder.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (file, mode) in [("settings.json", "plan"), ("settings.local.json", "acceptEdits")] {
+            try JSONSerialization.data(withJSONObject: ["permissions": ["defaultMode": mode]]).write(to: own.appendingPathComponent(file))
+            XCTAssertEqual(AgentConfig.defaultMode(project: folder.path), mode)
+        }
     }
 
     func testProjectInitialsForRail() {

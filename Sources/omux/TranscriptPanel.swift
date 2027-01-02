@@ -155,7 +155,7 @@ struct TranscriptPanel: View {
         let runtime = store.runtime[tabID] ?? TabRuntime()
         let showStart = model.isEmptyConversation &&
             (runtime.statusState == nil || runtime.statusState == .idle || runtime.statusState == .done)
-        let ready = pageReady && model.loaded
+        let ready = pageReady && model.showsEnd
         VStack(spacing: 0) {
             ZStack {
                 TranscriptWebView(slot: slot, model: model, blocksVersion: model.version, envelope: envelope(runtime), theme: theme, style: style,
@@ -165,13 +165,13 @@ struct TranscriptPanel: View {
                 if showStart {
                     SessionStartView(tabID: tabID)
                 } else if !ready {
-                    TranscriptStandIn(blocks: model.blocks, notice: model.notice, loading: !model.loaded, steps: transcriptLayout != "chat")
+                    TranscriptStandIn(blocks: model.showsEnd ? model.blocks : [], notice: model.notice, loading: !model.showsEnd, steps: transcriptLayout != "chat")
                         .frame(maxWidth: columnWidth)
                         .frame(maxWidth: .infinity)
                         .transition(.opacity)
-                        .task(id: model.loaded) {
+                        .task(id: model.showsEnd) {
                             // A page that never reports in shouldn't hide the conversation for good.
-                            guard model.loaded else { return }
+                            guard model.showsEnd else { return }
                             try? await Task.sleep(for: .seconds(4))
                             guard !Task.isCancelled else { return }
                             pageReady = true
@@ -1105,6 +1105,8 @@ struct TranscriptStandIn: View {
     var loading = false
     /// The chat puts the agent's steps away.
     var steps = true
+    /// It takes longer than a blink. Until then nothing says so: it would only flash.
+    @State private var late = false
 
     var body: some View {
         let tail = Array(blocks.filter { steps || $0.kind != .tools }.suffix(14))
@@ -1115,6 +1117,8 @@ struct TranscriptStandIn: View {
                     Text("Loading the conversation…").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
+                .opacity(late ? 1 : 0)
+                .task { do { try await Task.sleep(for: .milliseconds(350)); late = true } catch {} }
             } else if tail.isEmpty, let notice {
                 Text(notice).font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }

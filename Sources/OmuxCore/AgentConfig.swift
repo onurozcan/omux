@@ -705,6 +705,11 @@ public enum AgentConfig {
         }
     }
 
+    /// How Claude Code asks in a project, by its own settings: "auto", "acceptEdits"… The last file counts.
+    public static func defaultMode(project: String) -> String? {
+        settingsFiles(project: project).compactMap { (json($0.path)?["permissions"] as? [String: Any])?["defaultMode"] as? String }.last
+    }
+
     public static func permissions(project: String) -> Overview {
         var rows: [Row] = []
         var mode: String?

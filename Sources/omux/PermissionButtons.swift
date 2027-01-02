@@ -82,9 +82,13 @@ enum PermissionRequest {
         case let .gemini(request): context = request.title
         case let .shell(request): context = request.heading
         }
-        guard let context, !context.isEmpty, context != detail, !detail.hasPrefix(context + "\n") else { return detail }
+        guard let context = context.map(Self.line), !context.isEmpty, context != Self.line(detail), !detail.hasPrefix(context + "\n") else { return detail }
         return context + "\n" + detail
     }
+
+    /// What an agent says a command is for, as one line: with breaks in it, it could pass for the
+    /// command, and push the real one out of sight.
+    static func line(_ said: String) -> String { said.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
     /// What the agent says it is for, where that comes apart from what will be done.
     var heading: String? {
@@ -96,7 +100,7 @@ enum PermissionRequest {
         case let .shell(request): said = request.heading
         case .claude, .codexMenu: said = nil
         }
-        return said.flatMap { !$0.isEmpty && !$0.contains(where: \.isNewline) && reviewText.hasPrefix($0 + "\n") ? $0 : nil }
+        return said.map(Self.line).flatMap { !$0.isEmpty && reviewText.hasPrefix($0 + "\n") ? $0 : nil }
     }
 
     /// What was read off the screen for it.

@@ -1,4 +1,5 @@
 import Observation
+import OmuxRemote
 import SwiftUI
 import UIKit
 import WebKit
@@ -14,7 +15,7 @@ final class ChatPage: NSObject {
 
     @ObservationIgnored private(set) lazy var web = make()
     @ObservationIgnored private var ready = false
-    @ObservationIgnored private var waiting: [String] = []
+    @ObservationIgnored private var waiting: [(UUID, String)] = []
     @ObservationIgnored private var theme: [String: Any] = [:]
     /// The session last drawn, which may not be on the screen yet.
     @ObservationIgnored private var coming: UUID?
@@ -47,14 +48,37 @@ final class ChatPage: NSObject {
 
     /// Draws what the Mac sent: all of a session, or what changed in it.
     func draw(_ session: UUID, _ payload: String) {
-        guard ready else { _ = web; return waiting.append(payload) }
+        guard ready else { _ = web; return waiting.append((session, payload)) }
         let first = coming != session
         coming = session
-        // As data and not as part of a script, whatever stands in it. A chat that opens counts as
-        // there once it is on the screen, which takes a moment after it is drawn.
-        let seen = "const frame = () => new Promise(done => requestAnimationFrame(done)); await Promise.race([frame().then(frame), new Promise(done => setTimeout(done, 500))]);"
-        web.callAsyncJavaScript("omux.render(JSON.parse(payload));" + (first ? seen : ""), arguments: ["payload": payload], in: nil, in: .page) { [weak self] _ in
+        // As data and not as part of a script, whatever stands in it.
+        web.callAsyncJavaScript("omux.render(JSON.parse(payload));" + (first ? Self.seen : ""), arguments: ["payload": payload], in: nil, in: .page) { [weak self] _ in
             if first, self?.coming == session { self?.shown = session }
+        }
+    }
+
+    /// A chat that opens counts as there once it is on the screen, a moment after it is drawn.
+    private static let seen = "const frame = () => new Promise(done => requestAnimationFrame(done)); await Promise.race([frame().then(frame), new Promise(done => setTimeout(done, 500))]);"
+
+    /// Shows a session as it was here last, and gives what of it is here: the Mac sends the rest.
+    func reopen(_ session: UUID, then: @escaping (RemoteStamp?) -> Void) {
+        tell("reopen", session) { [weak self] has in
+            then(has)
+            guard let self, has != nil, self.coming == nil else { return }
+            self.coming = session
+            self.web.callAsyncJavaScript(Self.seen, arguments: [:], in: nil, in: .page) { [weak self] _ in
+                if self?.coming == session { self?.shown = session }
+            }
+        }
+    }
+
+    /// What of a session is here, without drawing it.
+    func has(_ session: UUID, then: @escaping (RemoteStamp?) -> Void) { tell("has", session, then) }
+
+    private func tell(_ what: String, _ session: UUID, _ then: @escaping (RemoteStamp?) -> Void) {
+        guard ready else { _ = web; return then(nil) }
+        web.callAsyncJavaScript("return JSON.stringify(omux.\(what)(session))", arguments: ["session": session.uuidString], in: nil, in: .page) { result in
+            then(((try? result.get()) as? String).flatMap { RemoteCoding.read(RemoteStamp.self, Data($0.utf8)) })
         }
     }
 
@@ -88,16 +112,12 @@ final class ChatPage: NSObject {
             if !theme.isEmpty { dress() }
             let all = waiting
             waiting = []
-            for payload in all { if let id = Self.session(of: payload) { draw(id, payload) } }
+            for (session, payload) in all { draw(session, payload) }
         case "open": if let href = body["href"] as? String, let url = URL(string: href) { open(url) }
         case "copy": if let text = body["text"] as? String { UIPasteboard.general.string = text }
         // The rest is for a Mac: its files, its message box.
         default: break
         }
-    }
-
-    private static func session(of payload: String) -> UUID? {
-        ((try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any])?["session"].flatMap { $0 as? String }.flatMap(UUID.init)
     }
 
     fileprivate func open(_ url: URL) {
